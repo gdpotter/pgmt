@@ -15,7 +15,7 @@ use sqlx::postgres::types::Oid;
 
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::schema::Schema;
 
@@ -34,7 +34,7 @@ pub fn load_with_exclusions(shared: &SharedCatalog) -> Result<Converted<Schema>>
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_NAMESPACE,
+        Class::PgNamespace,
         converted.objects.iter().map(|(oid, schema)| {
             (
                 *oid,
@@ -44,7 +44,7 @@ pub fn load_with_exclusions(shared: &SharedCatalog) -> Result<Converted<Schema>>
             )
         }),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_NAMESPACE);
+    let comments = index.object_comments(&shared.descriptions, Class::PgNamespace);
     for (_, schema) in &mut converted.objects {
         let id = DbObjectId::Schema {
             name: schema.name.clone(),

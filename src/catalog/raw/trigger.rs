@@ -16,7 +16,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::triggers::Trigger;
@@ -130,13 +130,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_TRIGGER,
+        Class::PgTrigger,
         converted
             .objects
             .iter()
             .map(|(oid, trigger)| (*oid, trigger.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_TRIGGER);
+    let comments = index.object_comments(&shared.descriptions, Class::PgTrigger);
     for (_, trigger) in &mut converted.objects {
         trigger.comment = comments.get(&trigger.id()).map(|text| text.to_string());
     }
@@ -249,7 +249,7 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
         // cascades to the trigger through it.
         trigger
             .depends_on
-            .extend(shared.references(class::PG_TRIGGER, *oid));
+            .extend(shared.references(Class::PgTrigger, *oid));
         // The trigger function is both `tgfoid` and a `pg_depend` edge.
         dedup_preserving_order(&mut trigger.depends_on);
     }

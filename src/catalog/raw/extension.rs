@@ -18,7 +18,7 @@ use tracing::info;
 
 use super::exclusion::{BUILT_IN_EXTENSIONS, Converted, Excluded, ExclusionReason};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
 use crate::catalog::extension::Extension;
 use crate::catalog::id::DbObjectId;
@@ -90,13 +90,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_EXTENSION,
+        Class::PgExtension,
         converted
             .objects
             .iter()
             .map(|(oid, extension)| (*oid, extension.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_EXTENSION);
+    let comments = index.object_comments(&shared.descriptions, Class::PgExtension);
     for (_, extension) in &mut converted.objects {
         extension.comment = comments.get(&extension.id()).map(|text| text.to_string());
     }

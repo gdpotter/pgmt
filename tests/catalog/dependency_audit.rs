@@ -9,6 +9,7 @@
 //! difference has to match an entry in the list below, which says why it is there,
 //! and each entry has to match a difference.
 
+use crate::helpers::every_kind;
 use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
@@ -447,6 +448,7 @@ async fn test_recorded_dependencies_match_pg_depend() -> Result<()> {
         }
 
         let catalog = Catalog::load_unfiltered(db.pool()).await?;
+        every_kind::assert_present(&catalog);
         let recorded: BTreeSet<Edge> = catalog
             .forward_deps
             .iter()

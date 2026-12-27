@@ -16,7 +16,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{ResolvedType, SharedCatalog, class};
+use super::shared::{Class, ResolvedType, SharedCatalog};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::view::{View, ViewColumn};
 
@@ -98,14 +98,14 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_CLASS,
+        Class::PgClass,
         converted
             .objects
             .iter()
             .map(|entry| (entry.oid, entry.view.id())),
     )?;
-    let view_comments = index.object_comments(&shared.descriptions, class::PG_CLASS);
-    let column_comments = index.subobject_comments(&shared.descriptions, class::PG_CLASS);
+    let view_comments = index.object_comments(&shared.descriptions, Class::PgClass);
+    let column_comments = index.subobject_comments(&shared.descriptions, Class::PgClass);
 
     for entry in &mut converted.objects {
         let id = entry.view.id();
@@ -153,7 +153,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_CLASS, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgClass, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "view",
@@ -217,7 +217,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
         // What the body names is recorded under the view's rewrite rule, and an
         // output column's own type and collation under the view.
         let view_id = entry.view.id();
-        entry.view.depends_on = [class::PG_REWRITE, class::PG_CLASS]
+        entry.view.depends_on = [Class::PgRewrite, Class::PgClass]
             .into_iter()
             .flat_map(|class| shared.references(class, entry.oid))
             .filter(|dep| *dep != view_id)

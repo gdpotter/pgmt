@@ -18,7 +18,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::aggregate::Aggregate;
 use crate::catalog::id::DbObjectId;
 
@@ -157,13 +157,13 @@ pub async fn load_with_exclusions(
     // can only be attached to an object whose identity is already known. An
     // aggregate's comment is keyed by the `pg_proc` entry that names it.
     let index = OidIndex::from_pairs(
-        class::PG_PROC,
+        Class::PgProc,
         converted
             .objects
             .iter()
             .map(|(oid, aggregate)| (*oid, aggregate.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_PROC);
+    let comments = index.object_comments(&shared.descriptions, Class::PgProc);
     for (_, aggregate) in &mut converted.objects {
         aggregate.comment = comments.get(&aggregate.id()).map(|text| text.to_string());
     }
@@ -201,7 +201,7 @@ pub fn convert(
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_PROC, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgProc, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "aggregate",

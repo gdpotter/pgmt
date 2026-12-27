@@ -18,7 +18,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::policy::{Policy, PolicyCommand};
@@ -81,13 +81,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_POLICY,
+        Class::PgPolicy,
         converted
             .objects
             .iter()
             .map(|(oid, policy)| (*oid, policy.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_POLICY);
+    let comments = index.object_comments(&shared.descriptions, Class::PgPolicy);
     for (_, policy) in &mut converted.objects {
         policy.comment = comments.get(&policy.id()).map(|text| text.to_string());
     }
@@ -160,7 +160,7 @@ pub fn convert(raw: &RawPolicies, shared: &SharedCatalog) -> Result<Converted<(O
     for (oid, policy) in &mut converted.objects {
         policy
             .depends_on
-            .extend(shared.references(class::PG_POLICY, *oid));
+            .extend(shared.references(Class::PgPolicy, *oid));
         // An expression references the same relation once per column it reads.
         dedup_preserving_order(&mut policy.depends_on);
     }

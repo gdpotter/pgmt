@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use tracing::{debug, info};
 
 use super::oid_index::OidIndex;
-use super::shared::class;
+use super::shared::Class;
 use crate::catalog::grant::{Grant, GranteeType, target_key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
@@ -114,11 +114,11 @@ struct AclEntry {
 /// object — so the drops are reported as a count per catalog table instead.
 pub fn convert(raw: &RawGrants, index: &OidIndex) -> Vec<Grant> {
     let mut entries: Vec<AclEntry> = Vec::new();
-    let mut dropped: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut dropped: BTreeMap<Class, usize> = BTreeMap::new();
     let mut untracked = 0usize;
 
     for row in &raw.acl_rows {
-        let Some(class) = class::intern(&row.class) else {
+        let Some(class) = Class::from_name(&row.class) else {
             continue;
         };
         let Some(id) = index.get(class, row.oid) else {
@@ -413,7 +413,7 @@ mod tests {
 
     fn acl_row(oid: u32, privilege: &str, grantable: bool, grantee: u32) -> RawAclRow {
         RawAclRow {
-            class: class::PG_CLASS.to_string(),
+            class: Class::PgClass.to_string(),
             oid: Oid(oid),
             subid: 0,
             column_name: None,
@@ -426,7 +426,7 @@ mod tests {
     }
 
     fn index_of(oid: u32, id: DbObjectId) -> OidIndex {
-        OidIndex::from_pairs(class::PG_CLASS, [(Oid(oid), id)]).unwrap()
+        OidIndex::from_pairs(Class::PgClass, [(Oid(oid), id)]).unwrap()
     }
 
     /// Privileges of one grantee on one object collapse into a single grant,
@@ -487,13 +487,13 @@ mod tests {
     #[test]
     fn test_public_schema_privileges_are_not_tracked() {
         let mut row = acl_row(2200, "USAGE", false, 0);
-        row.class = class::PG_NAMESPACE.to_string();
+        row.class = Class::PgNamespace.to_string();
         let raw = RawGrants {
             acl_rows: vec![row],
             roles: roles(&[(10, "owner")]),
         };
         let index = OidIndex::from_pairs(
-            class::PG_NAMESPACE,
+            Class::PgNamespace,
             [(
                 Oid(2200),
                 DbObjectId::Schema {

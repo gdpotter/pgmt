@@ -17,7 +17,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::custom_type::{
     CompositeAttribute, CustomType, EnumValue, RangeDefinition, TypeKind,
@@ -156,14 +156,14 @@ pub async fn load_with_exclusions(
     let mut index = OidIndex::new();
     for entry in &converted.objects {
         let id = entry.custom_type.id();
-        index.insert(class::PG_TYPE, entry.oid, id.clone())?;
+        index.insert(Class::PgType, entry.oid, id.clone())?;
         if let Some(relation_oid) = entry.relation_oid {
-            index.insert(class::PG_CLASS, relation_oid, id)?;
+            index.insert(Class::PgClass, relation_oid, id)?;
         }
     }
 
-    let type_comments = index.object_comments(&shared.descriptions, class::PG_TYPE);
-    let attribute_comments = index.subobject_comments(&shared.descriptions, class::PG_CLASS);
+    let type_comments = index.object_comments(&shared.descriptions, Class::PgType);
+    let attribute_comments = index.subobject_comments(&shared.descriptions, Class::PgClass);
 
     for entry in &mut converted.objects {
         let id = entry.custom_type.id();
@@ -219,7 +219,7 @@ pub fn convert(
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_TYPE, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgType, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "type",
@@ -241,7 +241,7 @@ pub fn convert(
             ("r", Some(range)) => {
                 // The subtype, collation and functions, and the extension an
                 // operator class comes from.
-                depends_on.extend(shared.references(class::PG_TYPE, row.oid));
+                depends_on.extend(shared.references(Class::PgType, row.oid));
                 TypeKind::Range(convert_range(range, row, shared)?)
             }
             (other, _) => bail!("type {schema}.{} has unexpected kind {other}", row.name),

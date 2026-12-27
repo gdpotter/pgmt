@@ -132,15 +132,7 @@ pub fn render_grant_object_clause(object: &DbObjectId) -> String {
         DbObjectId::Table { .. } | DbObjectId::View { .. } => reference,
         // PostgreSQL has no `GRANT ... ON AGGREGATE`.
         DbObjectId::Aggregate { .. } => format!("FUNCTION {reference}"),
-        DbObjectId::Schema { .. }
-        | DbObjectId::Function { .. }
-        | DbObjectId::Procedure { .. }
-        | DbObjectId::Sequence { .. }
-        | DbObjectId::Type { .. }
-        | DbObjectId::Domain { .. } => {
-            format!("{} {reference}", object.kind().to_uppercase())
-        }
-        _ => unreachable!("not a grantable object kind: {object}"),
+        _ => format!("{} {reference}", object.kind().to_uppercase()),
     }
 }
 

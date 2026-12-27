@@ -13,7 +13,7 @@ use tracing::info;
 
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::{Collation, CollationProvider};
 use crate::catalog::id::DbObjectId;
 
@@ -112,13 +112,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_COLLATION,
+        Class::PgCollation,
         converted
             .objects
             .iter()
             .map(|(oid, collation)| (*oid, collation.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_COLLATION);
+    let comments = index.object_comments(&shared.descriptions, Class::PgCollation);
     for (_, collation) in &mut converted.objects {
         collation.comment = comments.get(&collation.id()).map(|text| text.to_string());
     }
@@ -158,7 +158,7 @@ pub fn convert(
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_COLLATION, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgCollation, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "collation",

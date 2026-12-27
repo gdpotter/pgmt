@@ -1,19 +1,20 @@
 //! Tests for the shared (cross-cutting) raw-catalog fetches and the
 //! OID → DbObjectId index built on top of them.
 
+use crate::helpers::every_kind;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::oid_index::OidIndex;
-use pgmt::catalog::raw::shared::{self, class};
+use pgmt::catalog::raw::shared::{self, Class};
 use pgmt::catalog::raw::{
-    aggregate as raw_aggregate, cast as raw_cast, constraint as raw_constraint,
-    custom_type as raw_custom_type, domain as raw_domain, extension as raw_extension,
-    function as raw_function, index as raw_index, merge_indexes, operator as raw_operator,
-    policy as raw_policy, schema as raw_schema, sequence as raw_sequence, table as raw_table,
-    trigger as raw_trigger, view as raw_view,
+    aggregate as raw_aggregate, cast as raw_cast, collation as raw_collation,
+    constraint as raw_constraint, custom_type as raw_custom_type, domain as raw_domain,
+    extension as raw_extension, function as raw_function, index as raw_index, merge_indexes,
+    operator as raw_operator, policy as raw_policy, schema as raw_schema, sequence as raw_sequence,
+    table as raw_table, trigger as raw_trigger, view as raw_view,
 };
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeSet;
@@ -66,10 +67,7 @@ async fn test_extension_ownership_covers_first_class_objects() -> Result<()> {
             sqlx::query_as("SELECT oid FROM pg_proc WHERE proname = 'uuid_generate_v4'")
                 .fetch_one(db.pool())
                 .await?;
-        assert_eq!(
-            ownership.owner(class::PG_PROC, uuid_fn.0),
-            Some("uuid-ossp")
-        );
+        assert_eq!(ownership.owner(Class::PgProc, uuid_fn.0), Some("uuid-ossp"));
 
         // A user function of the same class is untouched.
         db.execute("CREATE FUNCTION mine() RETURNS integer AS $$ SELECT 1 $$ LANGUAGE sql")
@@ -78,7 +76,7 @@ async fn test_extension_ownership_covers_first_class_objects() -> Result<()> {
         let mine: (Oid,) = sqlx::query_as("SELECT oid FROM pg_proc WHERE proname = 'mine'")
             .fetch_one(db.pool())
             .await?;
-        assert!(!ownership.is_owned(class::PG_PROC, mine.0));
+        assert!(!ownership.is_owned(Class::PgProc, mine.0));
 
         Ok(())
     })
@@ -119,14 +117,14 @@ async fn test_extension_ownership_of_relation_subobjects_comes_from_the_parent()
                 .await?;
 
         assert_eq!(
-            ownership.owner(class::PG_CLASS, table_oid),
+            ownership.owner(Class::PgClass, table_oid),
             Some("uuid-ossp")
         );
 
         // Asking about the sub-object's own OID answers "not owned" — this is
         // exactly the leak the parent rule exists to prevent.
-        assert!(!ownership.is_owned(class::PG_CLASS, index_oid));
-        assert!(!ownership.is_owned(class::PG_CONSTRAINT, constraint_oid.0));
+        assert!(!ownership.is_owned(Class::PgClass, index_oid));
+        assert!(!ownership.is_owned(Class::PgConstraint, constraint_oid.0));
 
         assert!(ownership.is_relation_subobject_owned(table_oid));
         assert_eq!(
@@ -154,18 +152,17 @@ async fn test_descriptions_carry_object_and_subobject_comments() -> Result<()> {
         let descriptions = shared::fetch_descriptions(&mut *db.conn().await).await?;
 
         let users = relation_oid(db, "users").await;
-        assert_eq!(descriptions.object(class::PG_CLASS, users), Some("People"));
+        assert_eq!(descriptions.object(Class::PgClass, users), Some("People"));
 
         // Column comments live under the same objoid with objsubid = attnum.
-        let subobjects: Vec<(i32, &str)> =
-            descriptions.subobjects(class::PG_CLASS, users).collect();
+        let subobjects: Vec<(i32, &str)> = descriptions.subobjects(Class::PgClass, users).collect();
         assert_eq!(subobjects, vec![(2, "Contact address")]);
 
         let app: (Oid,) = sqlx::query_as("SELECT oid FROM pg_namespace WHERE nspname = 'app'")
             .fetch_one(db.pool())
             .await?;
         assert_eq!(
-            descriptions.object(class::PG_NAMESPACE, app.0),
+            descriptions.object(Class::PgNamespace, app.0),
             Some("Application objects")
         );
 
@@ -200,14 +197,14 @@ async fn test_comments_attach_through_the_oid_index() -> Result<()> {
         .await?;
 
         let index = OidIndex::from_pairs(
-            class::PG_CLASS,
+            Class::PgClass,
             rows.into_iter()
                 .map(|(oid, schema, name)| (oid, DbObjectId::Table { schema, name })),
         )?;
         assert_eq!(index.len(), 2);
 
         let users_oid = relation_oid(db, "app.users").await;
-        let resolved = index.get(class::PG_CLASS, users_oid).cloned();
+        let resolved = index.get(Class::PgClass, users_oid).cloned();
         assert_eq!(
             resolved,
             Some(DbObjectId::Table {
@@ -218,7 +215,7 @@ async fn test_comments_attach_through_the_oid_index() -> Result<()> {
 
         // What the index buys: the comment is reached without a per-kind
         // pg_description join, and it is the comment the converted table carries.
-        let attached = shared.descriptions.object(class::PG_CLASS, users_oid);
+        let attached = shared.descriptions.object(Class::PgClass, users_oid);
         let tables = load_converted(&mut *db.conn().await, raw_table::load).await?;
         let users = tables
             .iter()
@@ -237,17 +234,14 @@ async fn test_comments_attach_through_the_oid_index() -> Result<()> {
         assert_eq!(
             shared
                 .descriptions
-                .get(class::PG_CLASS, users_oid, email_attnum.0),
+                .get(Class::PgClass, users_oid, email_attnum.0),
             Some("Contact address")
         );
 
         // An uncommented object has no entry.
         let orders_oid = relation_oid(db, "app.orders").await;
-        assert!(index.contains(class::PG_CLASS, orders_oid));
-        assert_eq!(
-            shared.descriptions.object(class::PG_CLASS, orders_oid),
-            None
-        );
+        assert!(index.contains(Class::PgClass, orders_oid));
+        assert_eq!(shared.descriptions.object(Class::PgClass, orders_oid), None);
 
         Ok(())
     })
@@ -347,7 +341,7 @@ async fn test_subobject_comments_resolve_through_the_index() -> Result<()> {
             name: "users".to_string(),
         };
         let index = OidIndex::from_pairs(
-            class::PG_CLASS,
+            Class::PgClass,
             [
                 (users_oid, users_id.clone()),
                 (
@@ -360,7 +354,7 @@ async fn test_subobject_comments_resolve_through_the_index() -> Result<()> {
             ],
         )?;
 
-        let by_object = index.subobject_comments(&shared.descriptions, class::PG_CLASS);
+        let by_object = index.subobject_comments(&shared.descriptions, Class::PgClass);
         let users_columns = by_object
             .get(&users_id)
             .expect("users has a column comment");
@@ -383,69 +377,6 @@ async fn test_subobject_comments_resolve_through_the_index() -> Result<()> {
     .await
 }
 
-/// A schema wide enough that every kind contributes to the index.
-const SCHEMA: &[&str] = &[
-    "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"",
-    "CREATE SCHEMA app",
-    "CREATE TYPE app.status AS ENUM ('active', 'retired')",
-    "CREATE TYPE app.point2d AS (x integer, y integer)",
-    "CREATE DOMAIN app.email AS text CHECK (VALUE LIKE '%@%')",
-    "CREATE SEQUENCE app.counter",
-    r#"CREATE TABLE app.users (
-        id integer PRIMARY KEY,
-        email app.email NOT NULL,
-        state app.status NOT NULL DEFAULT 'active',
-        home app.point2d,
-        CONSTRAINT users_id_positive CHECK (id > 0)
-    )"#,
-    "CREATE INDEX users_email_idx ON app.users (email)",
-    "CREATE VIEW app.active_users AS SELECT id, email FROM app.users WHERE state = 'active'",
-    r#"CREATE FUNCTION app.touch() RETURNS trigger AS $$
-       BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql"#,
-    "CREATE TRIGGER users_touch BEFORE UPDATE ON app.users FOR EACH ROW EXECUTE FUNCTION app.touch()",
-    "ALTER TABLE app.users ENABLE ROW LEVEL SECURITY",
-    "CREATE POLICY users_self ON app.users USING (id > 0)",
-    "CREATE FUNCTION app.combine(integer, integer) RETURNS integer AS $$ SELECT $1 + $2 $$ LANGUAGE sql IMMUTABLE",
-    "CREATE OPERATOR app.=== (LEFTARG = integer, RIGHTARG = integer, FUNCTION = app.combine)",
-    "CREATE AGGREGATE app.total (integer) (SFUNC = app.combine, STYPE = integer, INITCOND = '0')",
-    "CREATE FUNCTION app.email_to_status(app.email) RETURNS app.status AS $$ SELECT 'active'::app.status $$ LANGUAGE sql IMMUTABLE",
-    "CREATE CAST (app.email AS app.status) WITH FUNCTION app.email_to_status(app.email)",
-];
-
-/// The identity of every object a full catalog load produces, grants aside:
-/// grants are attached state rather than objects the index addresses.
-fn catalog_object_ids(catalog: &Catalog) -> BTreeSet<DbObjectId> {
-    let mut ids = BTreeSet::new();
-
-    // Schemas have no DependsOn impl; their identity is just the name.
-    for schema in &catalog.schemas {
-        ids.insert(DbObjectId::Schema {
-            name: schema.name.clone(),
-        });
-    }
-
-    fn collect<T: DependsOn>(items: &[T], ids: &mut BTreeSet<DbObjectId>) {
-        ids.extend(items.iter().map(|item| item.id()));
-    }
-
-    collect(&catalog.tables, &mut ids);
-    collect(&catalog.views, &mut ids);
-    collect(&catalog.types, &mut ids);
-    collect(&catalog.domains, &mut ids);
-    collect(&catalog.functions, &mut ids);
-    collect(&catalog.aggregates, &mut ids);
-    collect(&catalog.operators, &mut ids);
-    collect(&catalog.casts, &mut ids);
-    collect(&catalog.sequences, &mut ids);
-    collect(&catalog.indexes, &mut ids);
-    collect(&catalog.constraints, &mut ids);
-    collect(&catalog.triggers, &mut ids);
-    collect(&catalog.policies, &mut ids);
-    collect(&catalog.extensions, &mut ids);
-
-    ids
-}
-
 /// A converter's OID index outlives the converter: the per-kind indexes of one
 /// load merge into a single index in which every object that load produced is
 /// addressable. That is what lets OID-addressed state beyond comments be
@@ -453,7 +384,7 @@ fn catalog_object_ids(catalog: &Catalog) -> BTreeSet<DbObjectId> {
 #[tokio::test]
 async fn test_merged_oid_index_addresses_every_loaded_object() -> Result<()> {
     with_test_db(async |db| {
-        for statement in SCHEMA {
+        for statement in every_kind::SCHEMA {
             db.execute(statement).await;
         }
 
@@ -474,6 +405,9 @@ async fn test_merged_oid_index_addresses_every_loaded_object() -> Result<()> {
         raw_domain::load_with_exclusions(&mut conn, &shared)
             .await?
             .collect_into("domain", &mut indexes);
+        raw_collation::load_with_exclusions(&mut conn, &shared)
+            .await?
+            .collect_into("collation", &mut indexes);
         raw_function::load_with_exclusions(&mut conn, &shared)
             .await?
             .collect_into("function", &mut indexes);
@@ -509,8 +443,12 @@ async fn test_merged_oid_index_addresses_every_loaded_object() -> Result<()> {
         let addressed: BTreeSet<DbObjectId> = merged.iter().map(|(_, _, id)| id.clone()).collect();
 
         let catalog = Catalog::load_unfiltered(db.pool()).await?;
-        let missing: Vec<String> = catalog_object_ids(&catalog)
-            .difference(&addressed)
+        every_kind::assert_present(&catalog);
+        let missing: Vec<String> = catalog
+            .objects()
+            .into_iter()
+            .map(|object| object.id())
+            .filter(|id| !addressed.contains(id))
             .map(|id| id.to_string())
             .collect();
         assert!(
@@ -525,7 +463,7 @@ async fn test_merged_oid_index_addresses_every_loaded_object() -> Result<()> {
         // `pg_class` entry its attribute comments hang off.
         let users = relation_oid(db, "app.users").await;
         assert_eq!(
-            merged.get(class::PG_CLASS, users),
+            merged.get(Class::PgClass, users),
             Some(&DbObjectId::Table {
                 schema: "app".to_string(),
                 name: "users".to_string(),
@@ -539,9 +477,9 @@ async fn test_merged_oid_index_addresses_every_loaded_object() -> Result<()> {
             schema: "app".to_string(),
             name: "point2d".to_string(),
         };
-        assert_eq!(merged.get(class::PG_TYPE, point2d.0), Some(&point2d_id));
+        assert_eq!(merged.get(Class::PgType, point2d.0), Some(&point2d_id));
         assert_eq!(
-            merged.get(class::PG_CLASS, point2d_relation),
+            merged.get(Class::PgClass, point2d_relation),
             Some(&point2d_id)
         );
 

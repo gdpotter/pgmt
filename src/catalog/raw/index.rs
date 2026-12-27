@@ -18,7 +18,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::index::{Index, IndexColumn, IndexType};
@@ -112,13 +112,13 @@ pub async fn load_with_exclusions(
     // can only be attached to an object whose identity is already known. An
     // index's comment is addressed under `pg_class`, like any relation's.
     let index = OidIndex::from_pairs(
-        class::PG_CLASS,
+        Class::PgClass,
         converted
             .objects
             .iter()
             .map(|(oid, entry)| (*oid, entry.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_CLASS);
+    let comments = index.object_comments(&shared.descriptions, Class::PgClass);
     for (_, entry) in &mut converted.objects {
         entry.comment = comments.get(&entry.id()).map(|text| text.to_string());
     }
@@ -167,7 +167,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
         // created, which records membership only on the parent.
         let extension = shared
             .extensions
-            .owner(class::PG_CLASS, row.oid)
+            .owner(Class::PgClass, row.oid)
             .or_else(|| shared.extensions.owner_of_relation_subobject(row.table_oid));
         if let Some(extension) = extension {
             converted.excluded.push(Excluded::new(
@@ -273,7 +273,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
     for (oid, index) in &mut converted.objects {
         index
             .depends_on
-            .extend(shared.references(class::PG_CLASS, *oid));
+            .extend(shared.references(Class::PgClass, *oid));
         // Several referents can resolve to the same extension, and an index
         // references the same type once per column that has it.
         dedup_preserving_order(&mut index.depends_on);

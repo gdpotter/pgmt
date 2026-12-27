@@ -46,12 +46,23 @@ pub fn resolve_type_dependency(
         Some("c") => {
             // Composite type - check if from table/view or explicit CREATE TYPE
             match relkind {
-                Some("r") | Some("p") => DbObjectId::Table { schema, name },
-                Some("v") | Some("m") => DbObjectId::View { schema, name },
-                _ => DbObjectId::Type { schema, name },
+                Some(relkind) => relation_id(relkind, schema, name)?,
+                None => DbObjectId::Type { schema, name },
             }
         }
         _ => DbObjectId::Type { schema, name },
+    })
+}
+
+/// The object a `pg_class` row of this `relkind` is, or `None` if it isn't one of
+/// its own, such as an index or a TOAST table.
+pub fn relation_id(relkind: &str, schema: String, name: String) -> Option<DbObjectId> {
+    Some(match relkind {
+        "r" | "p" => DbObjectId::Table { schema, name },
+        "v" | "m" => DbObjectId::View { schema, name },
+        "S" => DbObjectId::Sequence { schema, name },
+        "c" => DbObjectId::Type { schema, name },
+        _ => return None,
     })
 }
 

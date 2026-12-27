@@ -17,7 +17,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, IdentityKind, PrimaryKey, Table};
@@ -136,19 +136,19 @@ pub async fn load_with_exclusions(
     // `pg_description` addresses their comments under different classes.
     let mut index = OidIndex::new();
     for entry in &converted.objects {
-        index.insert(class::PG_CLASS, entry.oid, entry.table.id())?;
+        index.insert(Class::PgClass, entry.oid, entry.table.id())?;
         if let (Some(pk_oid), Some(pk)) = (entry.primary_key_oid, &entry.table.primary_key) {
             index.insert(
-                class::PG_CONSTRAINT,
+                Class::PgConstraint,
                 pk_oid,
                 primary_key_id(&entry.table, pk),
             )?;
         }
     }
 
-    let table_comments = index.object_comments(&shared.descriptions, class::PG_CLASS);
-    let column_comments = index.subobject_comments(&shared.descriptions, class::PG_CLASS);
-    let constraint_comments = index.object_comments(&shared.descriptions, class::PG_CONSTRAINT);
+    let table_comments = index.object_comments(&shared.descriptions, Class::PgClass);
+    let column_comments = index.subobject_comments(&shared.descriptions, Class::PgClass);
+    let constraint_comments = index.object_comments(&shared.descriptions, Class::PgConstraint);
 
     for entry in &mut converted.objects {
         let id = entry.table.id();
@@ -216,7 +216,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_CLASS, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgClass, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "table",
@@ -267,7 +267,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         // neither is a dependency on anything else.
         let own = &converted.objects[idx].table;
         let mut expression_depends_on =
-            shared.column_references(class::PG_ATTRDEF, row.attrelid, row.attnum);
+            shared.column_references(Class::PgAttrdef, row.attrelid, row.attnum);
         expression_depends_on.retain(|dep| match dep {
             DbObjectId::Table { schema, name }
             | DbObjectId::Column {

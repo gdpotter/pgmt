@@ -17,7 +17,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::domain::{Domain, DomainCheckConstraint};
 use crate::catalog::id::DbObjectId;
@@ -96,13 +96,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_TYPE,
+        Class::PgType,
         converted
             .objects
             .iter()
             .map(|(oid, domain)| (*oid, domain.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_TYPE);
+    let comments = index.object_comments(&shared.descriptions, Class::PgType);
     for (_, domain) in &mut converted.objects {
         domain.comment = comments.get(&domain.id()).map(|text| text.to_string());
     }
@@ -139,7 +139,7 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_TYPE, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgType, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "domain",
@@ -189,7 +189,7 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         };
         // PostgreSQL records what the DEFAULT names under the domain, together
         // with its base type and collation.
-        let mut default_depends_on = shared.references(class::PG_TYPE, row.oid);
+        let mut default_depends_on = shared.references(Class::PgType, row.oid);
         default_depends_on.retain(|dep| *dep != domain_id && !type_depends_on.contains(dep));
         let check_constraints = constraints.get(&row.oid.0).cloned().unwrap_or_default();
 
@@ -244,7 +244,7 @@ fn check_constraints_by_domain(
             .push(DomainCheckConstraint {
                 name: row.name.clone(),
                 expression: row.expression.clone(),
-                depends_on: shared.references(class::PG_CONSTRAINT, row.oid),
+                depends_on: shared.references(Class::PgConstraint, row.oid),
             });
     }
     by_domain

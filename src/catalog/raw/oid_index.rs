@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 
-use super::shared::Descriptions;
+use super::shared::{Class, Descriptions};
 use crate::catalog::id::DbObjectId;
 
 /// Maps a catalog address — `(catalog table, OID)` — to the logical identity of
@@ -31,7 +31,7 @@ use crate::catalog::id::DbObjectId;
 /// edge that resolves through it.
 #[derive(Debug, Clone, Default)]
 pub struct OidIndex {
-    by_key: BTreeMap<(&'static str, u32), DbObjectId>,
+    by_key: BTreeMap<(Class, u32), DbObjectId>,
 }
 
 impl OidIndex {
@@ -43,7 +43,7 @@ impl OidIndex {
     ///
     /// Re-registering the same identity is a no-op; a conflicting identity is an
     /// error naming both sides.
-    pub fn insert(&mut self, class: &'static str, oid: Oid, id: DbObjectId) -> Result<()> {
+    pub fn insert(&mut self, class: Class, oid: Oid, id: DbObjectId) -> Result<()> {
         if let Some(existing) = self.by_key.get(&(class, oid.0)) {
             if *existing == id {
                 return Ok(());
@@ -62,7 +62,7 @@ impl OidIndex {
 
     /// Build an index whose entries all come from one catalog table.
     pub fn from_pairs(
-        class: &'static str,
+        class: Class,
         pairs: impl IntoIterator<Item = (Oid, DbObjectId)>,
     ) -> Result<Self> {
         let mut index = Self::new();
@@ -72,12 +72,12 @@ impl OidIndex {
         Ok(index)
     }
 
-    pub fn get(&self, class: &'static str, oid: Oid) -> Option<&DbObjectId> {
+    pub fn get(&self, class: Class, oid: Oid) -> Option<&DbObjectId> {
         self.by_key.get(&(class, oid.0))
     }
 
     #[allow(dead_code)]
-    pub fn contains(&self, class: &'static str, oid: Oid) -> bool {
+    pub fn contains(&self, class: Class, oid: Oid) -> bool {
         self.by_key.contains_key(&(class, oid.0))
     }
 
@@ -92,17 +92,14 @@ impl OidIndex {
         self.by_key.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&'static str, Oid, &DbObjectId)> {
+    pub fn iter(&self) -> impl Iterator<Item = (Class, Oid, &DbObjectId)> {
         self.by_key
             .iter()
             .map(|((class, oid), id)| (*class, Oid(*oid), id))
     }
 
     /// The entries addressed through one catalog table, in OID order.
-    fn entries_of(
-        &self,
-        class: &'static str,
-    ) -> impl Iterator<Item = (Oid, &DbObjectId)> + use<'_> {
+    fn entries_of(&self, class: Class) -> impl Iterator<Item = (Oid, &DbObjectId)> + use<'_> {
         self.by_key
             .range((class, u32::MIN)..=(class, u32::MAX))
             .map(|((_, oid), id)| (Oid(*oid), id))
@@ -117,7 +114,7 @@ impl OidIndex {
     pub fn object_comments<'a>(
         &'a self,
         descriptions: &'a Descriptions,
-        class: &'static str,
+        class: Class,
     ) -> BTreeMap<&'a DbObjectId, &'a str> {
         self.entries_of(class)
             .filter_map(|(oid, id)| descriptions.object(class, oid).map(|comment| (id, comment)))
@@ -135,7 +132,7 @@ impl OidIndex {
     pub fn subobject_comments<'a>(
         &'a self,
         descriptions: &'a Descriptions,
-        class: &'static str,
+        class: Class,
     ) -> BTreeMap<&'a DbObjectId, BTreeMap<i32, &'a str>> {
         self.entries_of(class)
             .filter_map(|(oid, id)| {
@@ -153,7 +150,6 @@ impl OidIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::raw::shared::class;
 
     fn table(name: &str) -> DbObjectId {
         DbObjectId::Table {
@@ -173,20 +169,17 @@ mod tests {
     #[test]
     fn test_lookup_returns_indexed_identity() {
         let index = OidIndex::from_pairs(
-            class::PG_CLASS,
+            Class::PgClass,
             [(Oid(16400), table("users")), (Oid(16401), table("orders"))],
         )
         .unwrap();
 
+        assert_eq!(index.get(Class::PgClass, Oid(16400)), Some(&table("users")));
         assert_eq!(
-            index.get(class::PG_CLASS, Oid(16400)),
-            Some(&table("users"))
-        );
-        assert_eq!(
-            index.get(class::PG_CLASS, Oid(16401)),
+            index.get(Class::PgClass, Oid(16401)),
             Some(&table("orders"))
         );
-        assert_eq!(index.get(class::PG_CLASS, Oid(99999)), None);
+        assert_eq!(index.get(Class::PgClass, Oid(99999)), None);
         assert_eq!(index.len(), 2);
     }
 
@@ -194,10 +187,10 @@ mod tests {
     fn test_reinserting_same_identity_is_idempotent() {
         let mut index = OidIndex::new();
         index
-            .insert(class::PG_CLASS, Oid(16400), table("users"))
+            .insert(Class::PgClass, Oid(16400), table("users"))
             .unwrap();
         index
-            .insert(class::PG_CLASS, Oid(16400), table("users"))
+            .insert(Class::PgClass, Oid(16400), table("users"))
             .unwrap();
         assert_eq!(index.len(), 1);
     }
@@ -206,11 +199,11 @@ mod tests {
     fn test_conflicting_identity_for_one_address_is_an_error() {
         let mut index = OidIndex::new();
         index
-            .insert(class::PG_CLASS, Oid(16400), table("users"))
+            .insert(Class::PgClass, Oid(16400), table("users"))
             .unwrap();
 
         let err = index
-            .insert(class::PG_CLASS, Oid(16400), table("orders"))
+            .insert(Class::PgClass, Oid(16400), table("orders"))
             .unwrap_err();
         let message = err.to_string();
         assert!(message.contains("16400"), "message was: {message}");
@@ -227,28 +220,25 @@ mod tests {
     fn test_same_oid_in_two_catalogs_addresses_two_objects() {
         let mut index = OidIndex::new();
         index
-            .insert(class::PG_CLASS, Oid(16400), table("users"))
+            .insert(Class::PgClass, Oid(16400), table("users"))
             .unwrap();
         index
-            .insert(class::PG_CONSTRAINT, Oid(16400), constraint("users_pkey"))
+            .insert(Class::PgConstraint, Oid(16400), constraint("users_pkey"))
             .unwrap();
 
         assert_eq!(index.len(), 2);
+        assert_eq!(index.get(Class::PgClass, Oid(16400)), Some(&table("users")));
         assert_eq!(
-            index.get(class::PG_CLASS, Oid(16400)),
-            Some(&table("users"))
-        );
-        assert_eq!(
-            index.get(class::PG_CONSTRAINT, Oid(16400)),
+            index.get(Class::PgConstraint, Oid(16400)),
             Some(&constraint("users_pkey"))
         );
-        assert!(!index.contains(class::PG_TYPE, Oid(16400)));
+        assert!(!index.contains(Class::PgType, Oid(16400)));
     }
 
     #[test]
     fn test_iteration_is_ordered_by_oid_within_a_class() {
         let index = OidIndex::from_pairs(
-            class::PG_CLASS,
+            Class::PgClass,
             [
                 (Oid(16402), table("c")),
                 (Oid(16400), table("a")),

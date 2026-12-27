@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod docker;
+pub mod every_kind;
 pub mod harness;
 pub mod in_use;
 pub mod migration;

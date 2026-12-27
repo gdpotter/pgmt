@@ -80,8 +80,10 @@ fn revoke_missing_default_public(id: &DbObjectId, object_grants: &[&Grant]) -> V
         return Vec::new();
     };
 
-    get_default_public_privileges(id)
-        .into_iter()
+    default_public_privileges(id)
+        .unwrap_or_default()
+        .iter()
+        .map(|privilege| privilege.to_string())
         .filter(|privilege| {
             !object_grants.iter().any(|g| {
                 matches!(&g.grantee, GranteeType::Public) && g.privileges.contains(privilege)
@@ -437,24 +439,28 @@ fn generate_revoke_for_new_explicit_acls(
     steps
 }
 
-/// Get the default PUBLIC privileges for an object kind.
-/// These are the privileges that PostgreSQL grants to PUBLIC by default.
-fn get_default_public_privileges(object: &DbObjectId) -> Vec<String> {
+/// The privileges PostgreSQL gives PUBLIC on a new object of this kind, or `None`
+/// for a kind that has no privileges at all.
+pub fn default_public_privileges(object: &DbObjectId) -> Option<&'static [&'static str]> {
     match object {
-        // Functions, procedures, and aggregates: PUBLIC has EXECUTE by default
         DbObjectId::Function { .. }
         | DbObjectId::Procedure { .. }
-        | DbObjectId::Aggregate { .. } => {
-            vec!["EXECUTE".to_string()]
-        }
-        // Types and domains: PUBLIC has USAGE by default
-        DbObjectId::Type { .. } | DbObjectId::Domain { .. } => {
-            vec!["USAGE".to_string()]
-        }
-        // Everything else has no PUBLIC defaults (owner only). Columns never have
-        // default privileges (attacl is NULL by default).
-        _ => {
-            vec![]
-        }
+        | DbObjectId::Aggregate { .. } => Some(&["EXECUTE"]),
+        DbObjectId::Type { .. } | DbObjectId::Domain { .. } => Some(&["USAGE"]),
+        DbObjectId::Schema { .. }
+        | DbObjectId::Table { .. }
+        | DbObjectId::View { .. }
+        | DbObjectId::Sequence { .. }
+        | DbObjectId::Column { .. } => Some(&[]),
+        DbObjectId::Collation { .. }
+        | DbObjectId::Index { .. }
+        | DbObjectId::Constraint { .. }
+        | DbObjectId::Trigger { .. }
+        | DbObjectId::Policy { .. }
+        | DbObjectId::Extension { .. }
+        | DbObjectId::Operator { .. }
+        | DbObjectId::Cast { .. }
+        | DbObjectId::Grant { .. }
+        | DbObjectId::Comment { .. } => None,
     }
 }

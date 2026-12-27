@@ -14,62 +14,68 @@ use anyhow::Result;
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
+use std::fmt;
 use tracing::info;
 
 use super::reference::References;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::resolve_type_dependency;
 
-/// Names of the `pg_catalog` tables an OID can be addressed through.
-///
-/// An OID identifies a row within one catalog table, so both `pg_depend`
-/// (`classid`) and `pg_description` (`classoid`) qualify their OIDs by catalog
-/// table. Lookups here take the same qualification.
-pub mod class {
-    pub const PG_CLASS: &str = "pg_class";
-    pub const PG_PROC: &str = "pg_proc";
-    pub const PG_TYPE: &str = "pg_type";
-    pub const PG_NAMESPACE: &str = "pg_namespace";
-    pub const PG_OPERATOR: &str = "pg_operator";
-    pub const PG_CAST: &str = "pg_cast";
-    pub const PG_CONSTRAINT: &str = "pg_constraint";
-    pub const PG_OPCLASS: &str = "pg_opclass";
-    pub const PG_TRIGGER: &str = "pg_trigger";
-    pub const PG_POLICY: &str = "pg_policy";
-    pub const PG_EXTENSION: &str = "pg_extension";
-    pub const PG_COLLATION: &str = "pg_collation";
-    pub const PG_REWRITE: &str = "pg_rewrite";
-    pub const PG_ATTRDEF: &str = "pg_attrdef";
+/// Defines [`Class`] and the names its variants go by in `pg_class`.
+macro_rules! classes {
+    ($($class:ident = $name:literal,)*) => {
+        /// The `pg_catalog` tables an OID can be addressed through.
+        ///
+        /// An OID identifies a row within one catalog table, so both `pg_depend`
+        /// (`classid`) and `pg_description` (`classoid`) qualify their OIDs by
+        /// catalog table. Lookups here take the same qualification.
+        #[allow(clippy::enum_variant_names)] // Each is named as PostgreSQL names it.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Class {
+            $($class,)*
+        }
 
-    /// The catalog tables above, the only ones anything here is addressed
-    /// through.
-    pub const ALL: [&str; 14] = [
-        PG_CLASS,
-        PG_PROC,
-        PG_TYPE,
-        PG_NAMESPACE,
-        PG_OPERATOR,
-        PG_CAST,
-        PG_CONSTRAINT,
-        PG_OPCLASS,
-        PG_TRIGGER,
-        PG_POLICY,
-        PG_EXTENSION,
-        PG_COLLATION,
-        PG_REWRITE,
-        PG_ATTRDEF,
-    ];
+        impl Class {
+            /// The class a `relname` string from `pg_depend` or `pg_description`
+            /// names. A row addressed through some other catalog table (a comment
+            /// on a language, an extension owning a text-search configuration)
+            /// has none, and nothing can look it up.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$class),)*
+                    _ => None,
+                }
+            }
 
-    /// The constant naming this catalog table, for a name that arrives as a
-    /// `relname` string from `pg_depend` or `pg_description`.
-    ///
-    /// The shared maps key on the constants rather than on owned strings, so a
-    /// lookup allocates nothing. A row addressed through some other catalog
-    /// table (a comment on a language, an extension owning a text-search
-    /// configuration) has no constant and is not interned: nothing here looks it
-    /// up.
-    pub fn intern(name: &str) -> Option<&'static str> {
-        ALL.into_iter().find(|known| *known == name)
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$class => $name,)*
+                }
+            }
+        }
+    };
+}
+
+classes! {
+    PgAttrdef = "pg_attrdef",
+    PgCast = "pg_cast",
+    PgClass = "pg_class",
+    PgCollation = "pg_collation",
+    PgConstraint = "pg_constraint",
+    PgExtension = "pg_extension",
+    PgNamespace = "pg_namespace",
+    PgOpclass = "pg_opclass",
+    PgOperator = "pg_operator",
+    PgPolicy = "pg_policy",
+    PgProc = "pg_proc",
+    PgRewrite = "pg_rewrite",
+    PgTrigger = "pg_trigger",
+    PgType = "pg_type",
+}
+
+impl fmt::Display for Class {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -119,19 +125,19 @@ impl NamespaceMap {
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionOwnership {
     /// (catalog table, object OID) → owning extension name.
-    owners: BTreeMap<(&'static str, u32), String>,
+    owners: BTreeMap<(Class, u32), String>,
 }
 
 impl ExtensionOwnership {
     /// The extension owning this object, for object classes that carry their own
     /// `deptype = 'e'` row: tables, views, functions, types, sequences,
     /// operators, casts — every first-class object.
-    pub fn owner(&self, class: &'static str, oid: Oid) -> Option<&str> {
+    pub fn owner(&self, class: Class, oid: Oid) -> Option<&str> {
         self.owners.get(&(class, oid.0)).map(String::as_str)
     }
 
     #[allow(dead_code)]
-    pub fn is_owned(&self, class: &'static str, oid: Oid) -> bool {
+    pub fn is_owned(&self, class: Class, oid: Oid) -> bool {
         self.owner(class, oid).is_some()
     }
 
@@ -143,7 +149,7 @@ impl ExtensionOwnership {
     /// parent table. Asking about the sub-object's own OID always answers "not
     /// owned" and leaks the object.
     pub fn owner_of_relation_subobject(&self, parent_relation: Oid) -> Option<&str> {
-        self.owner(class::PG_CLASS, parent_relation)
+        self.owner(Class::PgClass, parent_relation)
     }
 
     #[allow(dead_code)]
@@ -157,16 +163,16 @@ impl ExtensionOwnership {
 /// sub-object (a column, by attnum).
 #[derive(Debug, Clone, Default)]
 pub struct Descriptions {
-    by_key: BTreeMap<(&'static str, u32, i32), String>,
+    by_key: BTreeMap<(Class, u32, i32), String>,
 }
 
 impl Descriptions {
     /// The comment on an object itself (`objsubid = 0`).
-    pub fn object(&self, class: &'static str, oid: Oid) -> Option<&str> {
+    pub fn object(&self, class: Class, oid: Oid) -> Option<&str> {
         self.get(class, oid, 0)
     }
 
-    pub fn get(&self, class: &'static str, oid: Oid, objsubid: i32) -> Option<&str> {
+    pub fn get(&self, class: Class, oid: Oid, objsubid: i32) -> Option<&str> {
         self.by_key
             .get(&(class, oid.0, objsubid))
             .map(String::as_str)
@@ -175,7 +181,7 @@ impl Descriptions {
     /// Every sub-object comment on this object, as `(objsubid, comment)` in
     /// ascending `objsubid` order. For a relation the `objsubid` is the column's
     /// attnum.
-    pub fn subobjects(&self, class: &'static str, oid: Oid) -> impl Iterator<Item = (i32, &str)> {
+    pub fn subobjects(&self, class: Class, oid: Oid) -> impl Iterator<Item = (i32, &str)> {
         self.by_key
             .range((class, oid.0, 1)..=(class, oid.0, i32::MAX))
             .map(|((_, _, subid), text)| (*subid, text.as_str()))
@@ -212,7 +218,7 @@ pub struct TypeMap {
     by_oid: BTreeMap<u32, TypeEntry>,
     /// The functions and casts PostgreSQL created along with a range or
     /// multirange type, by catalog table and OID, and the type's OID.
-    parts: BTreeMap<(&'static str, u32), Oid>,
+    parts: BTreeMap<(Class, u32), Oid>,
 }
 
 impl TypeMap {
@@ -222,7 +228,7 @@ impl TypeMap {
 
     /// The type a function or cast was created with, for the constructors and the
     /// cast to its multirange that come with a range.
-    pub fn owner_of(&self, class: &'static str, oid: Oid) -> Option<Oid> {
+    pub fn owner_of(&self, class: Class, oid: Oid) -> Option<Oid> {
         self.parts.get(&(class, oid.0)).copied()
     }
 
@@ -302,7 +308,7 @@ impl SharedCatalog {
             name: &entry.name,
             typtype: &entry.typtype,
             relkind: entry.relkind.as_deref(),
-            extension: self.extensions.owner(class::PG_TYPE, entry.oid),
+            extension: self.extensions.owner(Class::PgType, entry.oid),
             is_array: entry.oid != oid,
             range: entry.range.and_then(|range| {
                 let range = self.types.get(range)?;
@@ -373,7 +379,7 @@ pub async fn fetch_extension_ownership(conn: &mut PgConnection) -> Result<Extens
         owners: rows
             .into_iter()
             .filter_map(|row| {
-                let class = class::intern(&row.class_name)?;
+                let class = Class::from_name(&row.class_name)?;
                 Some(((class, row.objid.0), row.extension))
             })
             .collect(),
@@ -411,7 +417,7 @@ pub async fn fetch_descriptions(conn: &mut PgConnection) -> Result<Descriptions>
         by_key: rows
             .into_iter()
             .filter_map(|row| {
-                let class = class::intern(&row.class_name)?;
+                let class = Class::from_name(&row.class_name)?;
                 Some(((class, row.objoid.0, row.objsubid), row.description))
             })
             .collect(),
@@ -460,7 +466,7 @@ pub async fn fetch_types(conn: &mut PgConnection) -> Result<TypeMap> {
     Ok(TypeMap {
         parts: parts
             .into_iter()
-            .filter_map(|row| Some(((class::intern(&row.class)?, row.oid.0), row.type_oid)))
+            .filter_map(|row| Some(((Class::from_name(&row.class)?, row.oid.0), row.type_oid)))
             .collect(),
         by_oid: rows
             .into_iter()
@@ -480,21 +486,4 @@ pub async fn fetch_types(conn: &mut PgConnection) -> Result<TypeMap> {
             })
             .collect(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::class;
-
-    /// The shared maps can only be looked up through the class constants, so a
-    /// constant that the interning misses would silently make every lookup of
-    /// that catalog table answer "absent".
-    #[test]
-    fn test_interning_covers_every_class_constant() {
-        for name in class::ALL {
-            assert_eq!(class::intern(name), Some(name));
-        }
-        // A catalog table nothing here is addressed through stays uninterned.
-        assert_eq!(class::intern("pg_language"), None);
-    }
 }

@@ -20,7 +20,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::constraint::{Constraint, ConstraintType};
 use crate::catalog::id::DbObjectId;
 
@@ -261,13 +261,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_CONSTRAINT,
+        Class::PgConstraint,
         converted
             .objects
             .iter()
             .map(|(oid, constraint)| (*oid, constraint.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_CONSTRAINT);
+    let comments = index.object_comments(&shared.descriptions, Class::PgConstraint);
     for (_, constraint) in &mut converted.objects {
         constraint.comment = comments.get(&constraint.id()).map(|text| text.to_string());
     }
@@ -411,9 +411,9 @@ pub fn convert(
         // What a CHECK expression names is recorded under the constraint. An
         // exclusion constraint's expressions and predicate are recorded under
         // the index that implements it.
-        depends_on.extend(shared.references(class::PG_CONSTRAINT, row.oid));
+        depends_on.extend(shared.references(Class::PgConstraint, row.oid));
         if let Some(index) = row.exclusion_index_oid {
-            depends_on.extend(shared.references(class::PG_CLASS, index));
+            depends_on.extend(shared.references(Class::PgClass, index));
         }
 
         converted.objects.push((

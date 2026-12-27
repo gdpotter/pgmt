@@ -15,7 +15,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::operator::Operator;
 
@@ -166,10 +166,10 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_OPERATOR,
+        Class::PgOperator,
         converted.objects.iter().map(|(oid, op)| (*oid, op.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_OPERATOR);
+    let comments = index.object_comments(&shared.descriptions, Class::PgOperator);
     for (_, operator) in &mut converted.objects {
         operator.comment = comments.get(&operator.id()).map(|text| text.to_string());
     }
@@ -204,7 +204,7 @@ pub fn convert(raw: &[RawOperator], shared: &SharedCatalog) -> Result<Converted<
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_OPERATOR, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgOperator, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "operator",

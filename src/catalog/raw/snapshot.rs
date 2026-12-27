@@ -26,36 +26,56 @@
 //!   then never found in the catalog it is diffed against.
 
 use super::exclusion::sql;
+use crate::catalog::id::DbObjectId;
 use anyhow::Result;
 use sqlx::PgPool;
 
-/// One row of the snapshot: a kind tag, the coordinates a
-/// [`crate::catalog::id::DbObjectId`] of that kind is built from, and the OID
-/// the object was allocated. Every coordinate is text, and the ones a kind does
-/// not have are null.
-///
-/// Turning a row back into an identity is [`crate::catalog::identity`]'s job —
-/// the OID stops here, as it does for every other raw fetch.
+/// One row of the snapshot: the position of the branch it came from, the
+/// coordinates that branch builds a [`DbObjectId`] from, and the OID the object
+/// was allocated. The coordinates a kind does not have are null.
 #[derive(sqlx::FromRow)]
-pub struct Row {
-    #[sqlx(rename = "type")]
-    pub kind: String,
-    pub schema: Option<String>,
-    pub name: String,
+struct Row {
+    branch: i32,
+    schema: Option<String>,
+    name: Option<String>,
     #[sqlx(rename = "tbl")]
-    pub table: Option<String>,
-    pub args: Option<String>,
-    pub oid: i64,
+    table: Option<String>,
+    args: Option<String>,
+    oid: i64,
 }
 
-/// Every object identity in the database, in one round trip.
-pub async fn fetch(pool: &PgPool) -> Result<Vec<Row>> {
+/// What a [`DbObjectId`] is built from. A coordinate the kind does not have is
+/// empty.
+#[derive(Default)]
+struct Coordinates {
+    schema: String,
+    name: String,
+    table: String,
+    args: String,
+}
+
+/// Every object identity in the database, in one round trip, with the OID each
+/// object was allocated.
+pub async fn fetch(pool: &PgPool) -> Result<Vec<(i64, DbObjectId)>> {
     // The query is composed entirely from the branch definitions below —
     // catalog table names and predicates written in this repository, with no
     // value from the database or the user reaching it.
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query()))
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query()))
         .fetch_all(pool)
-        .await?)
+        .await?;
+    let branches = branches();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let at = Coordinates {
+                schema: row.schema.unwrap_or_default(),
+                name: row.name.unwrap_or_default(),
+                table: row.table.unwrap_or_default(),
+                args: row.args.unwrap_or_default(),
+            };
+            (row.oid, (branches[row.branch as usize].id)(at))
+        })
+        .collect())
 }
 
 /// The current OID boundary mark (see [`marks_query`]).
@@ -68,15 +88,13 @@ pub async fn current_mark(pool: &PgPool) -> Result<i64> {
     Ok(mark.unwrap_or(0))
 }
 
-/// The columns every branch projects, in order. They are what a
-/// [`crate::catalog::id::DbObjectId`] is built from: the kind tag, then the
-/// object's schema, name, parent table and argument string, each `NULL` for a
+/// The columns every branch projects its [`Coordinates`] as, each `NULL` for a
 /// kind that has no such coordinate.
-const COLUMNS: [&str; 5] = ["type", "schema", "name", "tbl", "args"];
+const COLUMNS: [&str; 4] = ["schema", "name", "tbl", "args"];
 
 /// One object kind's branch of the snapshot query.
-pub struct Branch {
-    kind: &'static str,
+struct Branch {
+    id: fn(Coordinates) -> DbObjectId,
     from: String,
     oid_catalog: &'static str,
     oid: String,
@@ -88,8 +106,9 @@ pub struct Branch {
 }
 
 impl Branch {
-    /// A branch for `kind`, reading the catalog tables in `from` (a `FROM` body,
-    /// joins included). Every identity column defaults to `NULL`.
+    /// A branch whose objects are what `id` makes of their coordinates, reading
+    /// the catalog tables in `from` (a `FROM` body, joins included). Every
+    /// coordinate defaults to `NULL`.
     ///
     /// `oid_catalog` is the catalog table this kind's own OID is allocated
     /// from, and `oid` the expression selecting it. They are one declaration
@@ -97,9 +116,14 @@ impl Branch {
     /// column must range over exactly the same catalogs: a mark that ignores a
     /// catalog some branch reports from would place that kind's objects beyond
     /// the last boundary and attribute them to no file at all.
-    fn new(kind: &'static str, from: &str, oid_catalog: &'static str, oid: &str) -> Self {
+    fn new(
+        id: fn(Coordinates) -> DbObjectId,
+        from: &str,
+        oid_catalog: &'static str,
+        oid: &str,
+    ) -> Self {
         Self {
-            kind,
+            id,
             from: from.to_string(),
             oid_catalog,
             oid: oid.to_string(),
@@ -138,13 +162,12 @@ impl Branch {
         self
     }
 
-    /// The branch as a `SELECT`. Every projected column is cast to `text`: the
-    /// catalog columns are a mix of `name`, `text` and untyped `NULL`, and the
-    /// union's column types must not depend on which branch happens to come
-    /// first.
-    fn sql(&self) -> String {
+    /// The branch as a `SELECT`, at `position` in [`branches`]. Every coordinate
+    /// is cast to `text`: the catalog columns are a mix of `name`, `text` and
+    /// untyped `NULL`, and the union's column types must not depend on which
+    /// branch happens to come first.
+    fn sql(&self, position: usize) -> String {
         let mut projections: Vec<String> = [
-            format!("'{}'", self.kind),
             self.schema.clone(),
             self.name.clone(),
             self.table.clone(),
@@ -154,6 +177,7 @@ impl Branch {
         .zip(COLUMNS)
         .map(|(expr, column)| format!("    ({expr})::text AS \"{column}\""))
         .collect();
+        projections.insert(0, format!("    {position} AS \"branch\""));
         // Widened to int8: OIDs are unsigned 32-bit, so the whole range is
         // representable and comparisons keep their order.
         projections.push(format!("    ({})::int8 AS \"oid\"", self.oid));
@@ -175,7 +199,8 @@ impl Branch {
 pub fn query() -> String {
     branches()
         .iter()
-        .map(Branch::sql)
+        .enumerate()
+        .map(|(position, branch)| branch.sql(position))
         .collect::<Vec<_>>()
         .join("\n\nUNION ALL\n\n")
 }
@@ -210,17 +235,25 @@ pub fn marks_query() -> String {
 
 /// One branch per object kind the catalog models, each mirroring the converter
 /// of the same name in this module's siblings.
-pub fn branches() -> Vec<Branch> {
+fn branches() -> Vec<Branch> {
     vec![
         // raw::schema — the namespace map minus PostgreSQL's own namespaces.
         // `public` is dropped on top of that, for the snapshot only.
-        Branch::new("schema", "pg_namespace n", "pg_namespace", "n.oid")
-            .name("n.nspname")
-            .filter(sql::not_a_system_namespace("n.nspname"))
-            .filter("n.nspname <> 'public'"),
+        Branch::new(
+            |at| DbObjectId::Schema { name: at.name },
+            "pg_namespace n",
+            "pg_namespace",
+            "n.oid",
+        )
+        .name("n.nspname")
+        .filter(sql::not_a_system_namespace("n.nspname"))
+        .filter("n.nspname <> 'public'"),
         // raw::table
         Branch::new(
-            "table",
+            |at| DbObjectId::Table {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_class c\n     JOIN pg_namespace n ON c.relnamespace = n.oid",
             "pg_class",
             "c.oid",
@@ -232,7 +265,10 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::not_extension_owned("pg_class", "c.oid")),
         // raw::view
         Branch::new(
-            "view",
+            |at| DbObjectId::View {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_class c\n     JOIN pg_namespace n ON c.relnamespace = n.oid",
             "pg_class",
             "c.oid",
@@ -244,7 +280,10 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::not_extension_owned("pg_class", "c.oid")),
         // raw::sequence
         Branch::new(
-            "sequence",
+            |at| DbObjectId::Sequence {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_class c\n     JOIN pg_namespace n ON c.relnamespace = n.oid",
             "pg_class",
             "c.oid",
@@ -262,7 +301,10 @@ pub fn branches() -> Vec<Branch> {
         // script created records membership only on the parent), and either
         // schema being a system one puts it out of scope.
         Branch::new(
-            "index",
+            |at| DbObjectId::Index {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_index idx\n     \
              JOIN pg_class i ON idx.indexrelid = i.oid\n     \
              JOIN pg_namespace n ON i.relnamespace = n.oid\n     \
@@ -281,7 +323,11 @@ pub fn branches() -> Vec<Branch> {
         // raw::function, whose converter calls everything that is not a
         // procedure a function — a window function included.
         Branch::new(
-            "function",
+            |at| DbObjectId::Function {
+                schema: at.schema,
+                name: at.name,
+                arguments: at.args,
+            },
             "pg_proc p\n     JOIN pg_namespace n ON p.pronamespace = n.oid",
             "pg_proc",
             "p.oid",
@@ -295,7 +341,11 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::not_part_of_a_type("pg_proc", "p.oid")),
         // raw::function, procedure half.
         Branch::new(
-            "procedure",
+            |at| DbObjectId::Procedure {
+                schema: at.schema,
+                name: at.name,
+                arguments: at.args,
+            },
             "pg_proc p\n     JOIN pg_namespace n ON p.pronamespace = n.oid",
             "pg_proc",
             "p.oid",
@@ -309,7 +359,11 @@ pub fn branches() -> Vec<Branch> {
         // raw::aggregate, which enumerates `pg_aggregate` joined to its
         // `pg_proc` row — exactly the routines of `prokind = 'a'`.
         Branch::new(
-            "aggregate",
+            |at| DbObjectId::Aggregate {
+                schema: at.schema,
+                name: at.name,
+                arguments: at.args,
+            },
             "pg_proc p\n     JOIN pg_namespace n ON p.pronamespace = n.oid",
             "pg_proc",
             "p.oid",
@@ -325,7 +379,10 @@ pub fn branches() -> Vec<Branch> {
         // the relation, not a type a schema file wrote, and only a standalone
         // composite's own backing entry (relkind 'c') is not such a relation.
         Branch::new(
-            "type",
+            |at| DbObjectId::Type {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_type t\n     JOIN pg_namespace n ON t.typnamespace = n.oid",
             "pg_type",
             "t.oid",
@@ -342,7 +399,10 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::not_extension_owned("pg_type", "t.oid")),
         // raw::domain
         Branch::new(
-            "domain",
+            |at| DbObjectId::Domain {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_type t\n     JOIN pg_namespace n ON t.typnamespace = n.oid",
             "pg_type",
             "t.oid",
@@ -356,7 +416,10 @@ pub fn branches() -> Vec<Branch> {
         // libc locale found at initdb, so the system-namespace filter is what
         // separates a user collation from the hundreds the server ships.
         Branch::new(
-            "collation",
+            |at| DbObjectId::Collation {
+                schema: at.schema,
+                name: at.name,
+            },
             "pg_collation c\n     JOIN pg_namespace n ON c.collnamespace = n.oid",
             "pg_collation",
             "c.oid",
@@ -368,7 +431,11 @@ pub fn branches() -> Vec<Branch> {
         // raw::constraint. Primary keys are carried by their table, so they are
         // not constraints of their own here.
         Branch::new(
-            "constraint",
+            |at| DbObjectId::Constraint {
+                schema: at.schema,
+                table: at.table,
+                name: at.name,
+            },
             "pg_constraint co\n     \
              JOIN pg_class cl ON co.conrelid = cl.oid\n     \
              JOIN pg_namespace n ON cl.relnamespace = n.oid",
@@ -384,7 +451,11 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::parent_relation_not_extension_owned("cl.oid")),
         // raw::trigger
         Branch::new(
-            "trigger",
+            |at| DbObjectId::Trigger {
+                schema: at.schema,
+                table: at.table,
+                name: at.name,
+            },
             "pg_trigger tg\n     \
              JOIN pg_class c ON tg.tgrelid = c.oid\n     \
              JOIN pg_namespace n ON c.relnamespace = n.oid",
@@ -400,7 +471,11 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::parent_relation_not_extension_owned("c.oid")),
         // raw::policy
         Branch::new(
-            "policy",
+            |at| DbObjectId::Policy {
+                schema: at.schema,
+                table: at.table,
+                name: at.name,
+            },
             "pg_policy pol\n     \
              JOIN pg_class c ON pol.polrelid = c.oid\n     \
              JOIN pg_namespace n ON c.relnamespace = n.oid",
@@ -416,7 +491,11 @@ pub fn branches() -> Vec<Branch> {
         // operand string `DROP`/`COMMENT ON OPERATOR` require, with NONE for an
         // absent operand.
         Branch::new(
-            "operator",
+            |at| DbObjectId::Operator {
+                schema: at.schema,
+                name: at.name,
+                arguments: at.args,
+            },
             "pg_operator o\n     JOIN pg_namespace n ON o.oprnamespace = n.oid",
             "pg_operator",
             "o.oid",
@@ -439,7 +518,10 @@ pub fn branches() -> Vec<Branch> {
         // resolved through the array indirection first, as the converter's
         // `resolve_type` does.
         Branch::new(
-            "cast",
+            |at| DbObjectId::Cast {
+                source: at.name,
+                target: at.table,
+            },
             "pg_cast ca\n     \
              JOIN pg_type st ON ca.castsource = st.oid\n     \
              JOIN pg_type ste ON ste.oid = COALESCE(NULLIF(st.typelem, 0), st.oid)\n     \
@@ -460,9 +542,14 @@ pub fn branches() -> Vec<Branch> {
         .filter(sql::not_extension_owned("pg_cast", "ca.oid"))
         .filter(sql::not_part_of_a_type("pg_cast", "ca.oid")),
         // raw::extension
-        Branch::new("extension", "pg_extension e", "pg_extension", "e.oid")
-            .name("e.extname")
-            .filter(sql::not_a_built_in_extension("e.extname")),
+        Branch::new(
+            |at| DbObjectId::Extension { name: at.name },
+            "pg_extension e",
+            "pg_extension",
+            "e.oid",
+        )
+        .name("e.extname")
+        .filter(sql::not_a_built_in_extension("e.extname")),
     ]
 }
 
@@ -470,15 +557,19 @@ pub fn branches() -> Vec<Branch> {
 mod tests {
     use super::*;
 
+    fn kind(branch: &Branch) -> &'static str {
+        (branch.id)(Coordinates::default()).kind()
+    }
+
     #[test]
     fn test_every_branch_projects_the_identity_columns() {
         for branch in branches() {
-            let sql = branch.sql();
+            let sql = branch.sql(0);
             for column in COLUMNS {
                 assert!(
                     sql.contains(&format!("AS \"{column}\"")),
                     "branch {} does not project {column}:\n{sql}",
-                    branch.kind
+                    kind(&branch)
                 );
             }
         }
@@ -488,9 +579,9 @@ mod tests {
     fn test_every_branch_projects_its_oid() {
         for branch in branches() {
             assert!(
-                branch.sql().contains("AS \"oid\""),
+                branch.sql(0).contains("AS \"oid\""),
                 "branch {} does not project its oid",
-                branch.kind
+                kind(&branch)
             );
         }
     }
@@ -526,19 +617,22 @@ mod tests {
             let alias = branch
                 .oid
                 .split_once('.')
-                .unwrap_or_else(|| panic!("branch {}: oid is not <alias>.oid", branch.kind))
+                .unwrap_or_else(|| panic!("branch {}: oid is not <alias>.oid", kind(&branch)))
                 .0;
             let bound = aliases(&branch.from);
             let reads = bound.get(alias).unwrap_or_else(|| {
                 panic!(
                     "branch {}: oid expression {} names alias {alias}, which its FROM does not bind",
-                    branch.kind, branch.oid
+                    kind(&branch), branch.oid
                 )
             });
             assert_eq!(
-                *reads, branch.oid_catalog,
+                *reads,
+                branch.oid_catalog,
                 "branch {} selects {} (from {reads}) but declares {}",
-                branch.kind, branch.oid, branch.oid_catalog
+                kind(&branch),
+                branch.oid,
+                branch.oid_catalog
             );
         }
     }
@@ -547,11 +641,11 @@ mod tests {
     fn test_query_unions_every_branch() {
         let query = query();
         assert_eq!(query.matches("UNION ALL").count(), branches().len() - 1);
-        for branch in branches() {
+        for (position, branch) in branches().iter().enumerate() {
             assert!(
-                query.contains(&format!("('{}')::text", branch.kind)),
+                query.contains(&branch.sql(position)),
                 "branch {} is missing from the query",
-                branch.kind
+                kind(branch)
             );
         }
     }

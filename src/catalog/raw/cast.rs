@@ -16,7 +16,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::cast::Cast;
 use crate::catalog::id::DbObjectId;
 
@@ -108,13 +108,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_CAST,
+        Class::PgCast,
         converted
             .objects
             .iter()
             .map(|(oid, cast)| (*oid, cast.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_CAST);
+    let comments = index.object_comments(&shared.descriptions, Class::PgCast);
     for (_, cast) in &mut converted.objects {
         cast.comment = comments.get(&cast.id()).map(|text| text.to_string());
     }
@@ -154,7 +154,7 @@ pub fn convert(raw: &[RawCast], shared: &SharedCatalog) -> Result<Converted<(Oid
             ));
             continue;
         };
-        if let Some(extension) = shared.extensions.owner(class::PG_CAST, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgCast, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "cast",
@@ -167,7 +167,7 @@ pub fn convert(raw: &[RawCast], shared: &SharedCatalog) -> Result<Converted<(Oid
             continue;
         }
 
-        if shared.types.owner_of(class::PG_CAST, row.oid).is_some() {
+        if shared.types.owner_of(Class::PgCast, row.oid).is_some() {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "cast",

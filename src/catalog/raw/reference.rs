@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::exclusion::is_system_schema;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
+use crate::catalog::utils::relation_id;
 
 /// One `pg_depend` edge from an object to something its definition names.
 ///
@@ -29,8 +30,9 @@ use crate::catalog::id::DbObjectId;
 pub struct RawReference {
     /// The attnum of the column the edge comes from, or 0 for the object itself.
     pub source_column: i32,
-    /// Name of the `pg_catalog` table the reference addresses.
-    pub ref_class: String,
+    /// The catalog table the reference addresses, or `None` for one that holds
+    /// nothing a definition is ordered by.
+    pub ref_class: Option<Class>,
     pub ref_oid: Oid,
 
     /// Referenced relation (`pg_class`).
@@ -67,11 +69,11 @@ pub struct RawReference {
 /// [`RawReference::source_column`].
 #[derive(Debug, Clone, Default)]
 pub struct References {
-    by_source: BTreeMap<(&'static str, u32), Vec<RawReference>>,
+    by_source: BTreeMap<(Class, u32), Vec<RawReference>>,
 }
 
 impl References {
-    fn of(&self, class: &'static str, oid: Oid) -> &[RawReference] {
+    fn of(&self, class: Class, oid: Oid) -> &[RawReference] {
         self.by_source
             .get(&(class, oid.0))
             .map(Vec::as_slice)
@@ -83,7 +85,7 @@ impl SharedCatalog {
     /// What the object's definition depends on, including what each of its
     /// columns does. Repeats are left in: one referent is recorded once per
     /// column of it that is read.
-    pub fn references(&self, class: &'static str, oid: Oid) -> Vec<DbObjectId> {
+    pub fn references(&self, class: Class, oid: Oid) -> Vec<DbObjectId> {
         self.references
             .of(class, oid)
             .iter()
@@ -92,7 +94,7 @@ impl SharedCatalog {
     }
 
     /// What one column's definition depends on.
-    pub fn column_references(&self, class: &'static str, oid: Oid, attnum: i32) -> Vec<DbObjectId> {
+    pub fn column_references(&self, class: Class, oid: Oid, attnum: i32) -> Vec<DbObjectId> {
         self.references
             .of(class, oid)
             .iter()
@@ -111,62 +113,62 @@ impl RawReference {
     /// to the extension: the object is filtered from the catalog, so the
     /// dependent must depend on what creates it.
     fn dependencies(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
-        let ref_class = class::intern(&self.ref_class);
-        if let Some(extension) =
-            ref_class.and_then(|class| shared.extensions.owner(class, self.ref_oid))
-        {
+        let Some(ref_class) = self.ref_class else {
+            return Vec::new();
+        };
+        if let Some(extension) = shared.extensions.owner(ref_class, self.ref_oid) {
             return vec![DbObjectId::Extension {
                 name: extension.to_string(),
             }];
         }
 
         // A range's constructor is the range as far as a user of it goes.
-        if let Some(owner) = ref_class.and_then(|class| shared.types.owner_of(class, self.ref_oid))
-        {
+        if let Some(owner) = shared.types.owner_of(ref_class, self.ref_oid) {
             return type_dependency(shared, owner);
         }
 
-        match self.ref_class.as_str() {
-            class::PG_CLASS => self.relation(shared),
+        match ref_class {
+            Class::PgClass => self.relation(shared),
             // The shared type map is what classifies a type reference: a
             // reference to an array resolves to its element type, and a domain
             // is a domain rather than a type.
-            class::PG_TYPE => type_dependency(shared, self.ref_oid),
-            class::PG_PROC => self.routine(shared).into_iter().collect(),
-            class::PG_OPERATOR => self.operator(shared).into_iter().collect(),
-            class::PG_COLLATION => self.collation(shared).into_iter().collect(),
-            _ => Vec::new(),
+            Class::PgType => type_dependency(shared, self.ref_oid),
+            Class::PgProc => self.routine(shared).into_iter().collect(),
+            Class::PgOperator => self.operator(shared).into_iter().collect(),
+            Class::PgCollation => self.collation(shared).into_iter().collect(),
+            // A definition doesn't refer to these, or, for an operator class, only
+            // to a built-in or an extension's.
+            Class::PgAttrdef
+            | Class::PgCast
+            | Class::PgConstraint
+            | Class::PgExtension
+            | Class::PgNamespace
+            | Class::PgOpclass
+            | Class::PgPolicy
+            | Class::PgRewrite
+            | Class::PgTrigger => Vec::new(),
         }
     }
 
     fn relation(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
-        let (Some(schema), Some(name)) = (
+        let (Some(schema), Some(name), Some(relkind)) = (
             user_schema(shared, self.relation_namespace),
             self.relation_name.clone(),
+            self.relation_kind.as_deref(),
         ) else {
             return Vec::new();
         };
-
-        let relation = match self.relation_kind.as_deref() {
-            Some("r" | "p") => DbObjectId::Table {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            Some("v" | "m") => DbObjectId::View {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            Some("S") => return vec![DbObjectId::Sequence { schema, name }],
-            // An attribute of a composite type, `(value).attribute`.
-            Some("c") => return vec![DbObjectId::Type { schema, name }],
-            _ => return Vec::new(),
+        let Some(relation) = relation_id(relkind, schema.clone(), name.clone()) else {
+            return Vec::new();
         };
 
         // The column is what a DROP COLUMN or a type change cascades through;
-        // the relation is what orders the two objects.
+        // the relation is what orders the two objects. An attribute of a
+        // composite type, `(value).attribute`, isn't a column.
         let column = self
             .relation_column
             .clone()
+            .filter(|_| matches!(relation, DbObjectId::Table { .. } | DbObjectId::View { .. }))
             .map(|column| DbObjectId::Column {
                 schema,
                 table: name,
@@ -286,9 +288,9 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut by_source: BTreeMap<(&'static str, u32), Vec<RawReference>> = BTreeMap::new();
+    let mut by_source: BTreeMap<(Class, u32), Vec<RawReference>> = BTreeMap::new();
     for row in rows {
-        let Some(source_class) = class::intern(&row.source_class) else {
+        let Some(source_class) = Class::from_name(&row.source_class) else {
             continue;
         };
         by_source
@@ -296,7 +298,7 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
             .or_default()
             .push(RawReference {
                 source_column: row.source_column,
-                ref_class: row.ref_class,
+                ref_class: Class::from_name(&row.ref_class),
                 ref_oid: row.ref_oid,
                 relation_kind: row.relation_kind,
                 relation_namespace: row.relation_namespace,

@@ -58,20 +58,22 @@ Then add a variant to `DbObjectId` and `MigrationStep`, and a field to
 `Catalog`. The compiler points out the rest, each of which is a question about
 the new type:
 
-| Where                     | Question                                                 |
-| ------------------------- | -------------------------------------------------------- |
-| `src/catalog/id.rs`       | What is it called, and which parts make up its name?     |
-| `src/catalog/mod.rs`      | Where is it loaded? Add it to `objects()`                |
-| `src/catalog/object.rs`   | Can parts of it have comments of their own?              |
-| `src/config/filter.rs`    | Which schema or table decides whether it is managed?     |
-| `src/diff/mod.rs`         | Which function diffs it?                                 |
-| `src/diff/cascade.rs`     | Can it be dropped and created again without losing data? |
-| `src/diff/namespace.rs`   | Which other types can't share a name with it?            |
-| `src/schema_generator.rs` | Which file does `pgmt init` write it to?                 |
+| Where                     | Question                                                   |
+| ------------------------- | ---------------------------------------------------------- |
+| `src/catalog/id.rs`       | What is it called, and which parts make up its name?       |
+| `src/catalog/mod.rs`      | Where is it loaded? Add it to `objects()`                  |
+| `src/catalog/object.rs`   | Can parts of it have comments of their own?                |
+| `src/config/filter.rs`    | Which schema or table decides whether it is managed?       |
+| `src/diff/mod.rs`         | Which function diffs it?                                   |
+| `src/diff/grants.rs`      | Does it have privileges, and which does PUBLIC start with? |
+| `src/diff/cascade.rs`     | Can it be dropped and created again without losing data?   |
+| `src/diff/namespace.rs`   | Which other types can't share a name with it?              |
+| `src/schema_generator.rs` | Which file does `pgmt init` write it to?                   |
 
-One place the compiler can't check: `src/catalog/raw/snapshot.rs` and
-`src/catalog/identity.rs` have to report the same objects as the full catalog,
-and `tests/catalog/identity_consistency.rs` compares the two.
+The tests don't compile either until `tests/helpers/every_kind.rs` has the new
+field, and fail until its schema has an object of the new type. The tests that
+use that schema then fail for whatever is still missing: its comments, its
+privileges, its dependencies, or its branch in `src/catalog/raw/snapshot.rs`.
 
 Look at `src/catalog/raw/trigger.rs` and `src/catalog/triggers.rs` for a pattern
 to follow.

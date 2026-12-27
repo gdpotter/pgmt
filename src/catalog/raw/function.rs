@@ -21,7 +21,7 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::shared::{SharedCatalog, class};
+use super::shared::{Class, SharedCatalog};
 use crate::catalog::function::{Function, FunctionKind, FunctionParam};
 use crate::catalog::id::DbObjectId;
 use crate::render::quote_ident;
@@ -121,13 +121,13 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
     let index = OidIndex::from_pairs(
-        class::PG_PROC,
+        Class::PgProc,
         converted
             .objects
             .iter()
             .map(|(oid, function)| (*oid, function.id())),
     )?;
-    let comments = index.object_comments(&shared.descriptions, class::PG_PROC);
+    let comments = index.object_comments(&shared.descriptions, Class::PgProc);
     for (_, function) in &mut converted.objects {
         function.comment = comments.get(&function.id()).map(|text| text.to_string());
     }
@@ -165,7 +165,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             ));
             continue;
         }
-        if let Some(extension) = shared.extensions.owner(class::PG_PROC, row.oid) {
+        if let Some(extension) = shared.extensions.owner(Class::PgProc, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "function",
@@ -178,7 +178,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             continue;
         }
 
-        if shared.types.owner_of(class::PG_PROC, row.oid).is_some() {
+        if shared.types.owner_of(Class::PgProc, row.oid).is_some() {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "function",
@@ -285,7 +285,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
         let function_id = function.id();
         function.depends_on.extend(
             shared
-                .references(class::PG_PROC, *oid)
+                .references(Class::PgProc, *oid)
                 .into_iter()
                 .filter(|dep| *dep != function_id),
         );

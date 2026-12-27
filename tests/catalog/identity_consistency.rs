@@ -7,33 +7,20 @@
 //! of it is compile-time checked. The symmetric difference below turns that class
 //! of drift into a test failure.
 
+use crate::helpers::every_kind;
 use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::identity::CatalogIdentity;
 use sqlx::{Executor, PgPool};
 use std::collections::BTreeSet;
 
-/// A schema touching every object kind either side can report.
-const SCHEMA: &[&str] = &[
-    "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"",
-    "CREATE SCHEMA app",
-    "CREATE TYPE app.status AS ENUM ('active', 'retired')",
-    "CREATE TYPE app.point2d AS (x integer, y integer)",
-    "CREATE DOMAIN app.email AS text CHECK (VALUE LIKE '%@%')",
-    "CREATE COLLATION app.case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
-    "CREATE SEQUENCE app.counter",
-    r#"CREATE TABLE app.users (
-        id integer PRIMARY KEY,
-        email app.email NOT NULL,
-        state app.status NOT NULL DEFAULT 'active',
-        nickname text,
-        CONSTRAINT users_id_positive CHECK (id > 0),
-        CONSTRAINT users_nickname_unique UNIQUE (nickname)
-    )"#,
-    // A standalone unique index (not a constraint) that a foreign key then
-    // references: pg_constraint.conindid on the FK points at this index.
+/// What both sides have to agree on beyond one object of every kind: the shapes
+/// one of them could take for an object, or miss.
+const EDGE_CASES: &[&str] = &[
+    // A foreign key onto a standalone unique index (not a constraint):
+    // pg_constraint.conindid on the FK points at that index.
     "CREATE UNIQUE INDEX users_email_idx ON app.users (email)",
     r#"CREATE TABLE app.orders (
         id integer PRIMARY KEY,
@@ -60,61 +47,19 @@ const SCHEMA: &[&str] = &[
         slot text,
         EXCLUDE USING btree (slot WITH =)
     )"#,
-    "CREATE VIEW app.active_users AS SELECT id, email FROM app.users WHERE state = 'active'",
-    r#"CREATE FUNCTION app.touch() RETURNS trigger AS $$
-       BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql"#,
-    "CREATE TRIGGER users_touch BEFORE UPDATE ON app.users FOR EACH ROW EXECUTE FUNCTION app.touch()",
-    "ALTER TABLE app.users ENABLE ROW LEVEL SECURITY",
-    "CREATE POLICY users_self ON app.users USING (id > 0)",
-    "CREATE FUNCTION app.combine(integer, integer) RETURNS integer AS $$ SELECT $1 + $2 $$ LANGUAGE sql IMMUTABLE",
-    "CREATE OPERATOR app.=== (LEFTARG = integer, RIGHTARG = integer, FUNCTION = app.combine)",
-    "CREATE AGGREGATE app.total (integer) (SFUNC = app.combine, STYPE = integer, INITCOND = '0')",
-    "CREATE FUNCTION app.email_to_status(app.email) RETURNS app.status AS $$ SELECT 'active'::app.status $$ LANGUAGE sql IMMUTABLE",
-    "CREATE CAST (app.email AS app.status) WITH FUNCTION app.email_to_status(app.email)",
-    "CREATE PROCEDURE app.noop() AS $$ BEGIN END $$ LANGUAGE plpgsql",
-    "CREATE TYPE app.span AS RANGE (SUBTYPE = integer)",
     // Materialized views are modeled by neither side; both must ignore it.
     "CREATE MATERIALIZED VIEW app.order_totals AS SELECT user_id, sum(total) AS total FROM app.orders GROUP BY user_id",
     "GRANT SELECT ON app.users TO test_read_only",
 ];
 
+/// The identity of every object the catalog holds but the `public` schema, which
+/// the snapshot never reports: it is in every database from initdb onward.
 fn catalog_object_ids(catalog: &Catalog) -> BTreeSet<DbObjectId> {
-    let mut ids = BTreeSet::new();
-
-    // Schemas have no DependsOn impl; their identity is just the name.
-    // `public` is omitted: the identity snapshot never reports it, since it
-    // exists in every database from initdb onward.
-    for schema in &catalog.schemas {
-        if schema.name != "public" {
-            ids.insert(DbObjectId::Schema {
-                name: schema.name.clone(),
-            });
-        }
-    }
-
-    fn collect<T: DependsOn>(items: &[T], ids: &mut BTreeSet<DbObjectId>) {
-        ids.extend(items.iter().map(|item| item.id()));
-    }
-
-    collect(&catalog.tables, &mut ids);
-    collect(&catalog.views, &mut ids);
-    collect(&catalog.types, &mut ids);
-    collect(&catalog.domains, &mut ids);
-    collect(&catalog.collations, &mut ids);
-    collect(&catalog.functions, &mut ids);
-    collect(&catalog.aggregates, &mut ids);
-    collect(&catalog.operators, &mut ids);
-    collect(&catalog.casts, &mut ids);
-    collect(&catalog.sequences, &mut ids);
-    collect(&catalog.indexes, &mut ids);
-    collect(&catalog.constraints, &mut ids);
-    collect(&catalog.triggers, &mut ids);
-    collect(&catalog.policies, &mut ids);
-    collect(&catalog.extensions, &mut ids);
-    // Grants are deliberately absent: they are attached state, not objects with
-    // an identity of their own, and the snapshot does not track them.
-
-    ids
+    let public = DbObjectId::Schema {
+        name: "public".to_string(),
+    };
+    let ids = catalog.objects().into_iter().map(|object| object.id());
+    ids.filter(|id| *id != public).collect()
 }
 
 /// Load both sides and assert they report the same identities.
@@ -151,10 +96,11 @@ async fn assert_sides_agree(pool: &PgPool) -> Result<()> {
 #[tokio::test]
 async fn test_identity_snapshot_matches_full_catalog() -> Result<()> {
     with_test_db(async |db| {
-        for statement in SCHEMA {
+        for statement in every_kind::SCHEMA.iter().chain(EDGE_CASES) {
             db.execute(statement).await;
         }
 
+        every_kind::assert_present(&Catalog::load_unfiltered(db.pool()).await?);
         assert_sides_agree(db.pool()).await
     })
     .await
@@ -202,17 +148,13 @@ async fn test_temporary_objects_belong_to_neither_side() -> Result<()> {
 #[tokio::test]
 async fn test_id_present_in_resolves_every_dependency_key() -> Result<()> {
     with_test_db(async |db| {
-        for statement in SCHEMA {
+        for statement in every_kind::SCHEMA.iter().chain(EDGE_CASES) {
             db.execute(statement).await;
         }
 
         let catalog = Catalog::load_unfiltered(db.pool()).await?;
         let present = catalog.object_ids();
-        assert!(
-            present.len() > 20,
-            "fixture should populate many kinds, got {}",
-            present.len()
-        );
+        every_kind::assert_present(&catalog);
         for id in catalog.forward_deps.keys() {
             assert!(Catalog::id_present_in(&present, id), "{id:?} is missing");
         }

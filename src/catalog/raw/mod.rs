@@ -90,7 +90,7 @@ pub mod view;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::class;
+    use shared::Class;
     use sqlx::postgres::types::Oid;
 
     fn table(name: &str) -> DbObjectId {
@@ -102,9 +102,9 @@ mod tests {
 
     #[test]
     fn test_merge_keeps_every_kind_addressable() {
-        let tables = OidIndex::from_pairs(class::PG_CLASS, [(Oid(16400), table("users"))]).unwrap();
+        let tables = OidIndex::from_pairs(Class::PgClass, [(Oid(16400), table("users"))]).unwrap();
         let types = OidIndex::from_pairs(
-            class::PG_TYPE,
+            Class::PgType,
             [(
                 Oid(16500),
                 DbObjectId::Type {
@@ -119,10 +119,10 @@ mod tests {
 
         assert_eq!(merged.len(), 2);
         assert_eq!(
-            merged.get(class::PG_CLASS, Oid(16400)),
+            merged.get(Class::PgClass, Oid(16400)),
             Some(&table("users"))
         );
-        assert!(merged.contains(class::PG_TYPE, Oid(16500)));
+        assert!(merged.contains(Class::PgType, Oid(16500)));
     }
 
     /// One catalog address resolving to two identities means a converter has
@@ -131,9 +131,9 @@ mod tests {
     /// error names the kind whose index brought the conflict in.
     #[test]
     fn test_merge_reports_the_kind_a_conflicting_address_came_from() {
-        let tables = OidIndex::from_pairs(class::PG_CLASS, [(Oid(16400), table("users"))]).unwrap();
+        let tables = OidIndex::from_pairs(Class::PgClass, [(Oid(16400), table("users"))]).unwrap();
         let views = OidIndex::from_pairs(
-            class::PG_CLASS,
+            Class::PgClass,
             [(
                 Oid(16400),
                 DbObjectId::View {
@@ -161,15 +161,15 @@ mod tests {
         };
         let mut types = OidIndex::new();
         types
-            .insert(class::PG_TYPE, Oid(16500), composite.clone())
+            .insert(Class::PgType, Oid(16500), composite.clone())
             .unwrap();
         types
-            .insert(class::PG_CLASS, Oid(16501), composite.clone())
+            .insert(Class::PgClass, Oid(16501), composite.clone())
             .unwrap();
 
         let merged = merge_indexes(vec![("type", types)]).unwrap();
 
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged.get(class::PG_CLASS, Oid(16501)), Some(&composite));
+        assert_eq!(merged.get(Class::PgClass, Oid(16501)), Some(&composite));
     }
 }

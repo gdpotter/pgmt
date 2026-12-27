@@ -18,6 +18,7 @@ pub mod dependency_ordering;
 pub mod desired_state;
 pub mod domains;
 pub mod error_cases;
+pub mod every_kind;
 pub mod extension_ordering;
 pub mod extensions;
 pub mod file_dependencies;
