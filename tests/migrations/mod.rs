@@ -23,6 +23,7 @@ pub mod extensions;
 pub mod file_dependencies;
 pub mod functions;
 pub mod grants;
+pub mod in_use;
 pub mod indexes;
 pub mod namespace_ordering;
 pub mod operators;

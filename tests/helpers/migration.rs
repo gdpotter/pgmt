@@ -1,4 +1,5 @@
 use crate::helpers::harness::{PgTestInstance, TestDatabase};
+use crate::helpers::in_use::still_in_use;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::db::plan_executor::{execute_sections, render_sections};
@@ -155,6 +156,10 @@ impl MigrationTestHelper {
         // run it, so a statement that needs an earlier one committed fails
         // here as it would there.
         execute_sections(initial_db.pool(), &render_sections(&sections), |_| {}).await?;
+
+        // PostgreSQL took the plan, so nothing it dropped was in use.
+        let in_use = still_in_use(&steps, &initial_catalog, &target_catalog);
+        assert!(in_use.is_empty(), "false alarm: {in_use:#?}");
 
         // Verify final state
         let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
