@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug Fixes
 
+- `objects.include` and `objects.exclude` now apply to domains, aggregates, operators, casts, and row-level security policies. pgmt treated those as managed whatever schema or table they were on, so a migration could drop them from a schema the project excludes.
 - A migration no longer drops and recreates a table, losing its rows, because something one of its columns uses is recreated. This could happen when a function called by a column default changed its return type, or when a collation or type used by a column changed. A default is now dropped before the change and set again after it. When the column's type, collation, or generated expression is what depends on the object, pgmt leaves the table alone and Postgres rejects the migration instead. On Postgres 14 and earlier, dropping a function that a generated column calls drops that column too.
 - Changing a column's type now recreates everything that blocks the change, and only that. A view built on a function that reads the column was left in place, so the `DROP FUNCTION` failed; a view that only filtered on the column blocked the change itself. Functions and triggers that use the table but don't name the column are no longer dropped and recreated.
 - Changing an operator, aggregate, or cast now recreates the views, constraints, indexes, and other objects that use it. Postgres rejected the migration before if anything did. Changing an aggregate also no longer loses its grants.

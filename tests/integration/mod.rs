@@ -8,4 +8,5 @@ pub mod migration_tracking;
 pub mod migration_tracking_functions;
 pub mod modules_attribution;
 pub mod multi_file_schema;
+pub mod object_filter;
 pub mod schema_loader;

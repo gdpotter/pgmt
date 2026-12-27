@@ -71,6 +71,16 @@ impl ObjectFilter {
         true
     }
 
+    /// A cast isn't in a schema. It is left out if every type and function of its
+    /// own that it uses is in an excluded one.
+    fn should_include_cast(&self, cast: &catalog::cast::Cast) -> bool {
+        let schemas = cast.depends_on.iter().filter_map(DbObjectId::schema);
+        let mut included = schemas.map(|schema| self.should_include_schema(schema));
+        included
+            .next()
+            .is_none_or(|first| first || included.any(|other| other))
+    }
+
     /// Check if this is a pgmt internal table (migration tracking, sections, etc.)
     /// These tables are infrastructure managed by pgmt itself, not part of the user's schema.
     pub fn is_pgmt_internal_table(&self, schema_name: &str, table_name: &str) -> bool {
@@ -100,74 +110,61 @@ impl ObjectFilter {
     pub fn filter_catalog(&self, mut catalog: catalog::Catalog) -> catalog::Catalog {
         catalog.scope = catalog::CatalogScope::Managed;
 
-        // Filter schemas
-        catalog
-            .schemas
-            .retain(|schema| self.should_include_schema(&schema.name));
+        // Destructured so that adding a kind of object fails to compile here
+        // until it is filtered. One that isn't would look managed, and the next
+        // migration would drop it from a schema the project excludes.
+        let catalog::Catalog {
+            scope: _,
+            schemas,
+            tables,
+            views,
+            types,
+            domains,
+            collations,
+            functions,
+            aggregates,
+            operators,
+            casts,
+            sequences,
+            indexes,
+            constraints,
+            triggers,
+            policies,
+            extensions,
+            grants,
+            forward_deps: _,
+            reverse_deps: _,
+        } = &mut catalog;
 
-        // Filter tables
-        catalog
-            .tables
-            .retain(|table| self.should_include_table(&table.schema, &table.name));
+        schemas.retain(|x| self.should_include_schema(&x.name));
+        types.retain(|x| self.should_include_schema(&x.schema));
+        domains.retain(|x| self.should_include_schema(&x.schema));
+        collations.retain(|x| self.should_include_schema(&x.schema));
+        functions.retain(|x| self.should_include_schema(&x.schema));
+        aggregates.retain(|x| self.should_include_schema(&x.schema));
+        operators.retain(|x| self.should_include_schema(&x.schema));
+        sequences.retain(|x| self.should_include_schema(&x.schema));
+        casts.retain(|x| self.should_include_cast(x));
 
-        // Filter views (apply same table filtering logic)
-        catalog
-            .views
-            .retain(|view| self.should_include_table(&view.schema, &view.name));
-
-        // Filter functions by schema
-        catalog
-            .functions
-            .retain(|function| self.should_include_schema(&function.schema));
-
-        // Filter custom types by schema
-        catalog
-            .types
-            .retain(|custom_type| self.should_include_schema(&custom_type.schema));
-
-        // Filter collations by schema
-        catalog
-            .collations
-            .retain(|collation| self.should_include_schema(&collation.schema));
-
-        // Filter sequences by schema
-        catalog
-            .sequences
-            .retain(|sequence| self.should_include_schema(&sequence.schema));
-
-        // Filter indexes by table inclusion
-        catalog
-            .indexes
-            .retain(|index| self.should_include_table(&index.schema, &index.table_name));
-
-        // Filter constraints by table inclusion
-        catalog.constraints.retain(|constraint| {
-            self.should_include_table(&constraint.schema, &constraint.table_name)
-        });
-
-        // Filter triggers by table inclusion
-        catalog
-            .triggers
-            .retain(|trigger| self.should_include_table(&trigger.schema, &trigger.table_name));
-
-        // Filter grants by the schema of the object they apply to
-        catalog.grants.retain(|grant| {
-            // For table/view grants, check both schema and table exclusion patterns
-            // For other objects, just check schema inclusion
-            match &grant.target.object {
-                DbObjectId::Table { schema, name } | DbObjectId::View { schema, name } => {
-                    self.should_include_table(schema, name)
-                }
-                _ => self.should_include_schema(&grant.target.schema()),
-            }
-        });
+        tables.retain(|x| self.should_include_table(&x.schema, &x.name));
+        views.retain(|x| self.should_include_table(&x.schema, &x.name));
+        indexes.retain(|x| self.should_include_table(&x.schema, &x.table_name));
+        constraints.retain(|x| self.should_include_table(&x.schema, &x.table_name));
+        triggers.retain(|x| self.should_include_table(&x.schema, &x.table_name));
+        policies.retain(|x| self.should_include_table(&x.schema, &x.table_name));
 
         // Filter extensions by schema - platform extensions (e.g. installed by Supabase
         // in the `extensions` schema) should be excluded when the user doesn't manage
         // that schema. Users who need an extension should declare it in their schema files.
-        catalog
-            .extensions
-            .retain(|ext| self.should_include_schema(&ext.schema));
+        extensions.retain(|x| self.should_include_schema(&x.schema));
+
+        // A grant goes with the object it is on.
+        grants.retain(|grant| match &grant.target.object {
+            DbObjectId::Table { schema, name } | DbObjectId::View { schema, name } => {
+                self.should_include_table(schema, name)
+            }
+            _ => self.should_include_schema(&grant.target.schema()),
+        });
 
         // Keep the dependency maps consistent with the filtered object set —
         // consumers like `pgmt debug dependencies` iterate them directly.

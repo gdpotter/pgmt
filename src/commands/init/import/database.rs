@@ -1,9 +1,10 @@
 use anyhow::Result;
 use dialoguer::{Confirm, MultiSelect};
 use sqlx::PgPool;
-use std::collections::BTreeSet;
 
 use crate::catalog::Catalog;
+use crate::config::filter::ObjectFilter;
+use crate::config::types::{ObjectInclude, Objects, TrackingTable};
 
 /// Import schema from an existing database with interactive schema selection
 pub async fn import_from_database(url: String) -> Result<Catalog> {
@@ -393,123 +394,22 @@ fn display_schema_table(
 }
 
 /// Filter catalog to only include objects from selected schemas
-fn filter_catalog_by_schemas(mut catalog: Catalog, selected_schemas: &[String]) -> Catalog {
-    use crate::catalog::id::{DbObjectId, DependsOn};
-
+fn filter_catalog_by_schemas(catalog: Catalog, selected_schemas: &[String]) -> Catalog {
     if selected_schemas.is_empty() {
-        // Return empty catalog if no schemas selected
         return Catalog::empty();
     }
-
-    let schema_set: BTreeSet<String> = selected_schemas.iter().cloned().collect();
-
-    // Filter all object types by schema
-    catalog.schemas.retain(|s| schema_set.contains(&s.name));
-    catalog.tables.retain(|t| schema_set.contains(&t.schema));
-    catalog.views.retain(|v| schema_set.contains(&v.schema));
-    catalog.functions.retain(|f| schema_set.contains(&f.schema));
-    catalog.types.retain(|t| schema_set.contains(&t.schema));
-    catalog
-        .collations
-        .retain(|c| schema_set.contains(&c.schema));
-    catalog.sequences.retain(|s| schema_set.contains(&s.schema));
-    catalog.indexes.retain(|i| schema_set.contains(&i.schema));
-    catalog
-        .constraints
-        .retain(|c| schema_set.contains(&c.schema));
-    catalog.triggers.retain(|t| schema_set.contains(&t.schema));
-    catalog.policies.retain(|p| schema_set.contains(&p.schema));
-    catalog
-        .extensions
-        .retain(|e| schema_set.contains(&e.schema));
-    catalog.grants.retain(|g| {
-        // Grants reference selected schemas via their target object's schema.
-        schema_set.contains(&g.target.schema())
-    });
-
-    // Rebuild dependency maps after filtering
-    catalog.forward_deps.clear();
-    catalog.reverse_deps.clear();
-
-    // Helper for any T: DependsOn (same as in Catalog::load)
-    fn insert_deps<T: DependsOn>(
-        items: &[T],
-        fwd: &mut std::collections::BTreeMap<DbObjectId, Vec<DbObjectId>>,
-        rev: &mut std::collections::BTreeMap<DbObjectId, Vec<DbObjectId>>,
-    ) {
-        for item in items {
-            let id = item.id();
-            let deps = item.depends_on();
-            fwd.insert(id.clone(), deps.to_vec());
-
-            for dep in deps {
-                rev.entry(dep.clone()).or_default().push(id.clone());
-            }
-        }
-    }
-
-    insert_deps(
-        &catalog.tables,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.views,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.types,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.collations,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.functions,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.sequences,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.indexes,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.constraints,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.triggers,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.policies,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.extensions,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-    insert_deps(
-        &catalog.grants,
-        &mut catalog.forward_deps,
-        &mut catalog.reverse_deps,
-    );
-
-    catalog
+    let objects = Objects {
+        include: ObjectInclude {
+            // The filter takes patterns, and these are names.
+            schemas: selected_schemas
+                .iter()
+                .map(|name| glob::Pattern::escape(name))
+                .collect(),
+            tables: Vec::new(),
+        },
+        ..Objects::default()
+    };
+    ObjectFilter::new(&objects, &TrackingTable::default()).filter_catalog(catalog)
 }
 
 #[cfg(test)]
