@@ -12,6 +12,8 @@ use super::id::{DbObjectId, DependsOn};
 pub struct DomainCheckConstraint {
     pub name: String,
     pub expression: String,
+    /// What the expression depends on.
+    pub depends_on: Vec<DbObjectId>,
 }
 
 /// Represents a PostgreSQL domain
@@ -27,7 +29,15 @@ pub struct Domain {
     pub collation: Option<CollationRef>,
     pub check_constraints: Vec<DomainCheckConstraint>,
     pub comment: Option<String>,
+    /// Everything the domain depends on, including what the lists below and the
+    /// CHECK constraints' own say about its parts.
     pub depends_on: Vec<DbObjectId>,
+    /// What the base type and collation depend on. Changing one of these takes
+    /// a recreate of the domain. A DEFAULT or CHECK can be dropped and added
+    /// back instead, with the domain still in use.
+    pub type_depends_on: Vec<DbObjectId>,
+    /// What the DEFAULT depends on.
+    pub default_depends_on: Vec<DbObjectId>,
 }
 
 impl Domain {

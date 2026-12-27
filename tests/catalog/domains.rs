@@ -274,6 +274,8 @@ async fn test_domain_depends_on_trait() -> Result<()> {
         depends_on: vec![DbObjectId::Schema {
             name: "app".to_string(),
         }],
+        type_depends_on: vec![],
+        default_depends_on: vec![],
     };
 
     let deps = domain.depends_on();
@@ -392,4 +394,49 @@ async fn test_fetch_domain_dependencies_from_its_expressions() {
         }
     })
     .await;
+}
+
+/// Each part of a domain keeps what it uses apart from the others, since a
+/// DEFAULT or CHECK can be changed on its own and the base type can't.
+#[tokio::test]
+async fn test_domain_parts_keep_their_own_dependencies() -> Result<()> {
+    with_test_db(async |db| {
+        db.execute("CREATE SCHEMA app").await;
+        for name in ["for_default", "for_check"] {
+            db.execute(&format!(
+                "CREATE FUNCTION app.{name}() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+            ))
+            .await;
+        }
+        db.execute("CREATE DOMAIN app.base AS int").await;
+        db.execute(
+            "CREATE DOMAIN app.d AS app.base DEFAULT app.for_default() \
+             CONSTRAINT c CHECK (VALUE > app.for_check())",
+        )
+        .await;
+
+        let domains = fetch(&mut *db.conn().await).await?;
+        let domain = domains.iter().find(|d| d.name == "d").expect("app.d");
+        let function = |name: &str| DbObjectId::Function {
+            schema: "app".to_string(),
+            name: name.to_string(),
+            arguments: String::new(),
+        };
+        let base = DbObjectId::Domain {
+            schema: "app".to_string(),
+            name: "base".to_string(),
+        };
+
+        assert_eq!(domain.type_depends_on, std::slice::from_ref(&base));
+        assert_eq!(domain.default_depends_on, [function("for_default")]);
+        assert_eq!(
+            domain.check_constraints[0].depends_on,
+            [function("for_check")]
+        );
+        for part in [base, function("for_default"), function("for_check")] {
+            assert!(domain.depends_on().contains(&part));
+        }
+        Ok(())
+    })
+    .await
 }

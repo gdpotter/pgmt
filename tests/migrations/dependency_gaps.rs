@@ -2,12 +2,11 @@
 //! orders a step before what it needs.
 //!
 //! `run_migration_test` applies the plan to a real database, so a test passes
-//! once the plan applies and converges. An ignored one is a known failure; run
-//! those with `cargo test --test mod dependency_gaps -- --ignored`.
+//! once the plan applies and converges.
 
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
-use pgmt::diff::operations::{MigrationStep, TableOperation};
+use pgmt::diff::operations::{DomainOperation, MigrationStep, TableOperation};
 
 const F_INT: &str = "CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$";
 const F_BIGINT: &str = "CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql AS $$ SELECT 1 $$";
@@ -106,14 +105,91 @@ async fn test_default_casting_through_recreated_enum_is_lifted() -> Result<()> {
     .await
 }
 
+const T_USING_D: &str = "CREATE TABLE public.t (id int PRIMARY KEY, x public.d)";
+
 /// A domain in use by a table can't be recreated around a function its DEFAULT
 /// calls, so the domain's DEFAULT is lifted instead.
 #[tokio::test]
-#[ignore = "the domain is dropped while a table column still uses it"]
 async fn test_domain_default_calling_recreated_function_is_lifted() -> Result<()> {
     let domain = "CREATE DOMAIN public.d AS bigint DEFAULT public.f()";
-    let table = "CREATE TABLE public.t (id int PRIMARY KEY, x public.d)";
-    assert_applies_keeping_tables(&[F_INT, domain, table], &[F_BIGINT, domain, table]).await
+    assert_keeps_domain_and_table(&[F_INT, domain, T_USING_D], &[F_BIGINT, domain, T_USING_D]).await
+}
+
+/// The same for a CHECK, which is dropped and added again.
+#[tokio::test]
+async fn test_domain_check_calling_recreated_function_is_lifted() -> Result<()> {
+    let domain = "CREATE DOMAIN public.d AS bigint CONSTRAINT small CHECK (VALUE > public.f())";
+    assert_keeps_domain_and_table(&[F_INT, domain, T_USING_D], &[F_BIGINT, domain, T_USING_D]).await
+}
+
+/// The domain's own diff already replaces the default and the CHECK, so only
+/// what it leaves out is added.
+#[tokio::test]
+async fn test_domain_expressions_that_change_around_a_recreated_function() -> Result<()> {
+    assert_keeps_domain_and_table(
+        &[
+            F_INT,
+            "CREATE DOMAIN public.d AS bigint DEFAULT public.f() \
+                CONSTRAINT kept CHECK (VALUE > public.f() - 1) \
+                CONSTRAINT changed CHECK (VALUE > public.f() - 2) \
+                CONSTRAINT removed CHECK (VALUE > public.f() - 3)",
+            T_USING_D,
+        ],
+        &[
+            F_BIGINT,
+            "CREATE FUNCTION public.g(p bigint DEFAULT public.f()) RETURNS bigint LANGUAGE sql AS 'SELECT p'",
+            "CREATE DOMAIN public.d AS bigint DEFAULT public.g() \
+                CONSTRAINT kept CHECK (VALUE > public.f() - 1) \
+                CONSTRAINT changed CHECK (VALUE > public.g(1) - 2)",
+            T_USING_D,
+        ],
+    )
+    .await
+}
+
+/// A default and a CHECK that call a function removed along with them.
+#[tokio::test]
+async fn test_domain_expressions_removed_with_their_function() -> Result<()> {
+    assert_keeps_domain_and_table(
+        &[
+            F_INT,
+            "CREATE DOMAIN public.d AS bigint DEFAULT public.f() CHECK (VALUE > public.f())",
+            T_USING_D,
+        ],
+        &["CREATE DOMAIN public.d AS bigint", T_USING_D],
+    )
+    .await
+}
+
+/// A domain over a recreated domain is recreated with it, default included.
+#[tokio::test]
+async fn test_domain_over_a_recreated_domain_is_recreated() -> Result<()> {
+    let outer =
+        "CREATE DOMAIN public.e AS public.d DEFAULT '1'::public.d CHECK (VALUE IS NOT NULL)";
+    assert_applies_and_converges(
+        &["CREATE DOMAIN public.d AS int", outer],
+        &["CREATE DOMAIN public.d AS bigint", outer],
+    )
+    .await
+}
+
+/// The plan applies and converges, and keeps the domain `d` and every table.
+async fn assert_keeps_domain_and_table(initial: &[&str], target: &[&str]) -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(&[], initial, target, |steps, _| {
+            assert!(
+                !steps.iter().any(|s| matches!(
+                    s,
+                    MigrationStep::Table(TableOperation::Drop { .. })
+                        | MigrationStep::Domain(DomainOperation::Drop { .. })
+                )),
+                "the table and its domain are kept, got: {steps:#?}"
+            );
+            Ok(())
+        })
+        .await?;
+    Ok(())
 }
 
 /// A DEFAULT is lifted around a changed operator, which is recreated, as it is

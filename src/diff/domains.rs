@@ -129,7 +129,9 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 .collect();
 
             // Drop constraints that no longer exist or have changed expression
-            for (name, old_expr) in &old_constraints {
+            for constraint in &o.check_constraints {
+                let name = constraint.name.as_str();
+                let old_expr = constraint.expression.as_str();
                 match new_constraints.get(name) {
                     None => {
                         // Constraint was removed
@@ -139,7 +141,7 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                             constraint_name: name.to_string(),
                         }));
                     }
-                    Some(new_expr) if old_expr != new_expr => {
+                    Some(new_expr) if old_expr != *new_expr => {
                         // Constraint expression changed - drop and re-add
                         steps.push(MigrationStep::Domain(DomainOperation::DropConstraint {
                             schema: n.schema.clone(),

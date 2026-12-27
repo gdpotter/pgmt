@@ -15,7 +15,9 @@
 use crate::catalog::Catalog;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::is_system_schema;
-use crate::diff::operations::{ColumnAction, MigrationStep, OperationKind, TableOperation};
+use crate::diff::operations::{
+    ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation,
+};
 use crate::diff::{effects, grants, namespace};
 use crate::render::TxRequirement;
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,16 +218,20 @@ fn collect_edges(
 }
 
 /// An object is created before it is altered, and its ALTERs keep the order the
-/// diff made them in, such as dropping a domain's CHECK before adding it back.
+/// diff made them in.
 ///
-/// A table's ALTERs keep their order only where it matters: among the changes to
-/// one column, among added columns, which end up in that order in the table, and
-/// between dropping a primary key and adding another. The rest can move apart, as when one column's default has to go before a
-/// function's DROP and another's has to wait for its CREATE.
+/// The ALTERs of a table or a domain keep their order only where it matters. In
+/// a domain, that is among the changes to its default, or to one CHECK. In a
+/// table, it is among the changes to one column, among added columns, which end
+/// up in that order in the table, and between dropping a primary key and adding
+/// another. The rest can move apart, as when one column's default has to go
+/// before a function's DROP and another's has to wait for its CREATE.
 fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     enum Sequence<'a> {
         Object(DbObjectId),
+        DomainDefault(DbObjectId),
+        DomainCheck(DbObjectId, &'a str),
         Column(DbObjectId, &'a str),
         AddedColumns(DbObjectId),
         PrimaryKey(DbObjectId),
@@ -250,23 +256,36 @@ fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
         }
 
         let mut sequences = Vec::new();
-        if let MigrationStep::Table(TableOperation::Alter { actions, .. }) = step {
-            for action in actions {
-                for column in action.column_names() {
-                    sequences.push(Sequence::Column(id.clone(), column));
+        match step {
+            MigrationStep::Domain(
+                DomainOperation::AlterSetDefault { .. } | DomainOperation::AlterDropDefault { .. },
+            ) => sequences.push(Sequence::DomainDefault(id)),
+            MigrationStep::Domain(
+                DomainOperation::AddConstraint {
+                    constraint_name, ..
                 }
-                match action {
-                    ColumnAction::Add { .. } => {
-                        sequences.push(Sequence::AddedColumns(id.clone()));
+                | DomainOperation::DropConstraint {
+                    constraint_name, ..
+                },
+            ) => sequences.push(Sequence::DomainCheck(id, constraint_name)),
+            MigrationStep::Table(TableOperation::Alter { actions, .. }) => {
+                for action in actions {
+                    for column in action.column_names() {
+                        sequences.push(Sequence::Column(id.clone(), column));
                     }
-                    ColumnAction::DropPrimaryKey { .. } | ColumnAction::AddPrimaryKey { .. } => {
-                        sequences.push(Sequence::PrimaryKey(id.clone()));
+                    match action {
+                        ColumnAction::Add { .. } => {
+                            sequences.push(Sequence::AddedColumns(id.clone()));
+                        }
+                        ColumnAction::DropPrimaryKey { .. }
+                        | ColumnAction::AddPrimaryKey { .. } => {
+                            sequences.push(Sequence::PrimaryKey(id.clone()));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        } else {
-            sequences.push(Sequence::Object(id));
+            _ => sequences.push(Sequence::Object(id)),
         }
         for sequence in sequences {
             if let Some(before) = previous.insert(sequence, i)

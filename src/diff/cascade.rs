@@ -5,9 +5,9 @@ use crate::catalog::{Catalog, id::DbObjectId};
 use crate::diff::comments::desired_comment_steps;
 use crate::diff::grants::{desired_acl_steps, grant_target_object};
 use crate::diff::operations::{
-    ColumnAction, MigrationStep, OperationKind, SequenceOperation, TableOperation,
+    ColumnAction, DomainOperation, MigrationStep, OperationKind, SequenceOperation, TableOperation,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Given a base list of steps, adds drop/recreate steps for dependent objects that must cascade.
 /// Also filters out a DROP SEQUENCE for an owned sequence when the owning table is also being
@@ -61,14 +61,25 @@ pub fn expand(
     //
     // The walk never recreates a table the plan keeps: that would discard its
     // rows. A table depends on a root through a column, and the column is what
-    // changes instead: [`release_column_defaults`] lifts a DEFAULT across the
+    // changes instead: [`lift_column_defaults`] takes a DEFAULT off across the
     // root's recreate. A column whose type or generation expression depends on
     // the root is left as it is, and PostgreSQL rejects the root's DROP with an
     // error naming the column.
+    //
+    // A domain is recreated only with its base type or collation, since a
+    // column may be using it. [`lift_domain_expressions`] does the same for its
+    // DEFAULT and CHECKs.
     let mut reached: BTreeSet<DbObjectId> = BTreeSet::new();
     for root in &roots {
-        collect_dependents(root, old_catalog, &mut reached, &|id| {
-            !matches!(id, DbObjectId::Table { .. }) || dropped.contains(id)
+        collect_dependents(root, old_catalog, &mut reached, &|dependent, on| {
+            dropped.contains(dependent)
+                || match dependent {
+                    DbObjectId::Table { .. } => false,
+                    DbObjectId::Domain { schema, name } => old_catalog
+                        .find_domain(schema, name)
+                        .is_some_and(|d| d.type_depends_on.contains(on)),
+                    _ => true,
+                }
         });
     }
     for id in reached {
@@ -90,30 +101,35 @@ pub fn expand(
     // Filter out redundant owned sequence drops
     let filtered = filter_owned_sequence_drops(all, old_catalog);
 
-    // A kept table can't be recreated, so its DEFAULTs are lifted instead.
-    let filtered = release_column_defaults(filtered, old_catalog, new_catalog);
+    // What a kept table or domain uses is taken off it around the drop instead.
+    let filtered = lift_expressions(filtered, old_catalog, new_catalog);
 
     // A DROP discards attached state, so re-state it for recreated objects.
     reapply_attached_state_for_recreated_objects(filtered, new_catalog)
 }
 
-/// Lift the DEFAULT of every kept column across the drop of something it
-/// references: `DROP DEFAULT` before the plan's drops, `SET DEFAULT` after.
+/// Take every expression that uses something the plan drops off the table or
+/// domain it is on, and put it back after: `DROP DEFAULT` before the plan's
+/// drops and `SET DEFAULT` after, and the same with a domain's CHECKs.
 ///
-/// PostgreSQL refuses to drop an object while a column DEFAULT references it (a
-/// function it calls, a type it casts through), and the plan can't recreate the
-/// table around it without losing the table's rows. Both statements only change
-/// the catalog, so they take an instant `ACCESS EXCLUSIVE` lock with no rewrite
-/// or scan, but the lock is held until the section commits.
+/// PostgreSQL refuses to drop an object while such an expression uses it (a
+/// function it calls, a type it casts through). The plan can't recreate the
+/// table around it without losing the table's rows, nor the domain while a
+/// column has it as its type.
 ///
-/// A default the diff replaces is dropped first too, and the diff's own `SET
-/// DEFAULT` follows. Setting the new one directly would be a statement shorter,
-/// but isn't always possible: the new default can need something that is only
-/// created after the drop, such as another overload of the function.
+/// Dropping and setting a default only changes the catalog, so each takes an
+/// instant `ACCESS EXCLUSIVE` lock with no rewrite or scan, but the lock is held
+/// until the section commits. Adding a CHECK to a domain also scans the tables
+/// that use it.
+///
+/// An expression the diff replaces is dropped first too, and what the diff sets
+/// follows. Setting a new default directly would be a statement shorter, but
+/// isn't always possible: it can need something that is only created after the
+/// drop, such as another overload of the function.
 ///
 /// A generated column is left alone: its expression can't be lifted, so
 /// PostgreSQL rejects the drop.
-fn release_column_defaults(
+fn lift_expressions(
     steps: Vec<MigrationStep>,
     old_catalog: &Catalog,
     new_catalog: &Catalog,
@@ -127,10 +143,34 @@ fn release_column_defaults(
         return steps;
     }
 
+    let mut lifts = Vec::new();
+    let mut restores = Vec::new();
+    for (lift, restore) in [
+        lift_column_defaults(&steps, &dropped, old_catalog, new_catalog),
+        lift_domain_expressions(&steps, &dropped, old_catalog, new_catalog),
+    ] {
+        lifts.extend(lift);
+        restores.extend(restore);
+    }
+
+    // The changes to one column, default or CHECK run in the order they are
+    // listed, so a lift goes ahead of what the diff does to it and a restore
+    // after.
+    lifts.into_iter().chain(steps).chain(restores).collect()
+}
+
+/// The steps that drop, and those that set again, the DEFAULT of every kept
+/// column that uses something in `dropped`.
+fn lift_column_defaults(
+    steps: &[MigrationStep],
+    dropped: &BTreeSet<DbObjectId>,
+    old_catalog: &Catalog,
+    new_catalog: &Catalog,
+) -> (Vec<MigrationStep>, Vec<MigrationStep>) {
     // Columns whose DEFAULT the diff removes, and those it sets a new one on.
     let mut removed: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
     let mut replaced: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
-    for step in &steps {
+    for step in steps {
         if let MigrationStep::Table(TableOperation::Alter {
             schema,
             name,
@@ -211,14 +251,83 @@ fn release_column_defaults(
             }));
         }
     }
+    (lifts, restores)
+}
 
-    if lifts.is_empty() {
-        return steps;
+/// The steps that drop, and those that add again, the DEFAULT and CHECKs of
+/// every kept domain that use something in `dropped`.
+fn lift_domain_expressions(
+    steps: &[MigrationStep],
+    dropped: &BTreeSet<DbObjectId>,
+    old_catalog: &Catalog,
+    new_catalog: &Catalog,
+) -> (Vec<MigrationStep>, Vec<MigrationStep>) {
+    let uses_dropped = |deps: &[DbObjectId]| deps.iter().any(|dep| dropped.contains(dep));
+    let mut changes_by_domain: BTreeMap<DbObjectId, Vec<&DomainOperation>> = BTreeMap::new();
+    for step in steps {
+        if let MigrationStep::Domain(op) = step {
+            changes_by_domain.entry(step.id()).or_default().push(op);
+        }
     }
+    let mut lifts = Vec::new();
+    let mut restores = Vec::new();
+    for old in &old_catalog.domains {
+        let id = old.id();
+        let Some(new) = new_catalog.find_domain(&old.schema, &old.name) else {
+            continue;
+        };
+        if dropped.contains(&id) {
+            continue;
+        }
+        let (schema, name) = (&old.schema, &old.name);
+        let changes = changes_by_domain.get(&id).map_or(&[][..], Vec::as_slice);
 
-    // A column's ALTERs run in the order they are listed, so the lift goes ahead
-    // of what the diff does to the column and the restore after it.
-    lifts.into_iter().chain(steps).chain(restores).collect()
+        if old.default.is_some() && uses_dropped(&old.default_depends_on) {
+            let removed = changes
+                .iter()
+                .any(|op| matches!(op, DomainOperation::AlterDropDefault { .. }));
+            let replaced = changes
+                .iter()
+                .any(|op| matches!(op, DomainOperation::AlterSetDefault { .. }));
+            if !removed {
+                lifts.push(MigrationStep::Domain(DomainOperation::AlterDropDefault {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                }));
+            }
+            if !replaced && let Some(default) = &new.default {
+                restores.push(MigrationStep::Domain(DomainOperation::AlterSetDefault {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                    default: default.clone(),
+                }));
+            }
+        }
+
+        // The diff drops every CHECK it removes or changes, so only one that
+        // stays the same is lifted.
+        for check in &old.check_constraints {
+            let changed = changes.iter().any(|op| {
+                matches!(op, DomainOperation::DropConstraint { constraint_name, .. }
+                    if constraint_name == &check.name)
+            });
+            if changed || !uses_dropped(&check.depends_on) {
+                continue;
+            }
+            lifts.push(MigrationStep::Domain(DomainOperation::DropConstraint {
+                schema: schema.clone(),
+                name: name.clone(),
+                constraint_name: check.name.clone(),
+            }));
+            restores.push(MigrationStep::Domain(DomainOperation::AddConstraint {
+                schema: schema.clone(),
+                name: name.clone(),
+                constraint_name: check.name.clone(),
+                expression: check.expression.clone(),
+            }));
+        }
+    }
+    (lifts, restores)
 }
 
 /// Re-state the attached state (ACL, comments) of every object recreated via
@@ -292,21 +401,20 @@ fn reapply_attached_state_for_recreated_objects(
     result
 }
 
-/// Collect `id` and everything that transitively depends on it, visiting only
-/// objects `include` accepts. A rejected object is neither collected nor walked
-/// through.
+/// Collect `root` and everything that transitively depends on it, following an
+/// edge only if `follow` accepts it, given the dependent and what it depends on.
 fn collect_dependents(
-    id: &DbObjectId,
+    root: &DbObjectId,
     catalog: &Catalog,
     out: &mut BTreeSet<DbObjectId>,
-    include: &dyn Fn(&DbObjectId) -> bool,
+    follow: &dyn Fn(&DbObjectId, &DbObjectId) -> bool,
 ) {
-    if include(id)
-        && out.insert(id.clone())
-        && let Some(deps) = catalog.reverse_deps.get(id)
-    {
-        for dep in deps {
-            collect_dependents(dep, catalog, out, include);
+    if !out.insert(root.clone()) {
+        return;
+    }
+    for dependent in catalog.reverse_deps.get(root).into_iter().flatten() {
+        if follow(dependent, root) {
+            collect_dependents(dependent, catalog, out, follow);
         }
     }
 }

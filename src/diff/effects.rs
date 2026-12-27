@@ -13,12 +13,13 @@
 //! provides or requires from the new one.
 
 use crate::catalog::Catalog;
+use crate::catalog::domain::Domain;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, Table};
 use crate::catalog::target::AttrTarget;
 use crate::diff::operations::{
-    ColumnAction, GrantOperation, IndexOperation, MigrationStep, OperationKind, SequenceOperation,
-    TableOperation,
+    ColumnAction, DomainOperation, GrantOperation, IndexOperation, MigrationStep, OperationKind,
+    SequenceOperation, SqlRenderer, TableOperation,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,7 +80,63 @@ impl Effects {
                 requires: BTreeSet::from([AttrTarget::object(step.id())]),
                 ..Self::default()
             },
+            MigrationStep::Domain(op) if op.operation_kind() == OperationKind::Alter => {
+                Self::of_domain_alter(op, old, new)
+            }
             _ => Self::of_object(step, old, new),
+        }
+    }
+
+    /// Something that uses the domain waits for what is set on it, and nothing
+    /// waits for what is only taken away.
+    fn of_domain_alter(op: &DomainOperation, old: &Catalog, new: &Catalog) -> Self {
+        let id = op.db_object_id();
+        let DbObjectId::Domain { schema, name } = &id else {
+            return Self::default();
+        };
+        let before = old.find_domain(schema, name);
+        let after = new.find_domain(schema, name);
+        let check = |domain: Option<&Domain>, name: &str| -> Vec<DbObjectId> {
+            domain
+                .into_iter()
+                .flat_map(|d| &d.check_constraints)
+                .filter(|c| c.name == name)
+                .flat_map(|c| c.depends_on.iter().cloned())
+                .collect()
+        };
+        let set = |dependencies: &[DbObjectId]| {
+            let known = after.map_or(&[][..], |d| &d.depends_on);
+            let mut requires = targets(dependencies, new);
+            requires.extend(unattributed_dependencies(&id, known, new));
+            Self {
+                requires,
+                provides: BTreeSet::from([AttrTarget::object(id.clone())]),
+                ..Self::default()
+            }
+        };
+        let take_away = |dependencies: &[DbObjectId]| Self {
+            releases: targets(dependencies, old),
+            ..Self::default()
+        };
+        match op {
+            // As with a column's, the cascade drops an old default first if it
+            // uses something the plan drops.
+            DomainOperation::AlterSetDefault { .. } => {
+                set(after.map_or(&[][..], |d| &d.default_depends_on))
+            }
+            DomainOperation::AddConstraint {
+                constraint_name, ..
+            } => set(&check(after, constraint_name)),
+            DomainOperation::AlterDropDefault { .. } => {
+                take_away(before.map_or(&[][..], |d| &d.default_depends_on))
+            }
+            DomainOperation::DropConstraint {
+                constraint_name, ..
+            } => take_away(&check(before, constraint_name)),
+            DomainOperation::AlterSetNotNull { .. }
+            | DomainOperation::AlterDropNotNull { .. }
+            | DomainOperation::Create { .. }
+            | DomainOperation::Drop { .. } => Self::default(),
         }
     }
 
@@ -189,17 +246,12 @@ impl<'a> AlteredTable<'a> {
         self.new_table?.columns.iter().find(|c| c.name == name)
     }
 
-    /// Dependencies recorded for the table that none of its columns account for,
-    /// such as a `-- require:` header. Any change that adds something to the
-    /// table may be what needs them.
-    fn table_wide_dependencies(&self) -> BTreeSet<AttrTarget> {
+    fn unattributed_dependencies(&self) -> BTreeSet<AttrTarget> {
         let columns = self.new_table.map_or(&[][..], |t| &t.columns);
-        let of_columns: BTreeSet<&DbObjectId> = columns
+        let known = columns
             .iter()
-            .flat_map(|c| c.depends_on.iter().chain(&c.expression_depends_on))
-            .collect();
-        let recorded = self.new.forward_deps.get(&self.id).into_iter().flatten();
-        targets(recorded.filter(|dep| !of_columns.contains(dep)), self.new)
+            .flat_map(|c| c.depends_on.iter().chain(&c.expression_depends_on));
+        unattributed_dependencies(&self.id, known, self.new)
     }
 
     /// Adds what `action` does to `effects`. Actions on the same column keep the
@@ -214,7 +266,7 @@ impl<'a> AlteredTable<'a> {
                 effects
                     .requires
                     .extend(targets(&column.expression_depends_on, self.new));
-                effects.requires.extend(self.table_wide_dependencies());
+                effects.requires.extend(self.unattributed_dependencies());
             }
             ColumnAction::Drop { name } => {
                 effects.destroys.insert(self.column(name));
@@ -239,7 +291,7 @@ impl<'a> AlteredTable<'a> {
                     effects.releases.extend(old.difference(&new).cloned());
                 }
                 effects.requires.extend(new);
-                effects.requires.extend(self.table_wide_dependencies());
+                effects.requires.extend(self.unattributed_dependencies());
             }
             // Releases nothing: when the plan drops something the old default
             // uses, the cascade adds a DROP DEFAULT ahead of this.
@@ -249,7 +301,7 @@ impl<'a> AlteredTable<'a> {
                         .requires
                         .extend(targets(&column.expression_depends_on, self.new));
                 }
-                effects.requires.extend(self.table_wide_dependencies());
+                effects.requires.extend(self.unattributed_dependencies());
             }
             ColumnAction::DropDefault { name } | ColumnAction::DropGenerated { name } => {
                 if let Some(column) = self.old_column(name) {
@@ -322,6 +374,19 @@ fn targets<'a>(
 
 fn recorded_dependencies(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTarget> {
     targets(catalog.forward_deps.get(id).into_iter().flatten(), catalog)
+}
+
+/// Dependencies recorded for an object that aren't among those `known` to come
+/// from one of its parts, such as a `-- require:` header. Any change that adds
+/// something to the object may be what needs them.
+fn unattributed_dependencies<'a>(
+    id: &DbObjectId,
+    known: impl IntoIterator<Item = &'a DbObjectId>,
+    catalog: &Catalog,
+) -> BTreeSet<AttrTarget> {
+    let known: BTreeSet<&DbObjectId> = known.into_iter().collect();
+    let recorded = catalog.forward_deps.get(id).into_iter().flatten();
+    targets(recorded.filter(|dep| !known.contains(dep)), catalog)
 }
 
 /// A table's primary key, which is part of the table's own steps but is a

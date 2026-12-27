@@ -121,11 +121,8 @@ pub async fn load_with_exclusions(
 /// belonging to them.
 pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oid, Domain)>> {
     let namespaces = &shared.namespaces;
-    let constraints = check_constraints_by_domain(raw);
+    let constraints = check_constraints_by_domain(raw, shared);
     let mut converted: Converted<(Oid, Domain)> = Converted::new();
-    // Where each surviving domain landed, so its constraints' dependency edges
-    // can be pushed onto it once the identities are resolved.
-    let mut kept: BTreeMap<u32, usize> = BTreeMap::new();
 
     for row in &raw.domains {
         let schema = namespaces
@@ -155,16 +152,14 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
             continue;
         }
 
-        let mut depends_on = vec![DbObjectId::Schema {
-            name: schema.to_string(),
-        }];
+        let mut type_depends_on = Vec::new();
         // The base type: an extension-provided type is depended on through its
         // extension, a user-defined one directly.
         if let Some(dep) = shared
             .resolve_type(row.base_type_oid)
             .and_then(|base| base.dependency())
         {
-            depends_on.push(dep);
+            type_depends_on.push(dep);
         }
 
         // Every domain over a collatable type carries a collation, but the
@@ -185,10 +180,30 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            depends_on.push(collation.id());
+            type_depends_on.push(collation.id());
         }
 
-        kept.insert(row.oid.0, converted.objects.len());
+        let domain_id = DbObjectId::Domain {
+            schema: schema.to_string(),
+            name: row.name.clone(),
+        };
+        // PostgreSQL records what the DEFAULT names under the domain, together
+        // with its base type and collation.
+        let mut default_depends_on = shared.references(class::PG_TYPE, row.oid);
+        default_depends_on.retain(|dep| *dep != domain_id && !type_depends_on.contains(dep));
+        let check_constraints = constraints.get(&row.oid.0).cloned().unwrap_or_default();
+
+        let mut depends_on = vec![DbObjectId::Schema {
+            name: schema.to_string(),
+        }];
+        depends_on.extend(type_depends_on.iter().cloned());
+        for check in &check_constraints {
+            depends_on.extend(check.depends_on.iter().cloned());
+        }
+        depends_on.extend(default_depends_on.iter().cloned());
+        depends_on.retain(|dep| *dep != domain_id);
+        dedup_preserving_order(&mut depends_on);
+
         converted.objects.push((
             row.oid,
             Domain {
@@ -198,33 +213,13 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
                 not_null: row.not_null,
                 default: row.default.clone(),
                 collation,
-                check_constraints: constraints.get(&row.oid.0).cloned().unwrap_or_default(),
+                check_constraints,
                 comment: None,
                 depends_on,
+                type_depends_on,
+                default_depends_on,
             },
         ));
-    }
-
-    // What the DEFAULT and CHECK expressions name. Neither is an object of its
-    // own (both are rendered inside CREATE DOMAIN), so what either one names is a
-    // dependency of the domain itself.
-    for constraint in &raw.check_constraints {
-        if let Some(&idx) = kept.get(&constraint.domain_oid.0) {
-            converted.objects[idx]
-                .1
-                .depends_on
-                .extend(shared.references(class::PG_CONSTRAINT, constraint.oid));
-        }
-    }
-    for (oid, domain) in &mut converted.objects {
-        domain
-            .depends_on
-            .extend(shared.references(class::PG_TYPE, *oid));
-        let domain_id = domain.id();
-        domain.depends_on.retain(|dep| *dep != domain_id);
-        // One constraint can name the same function or type more than once, and
-        // several constraints can name the same one.
-        dedup_preserving_order(&mut domain.depends_on);
     }
 
     // The raw fetch orders by OID; ordering by name is what callers see.
@@ -237,7 +232,10 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
 
 /// The CHECK constraints of each domain, in constraint-name order, keyed by the
 /// domain's OID.
-fn check_constraints_by_domain(raw: &RawDomains) -> BTreeMap<u32, Vec<DomainCheckConstraint>> {
+fn check_constraints_by_domain(
+    raw: &RawDomains,
+    shared: &SharedCatalog,
+) -> BTreeMap<u32, Vec<DomainCheckConstraint>> {
     let mut by_domain: BTreeMap<u32, Vec<DomainCheckConstraint>> = BTreeMap::new();
     for row in &raw.check_constraints {
         by_domain
@@ -246,6 +244,7 @@ fn check_constraints_by_domain(raw: &RawDomains) -> BTreeMap<u32, Vec<DomainChec
             .push(DomainCheckConstraint {
                 name: row.name.clone(),
                 expression: row.expression.clone(),
+                depends_on: shared.references(class::PG_CONSTRAINT, row.oid),
             });
     }
     by_domain
