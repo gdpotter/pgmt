@@ -21,7 +21,7 @@ use crate::diff::operations::{
     ColumnAction, DomainOperation, GrantOperation, IndexOperation, MigrationStep, OperationKind,
     SequenceOperation, SqlRenderer, TableOperation,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Default)]
 pub struct Effects {
@@ -37,7 +37,13 @@ pub struct Effects {
 }
 
 impl Effects {
-    pub fn of(step: &MigrationStep, old: &Catalog, new: &Catalog) -> Self {
+    /// `new_ids` are the [`Catalog::object_ids`] of `new`.
+    fn of(
+        step: &MigrationStep,
+        old: &Catalog,
+        new: &Catalog,
+        new_ids: &HashSet<DbObjectId>,
+    ) -> Self {
         match step {
             MigrationStep::Table(TableOperation::Alter {
                 schema,
@@ -55,7 +61,7 @@ impl Effects {
                 requires: BTreeSet::from([op.target().clone()]),
                 ..Self::default()
             },
-            MigrationStep::Grant(op) => Self::of_grant(op, step.id(), new),
+            MigrationStep::Grant(op) => Self::of_grant(op, step.id(), new, new_ids),
             MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                 schema,
                 name,
@@ -178,7 +184,12 @@ impl Effects {
 
     /// A privilege on something the plan keeps is changed once that is in its
     /// final form. One on something the plan removes is revoked first.
-    fn of_grant(op: &GrantOperation, id: DbObjectId, new: &Catalog) -> Self {
+    fn of_grant(
+        op: &GrantOperation,
+        id: DbObjectId,
+        new: &Catalog,
+        new_ids: &HashSet<DbObjectId>,
+    ) -> Self {
         let targets: BTreeSet<AttrTarget> = match op {
             GrantOperation::Grant { grant } | GrantOperation::Revoke { grant } => {
                 BTreeSet::from([grant.target.clone()])
@@ -192,7 +203,7 @@ impl Effects {
         };
         let grant = BTreeSet::from([AttrTarget::object(id.clone())]);
         if op.operation_kind() == OperationKind::Drop {
-            let (requires, releases) = targets.into_iter().partition(|t| exists(t, new));
+            let (requires, releases) = targets.into_iter().partition(|t| exists(t, new, new_ids));
             Self {
                 releases,
                 requires,
@@ -414,7 +425,8 @@ fn owning_column(owned_by: &str) -> Option<AttrTarget> {
     Some(AttrTarget::column(table, column))
 }
 
-fn exists(target: &AttrTarget, catalog: &Catalog) -> bool {
+/// Whether `catalog`, whose objects are `ids`, has the target.
+fn exists(target: &AttrTarget, catalog: &Catalog, ids: &HashSet<DbObjectId>) -> bool {
     match (&target.object, target.column_name()) {
         (DbObjectId::Table { schema, name }, Some(column)) => catalog
             .find_table(schema, name)
@@ -422,7 +434,7 @@ fn exists(target: &AttrTarget, catalog: &Catalog) -> bool {
         (DbObjectId::View { schema, name }, Some(column)) => catalog
             .find_view(schema, name)
             .is_some_and(|v| v.columns.iter().any(|c| c.name == column)),
-        (object, _) => catalog.contains_id(object),
+        (object, _) => Catalog::id_present_in(ids, object),
     }
 }
 
@@ -437,8 +449,9 @@ pub fn ordering_edges(
     let mut destroys = ByObject::new();
     let mut provides = ByObject::new();
     let mut requires = ByObject::new();
+    let new_ids = new.object_ids();
     for (i, step) in steps.iter().enumerate() {
-        let effects = Effects::of(step, old, new);
+        let effects = Effects::of(step, old, new, &new_ids);
         for (targets, by_object) in [
             (effects.releases, &mut releases),
             (effects.destroys, &mut destroys),
@@ -532,7 +545,7 @@ mod tests {
     fn primary_key_is_provided_to_what_uses_its_column() {
         let (new, foreign_key) = catalog_with_foreign_key();
         let add = key_step(|constraint| ColumnAction::AddPrimaryKey { constraint });
-        let provided = Effects::of(&add, &Catalog::empty(), &new).provides;
+        let provided = Effects::of(&add, &Catalog::empty(), &new, &new.object_ids()).provides;
         let required = recorded_dependencies(&foreign_key, &new);
         assert!(
             required

@@ -35,28 +35,43 @@ Correct logging is critical for UX. The default level is `warn`:
 
 ## Adding Database Object Support
 
-Each object type needs:
+Most of the work is in the type's own files:
 
-1. **Catalog modules** (`src/catalog/raw/object.rs` + `src/catalog/object.rs`)
+1. **Catalog** (`src/catalog/raw/object.rs` and `src/catalog/object.rs`)
    - Raw fetch keeping OIDs, and a converter that resolves names, applies the
      named exclusions, derives dependencies, and attaches comments through the
      OID index
    - Logical struct with name-based identity (no OIDs) and a
      `comment: Option<String>` field
-   - Implement `DependsOn` and `Commentable` traits
-   - Mirror the exclusions in the identity snapshot branch
-     (`src/catalog/raw/snapshot.rs`)
+   - Implement `DependsOn`
 
-2. **Diff logic** (`src/diff/object.rs`)
-   - Compare old vs new states
-   - Generate CREATE, DROP, ALTER operations
-   - Handle comment changes with `diff_comments()`
+2. **Diff** (`src/diff/object.rs`)
+   - Compare old vs new states and generate CREATE, DROP, and ALTER operations
+   - Leave out comments and grants, which are diffed for every type in one place
 
-3. **Migration operations** (`src/diff/operations/`)
-   - Define operation enums
-   - Implement `SqlRenderer` trait
+3. **Operations** (`src/diff/operations/object.rs` and `src/render/object.rs`)
+   - Define the operation enum and implement `SqlRenderer`
 
 4. **Tests** (`tests/catalog/` and `tests/migrations/`)
+
+Then add a variant to `DbObjectId` and `MigrationStep`, and a field to
+`Catalog`. The compiler points out the rest, each of which is a question about
+the new type:
+
+| Where                           | Question                                                 |
+| ------------------------------- | -------------------------------------------------------- |
+| `src/catalog/id.rs`             | What is it called, and which parts make up its name?     |
+| `src/catalog/mod.rs`            | Where is it loaded? Add it to `objects()`                |
+| `src/catalog/object.rs`         | Can parts of it have comments of their own?              |
+| `src/config/filter.rs`          | Which schema or table decides whether it is managed?     |
+| `src/diff/mod.rs`               | Which function diffs it?                                 |
+| `src/diff/cascade.rs`           | Can it be dropped and created again without losing data? |
+| `src/diff/namespace.rs`         | Which other types can't share a name with it?            |
+| `src/schema_generator.rs`       | Which file does `pgmt init` write it to?                 |
+
+One place the compiler can't check: `src/catalog/raw/snapshot.rs` and
+`src/catalog/identity.rs` have to report the same objects as the full catalog,
+and `tests/catalog/identity_consistency.rs` compares the two.
 
 Look at `src/catalog/raw/trigger.rs` and `src/catalog/triggers.rs` for a pattern
 to follow.

@@ -1,8 +1,10 @@
 use anyhow::Result;
 use dialoguer::{Confirm, MultiSelect};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 
 use crate::catalog::Catalog;
+use crate::catalog::id::{DbObjectId, DependsOn, plural_kind};
 use crate::config::filter::ObjectFilter;
 use crate::config::types::{ObjectInclude, Objects, TrackingTable};
 
@@ -27,7 +29,7 @@ pub async fn import_from_database(url: String) -> Result<Catalog> {
 
     pool.close().await;
 
-    let total_objects = count_catalog_objects(&full_catalog);
+    let total_objects = full_catalog.object_count();
 
     tracing::debug!(
         "Found {} schemas with {} total objects",
@@ -43,7 +45,7 @@ pub async fn import_from_database(url: String) -> Result<Catalog> {
     // Filter catalog to only include selected schemas
     let filtered_catalog = filter_catalog_by_schemas(full_catalog, &selected_schemas);
 
-    let filtered_objects = count_catalog_objects(&filtered_catalog);
+    let filtered_objects = filtered_catalog.object_count();
 
     tracing::debug!(
         "Filtered to {} objects from {} selected schemas",
@@ -54,21 +56,6 @@ pub async fn import_from_database(url: String) -> Result<Catalog> {
     Ok(filtered_catalog)
 }
 
-/// Count total objects in a catalog
-fn count_catalog_objects(catalog: &Catalog) -> usize {
-    catalog.tables.len()
-        + catalog.views.len()
-        + catalog.functions.len()
-        + catalog.types.len()
-        + catalog.sequences.len()
-        + catalog.indexes.len()
-        + catalog.constraints.len()
-        + catalog.triggers.len()
-        + catalog.policies.len()
-        + catalog.extensions.len()
-        + catalog.grants.len()
-}
-
 /// Prompt user to select which schemas to import
 fn prompt_schema_selection(catalog: &Catalog) -> Result<Vec<String>> {
     if catalog.schemas.is_empty() {
@@ -76,219 +63,33 @@ fn prompt_schema_selection(catalog: &Catalog) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
 
-    // Analyze schema contents
-    let mut schema_info = Vec::new();
+    let mut schemas: Vec<(String, BTreeMap<&'static str, usize>)> = Vec::new();
     for schema in &catalog.schemas {
-        let tables_count = catalog
-            .tables
-            .iter()
-            .filter(|t| t.schema == schema.name)
-            .count();
-        let views_count = catalog
-            .views
-            .iter()
-            .filter(|v| v.schema == schema.name)
-            .count();
-        let functions_count = catalog
-            .functions
-            .iter()
-            .filter(|f| f.schema == schema.name)
-            .count();
-        let types_count = catalog
-            .types
-            .iter()
-            .filter(|t| t.schema == schema.name)
-            .count();
-        let sequences_count = catalog
-            .sequences
-            .iter()
-            .filter(|s| s.schema == schema.name)
-            .count();
-        let indexes_count = catalog
-            .indexes
-            .iter()
-            .filter(|i| i.schema == schema.name)
-            .count();
-        let constraints_count = catalog
-            .constraints
-            .iter()
-            .filter(|c| c.schema == schema.name)
-            .count();
-        let triggers_count = catalog
-            .triggers
-            .iter()
-            .filter(|t| t.schema == schema.name)
-            .count();
-        let policies_count = catalog
-            .policies
-            .iter()
-            .filter(|p| p.schema == schema.name)
-            .count();
-
-        // Extensions are handled separately as they may not have schema association
-        let extensions_count = catalog
-            .extensions
-            .iter()
-            .filter(|e| e.schema == schema.name)
-            .count();
-
-        // Grants are complex - count those that reference objects in this schema
-        let grants_count = catalog
-            .grants
-            .iter()
-            .filter(|g| g.target.schema() == schema.name)
-            .count();
-
-        let total_objects = tables_count
-            + views_count
-            + functions_count
-            + types_count
-            + sequences_count
-            + indexes_count
-            + constraints_count
-            + triggers_count
-            + policies_count
-            + extensions_count
-            + grants_count;
-
-        schema_info.push((
-            schema.name.clone(),
-            total_objects,
-            tables_count,
-            views_count,
-            functions_count,
-            types_count,
-            sequences_count,
-            indexes_count,
-            constraints_count,
-            triggers_count,
-            policies_count,
-            extensions_count,
-            grants_count,
-        ));
+        schemas.push((schema.name.clone(), kinds_in_schema(catalog, &schema.name)));
     }
+    let total = |kinds: &BTreeMap<&str, usize>| kinds.values().sum::<usize>();
+    // The busiest schemas first.
+    schemas.sort_by_key(|(_, kinds)| std::cmp::Reverse(total(kinds)));
 
-    // Sort by total object count (most active schemas first)
-    schema_info.sort_by_key(|s| std::cmp::Reverse(s.1));
-
-    display_schema_table(&schema_info);
-
-    // Create selection items with detailed descriptions
-    let items: Vec<String> = schema_info
+    let items: Vec<String> = schemas
         .iter()
-        .map(
-            |(
-                name,
-                total,
-                tables,
-                views,
-                functions,
-                types,
-                sequences,
-                indexes,
-                constraints,
-                triggers,
-                policies,
-                extensions,
-                grants,
-            )| {
-                if *total == 0 {
-                    format!("{} (empty)", name)
-                } else {
-                    let mut parts = Vec::new();
-                    if *tables > 0 {
-                        parts.push(format!(
-                            "{} table{}",
-                            tables,
-                            if *tables == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *views > 0 {
-                        parts.push(format!(
-                            "{} view{}",
-                            views,
-                            if *views == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *functions > 0 {
-                        parts.push(format!(
-                            "{} function{}",
-                            functions,
-                            if *functions == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *types > 0 {
-                        parts.push(format!(
-                            "{} type{}",
-                            types,
-                            if *types == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *sequences > 0 {
-                        parts.push(format!(
-                            "{} sequence{}",
-                            sequences,
-                            if *sequences == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *indexes > 0 {
-                        parts.push(format!(
-                            "{} index{}",
-                            indexes,
-                            if *indexes == 1 { "" } else { "es" }
-                        ));
-                    }
-                    if *constraints > 0 {
-                        parts.push(format!(
-                            "{} constraint{}",
-                            constraints,
-                            if *constraints == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *triggers > 0 {
-                        parts.push(format!(
-                            "{} trigger{}",
-                            triggers,
-                            if *triggers == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *policies > 0 {
-                        parts.push(format!(
-                            "{} polic{}",
-                            policies,
-                            if *policies == 1 { "y" } else { "ies" }
-                        ));
-                    }
-                    if *extensions > 0 {
-                        parts.push(format!(
-                            "{} extension{}",
-                            extensions,
-                            if *extensions == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if *grants > 0 {
-                        parts.push(format!(
-                            "{} grant{}",
-                            grants,
-                            if *grants == 1 { "" } else { "s" }
-                        ));
-                    }
-
-                    format!("{} ({})", name, parts.join(", "))
-                }
-            },
-        )
+        .map(|(name, kinds)| {
+            let counts: Vec<String> = kinds
+                .iter()
+                .map(|(kind, count)| match count {
+                    1 => format!("1 {kind}"),
+                    _ => format!("{count} {}", plural_kind(kind)),
+                })
+                .collect();
+            match counts.is_empty() {
+                true => format!("{name} (empty)"),
+                false => format!("{name} ({})", counts.join(", ")),
+            }
+        })
         .collect();
-
-    if items.is_empty() {
-        return Ok(vec![]);
-    }
 
     // Default to selecting non-empty schemas
-    let defaults: Vec<bool> = schema_info
-        .iter()
-        .map(|(_, total, _, _, _, _, _, _, _, _, _, _, _)| *total > 0)
-        .collect();
+    let defaults: Vec<bool> = schemas.iter().map(|(_, kinds)| total(kinds) > 0).collect();
 
     println!("\n🎯 Select schemas to import (use Space to toggle, Enter to confirm):");
     let selections = MultiSelect::new()
@@ -310,10 +111,7 @@ fn prompt_schema_selection(catalog: &Catalog) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
 
-    let selected_schemas: Vec<String> = selections
-        .iter()
-        .map(|&i| schema_info[i].0.clone())
-        .collect();
+    let selected_schemas: Vec<String> = selections.iter().map(|&i| schemas[i].0.clone()).collect();
 
     println!(
         "✅ Selected {} schema{} for import: {}",
@@ -325,72 +123,26 @@ fn prompt_schema_selection(catalog: &Catalog) -> Result<Vec<String>> {
     Ok(selected_schemas)
 }
 
-/// Display schema information in a formatted table
-#[allow(clippy::type_complexity)]
-fn display_schema_table(
-    schema_info: &[(
-        String,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-    )],
-) {
-    println!("\n📊 Available schemas in database:");
-    println!(
-        "┌──────────────────────────────────────────────────────────────────────────────────────────────────┐"
-    );
-    println!(
-        "│ Schema            Tables Views Funcs Types Seqs Idxs Cnsts Trigs Pols Exts Grants Total          │"
-    );
-    println!(
-        "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
-    );
-
-    for (
-        name,
-        total,
-        tables,
-        views,
-        functions,
-        types,
-        sequences,
-        indexes,
-        constraints,
-        triggers,
-        policies,
-        extensions,
-        grants,
-    ) in schema_info
-    {
-        println!(
-            "│ {:16} {:6} {:5} {:5} {:5} {:4} {:4} {:5} {:5} {:4} {:4} {:6} {:5}         │",
-            name,
-            tables,
-            views,
-            functions,
-            types,
-            sequences,
-            indexes,
-            constraints,
-            triggers,
-            policies,
-            extensions,
-            grants,
-            total
+/// How many objects of each kind a schema has. An extension counts towards the
+/// schema it is installed in, and a grant towards that of the object it is on.
+fn kinds_in_schema(catalog: &Catalog, schema: &str) -> BTreeMap<&'static str, usize> {
+    let objects = catalog.objects().into_iter().map(|object| object.id());
+    let objects = objects.filter(|id| !matches!(id, DbObjectId::Schema { .. }));
+    let extensions = catalog.extensions.iter().filter(|e| e.schema == schema);
+    let grants = catalog.grants.iter();
+    let ids = objects
+        .filter(|id| id.schema() == Some(schema))
+        .chain(extensions.map(DependsOn::id))
+        .chain(
+            grants
+                .filter(|g| g.target.schema() == schema)
+                .map(DependsOn::id),
         );
+    let mut counts = BTreeMap::new();
+    for id in ids {
+        *counts.entry(id.kind()).or_default() += 1;
     }
-    println!(
-        "└──────────────────────────────────────────────────────────────────────────────────────────────────┘"
-    );
+    counts
 }
 
 /// Filter catalog to only include objects from selected schemas
@@ -415,23 +167,49 @@ fn filter_catalog_by_schemas(catalog: Catalog, selected_schemas: &[String]) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{schema::Schema, table::Table};
+    use crate::catalog::{domain::Domain, schema::Schema, table::Table};
 
     #[test]
-    fn test_count_catalog_objects() {
+    fn test_kinds_in_schema() {
         let mut catalog = Catalog::empty();
-        assert_eq!(count_catalog_objects(&catalog), 0);
+        for (schema, table) in [("public", "a"), ("public", "b"), ("private", "c")] {
+            catalog.tables.push(Table::new(
+                schema.to_string(),
+                table.to_string(),
+                vec![],
+                None,
+                None,
+                vec![],
+            ));
+        }
+        catalog.schemas.push(Schema {
+            name: "public".to_string(),
+            comment: None,
+        });
+        assert_eq!(
+            kinds_in_schema(&catalog, "public"),
+            BTreeMap::from([("table", 2)])
+        );
+        assert_eq!(kinds_in_schema(&catalog, "other"), BTreeMap::new());
+        assert_eq!(catalog.object_count(), 3);
 
-        // Add a table
-        catalog.tables.push(Table::new(
-            "public".to_string(),
-            "users".to_string(),
-            vec![],
-            None,
-            None,
-            vec![],
-        ));
-        assert_eq!(count_catalog_objects(&catalog), 1);
+        catalog.domains.push(Domain {
+            schema: "other".to_string(),
+            name: "email".to_string(),
+            base_type: "text".to_string(),
+            not_null: false,
+            default: None,
+            collation: None,
+            check_constraints: vec![],
+            comment: None,
+            depends_on: vec![],
+            type_depends_on: vec![],
+            default_depends_on: vec![],
+        });
+        assert_eq!(
+            kinds_in_schema(&catalog, "other"),
+            BTreeMap::from([("domain", 1)])
+        );
     }
 
     #[test]

@@ -19,7 +19,6 @@ pub mod types;
 pub mod view;
 
 use crate::catalog::id::{DbObjectId, ObjectName};
-use crate::diff::operations::MigrationStep;
 
 /// Trait for rendering SQL from operations
 pub trait SqlRenderer {
@@ -102,53 +101,5 @@ pub fn object_reference(id: &DbObjectId) -> String {
             quote_ident(table)
         ),
         cast @ ObjectName::Cast { .. } => cast.to_string(),
-    }
-}
-
-impl SqlRenderer for MigrationStep {
-    fn to_sql(&self) -> Vec<RenderedSql> {
-        match self {
-            MigrationStep::Schema(op) => op.to_sql(),
-            MigrationStep::Table(op) => op.to_sql(),
-            MigrationStep::View(op) => op.to_sql(),
-            MigrationStep::Type(op) => op.to_sql(),
-            MigrationStep::Domain(op) => op.to_sql(),
-            MigrationStep::Collation(op) => op.to_sql(),
-            MigrationStep::Sequence(op) => op.to_sql(),
-            MigrationStep::Function(op) => op.to_sql(),
-            MigrationStep::Aggregate(op) => op.to_sql(),
-            MigrationStep::Operator(op) => op.to_sql(),
-            MigrationStep::Cast(op) => op.to_sql(),
-            MigrationStep::Index(op) => op.to_sql(),
-            MigrationStep::Constraint(op) => op.to_sql(),
-            MigrationStep::Trigger(op) => op.to_sql(),
-            MigrationStep::Policy(op) => op.to_sql(),
-            MigrationStep::Extension(op) => op.to_sql(),
-            MigrationStep::Grant(op) => op.to_sql(),
-            MigrationStep::Comment(op) => op.to_sql(),
-        }
-    }
-
-    fn db_object_id(&self) -> DbObjectId {
-        match self {
-            MigrationStep::Schema(op) => op.db_object_id(),
-            MigrationStep::Table(op) => op.db_object_id(),
-            MigrationStep::View(op) => op.db_object_id(),
-            MigrationStep::Type(op) => op.db_object_id(),
-            MigrationStep::Domain(op) => op.db_object_id(),
-            MigrationStep::Collation(op) => op.db_object_id(),
-            MigrationStep::Sequence(op) => op.db_object_id(),
-            MigrationStep::Function(op) => op.db_object_id(),
-            MigrationStep::Aggregate(op) => op.db_object_id(),
-            MigrationStep::Operator(op) => op.db_object_id(),
-            MigrationStep::Cast(op) => op.db_object_id(),
-            MigrationStep::Index(op) => op.db_object_id(),
-            MigrationStep::Constraint(op) => op.db_object_id(),
-            MigrationStep::Trigger(op) => op.db_object_id(),
-            MigrationStep::Policy(op) => op.db_object_id(),
-            MigrationStep::Extension(op) => op.db_object_id(),
-            MigrationStep::Grant(op) => op.db_object_id(),
-            MigrationStep::Comment(op) => op.db_object_id(),
-        }
     }
 }

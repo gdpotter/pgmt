@@ -1,15 +1,7 @@
-//! Object-attached state, addressed by [`AttrTarget`].
+//! What every object in a catalog can say about itself.
 //!
-//! Some state PostgreSQL stores about an object is not part of its `CREATE`
-//! statement and is reset when the object is dropped — comments today, and the
-//! same will hold for grants and (eventually) ownership. The [`Attached`] trait
-//! lets one central pass enumerate, per object, every comment target it owns —
-//! its own comment plus one per sub-object (table/view column, composite
-//! attribute) — instead of every per-object diff re-implementing it.
-//!
-//! New object types are wired in via [`crate::catalog::Catalog::attached_objects`],
-//! whose exhaustive destructure makes "did you decide whether this type carries
-//! attached state?" a compile error rather than a thing to remember.
+//! [`crate::catalog::Catalog::objects`] lists the objects as this trait, so code
+//! that treats them all alike doesn't list the kinds itself.
 
 use crate::catalog::aggregate::Aggregate;
 use crate::catalog::cast::Cast;
@@ -30,9 +22,12 @@ use crate::catalog::target::AttrTarget;
 use crate::catalog::triggers::Trigger;
 use crate::catalog::view::View;
 
-pub trait Attached {
-    fn object_id(&self) -> DbObjectId;
-
+/// An object that is created and dropped on its own. That is all of them but
+/// grants, which only exist on another object.
+///
+/// Comments are part of the trait because PostgreSQL keeps them apart from the
+/// object's definition, and a DROP discards them.
+pub trait CatalogObject: DependsOn {
     fn own_comment(&self) -> Option<String>;
 
     /// Comments on sub-objects (table/view columns, composite type attributes).
@@ -44,7 +39,7 @@ pub trait Attached {
     /// Every comment target this object owns: itself, then each sub-object.
     /// This is the list a recreate must re-state and an in-place change diffs.
     fn comment_targets(&self) -> Vec<(AttrTarget, Option<String>)> {
-        let mut targets = vec![(AttrTarget::object(self.object_id()), self.own_comment())];
+        let mut targets = vec![(AttrTarget::object(self.id()), self.own_comment())];
         targets.extend(self.sub_comments());
         targets
     }
@@ -57,11 +52,7 @@ pub trait Attached {
     }
 }
 
-impl Attached for View {
-    fn object_id(&self) -> DbObjectId {
-        self.id()
-    }
-
+impl CatalogObject for View {
     fn own_comment(&self) -> Option<String> {
         self.comment.clone()
     }
@@ -80,11 +71,7 @@ impl Attached for View {
     }
 }
 
-impl Attached for Table {
-    fn object_id(&self) -> DbObjectId {
-        self.id()
-    }
-
+impl CatalogObject for Table {
     fn own_comment(&self) -> Option<String> {
         self.comment.clone()
     }
@@ -118,11 +105,7 @@ impl Attached for Table {
     }
 }
 
-impl Attached for CustomType {
-    fn object_id(&self) -> DbObjectId {
-        self.id()
-    }
-
+impl CatalogObject for CustomType {
     fn own_comment(&self) -> Option<String> {
         self.comment.clone()
     }
@@ -141,13 +124,7 @@ impl Attached for CustomType {
     }
 }
 
-impl Attached for Schema {
-    fn object_id(&self) -> DbObjectId {
-        DbObjectId::Schema {
-            name: self.name.clone(),
-        }
-    }
-
+impl CatalogObject for Schema {
     fn own_comment(&self) -> Option<String> {
         // PostgreSQL seeds the public schema with this comment in new databases;
         // treat it as "no comment" so we don't emit a spurious
@@ -161,13 +138,10 @@ impl Attached for Schema {
 }
 
 /// Objects whose only comment is their own (no commentable sub-objects).
-macro_rules! impl_attached {
+macro_rules! impl_catalog_object {
     ($($t:ty),+ $(,)?) => {
         $(
-            impl Attached for $t {
-                fn object_id(&self) -> DbObjectId {
-                    self.id()
-                }
+            impl CatalogObject for $t {
                 fn own_comment(&self) -> Option<String> {
                     self.comment.clone()
                 }
@@ -176,16 +150,12 @@ macro_rules! impl_attached {
     };
 }
 
-impl_attached!(
+impl_catalog_object!(
     Domain, Collation, Function, Aggregate, Operator, Cast, Sequence, Index, Constraint, Trigger,
     Policy,
 );
 
-impl Attached for Extension {
-    fn object_id(&self) -> DbObjectId {
-        self.id()
-    }
-
+impl CatalogObject for Extension {
     fn own_comment(&self) -> Option<String> {
         self.comment.clone()
     }

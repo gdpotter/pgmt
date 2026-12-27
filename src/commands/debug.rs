@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tracing::debug;
 
-use crate::catalog::id::DbObjectId;
+use crate::catalog::id::{DbObjectId, capitalize};
 use crate::config::Config;
 use crate::db::cleaner;
 use crate::db::connection::connect_with_retry;
@@ -240,7 +240,7 @@ fn format_object_id(id: &DbObjectId) -> String {
         DbObjectId::Comment { object_id } => {
             format!("Comment on {}", format_object_id(object_id))
         }
-        _ => format!("{}: {}", id.kind_title(), id.object_name()),
+        _ => format!("{}: {}", capitalize(id.kind()), id.object_name()),
     }
 }
 

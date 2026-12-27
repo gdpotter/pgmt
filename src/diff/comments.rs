@@ -1,7 +1,7 @@
 //! Diff comments across catalogs — the comment analog of [`crate::diff::grants`].
 //!
 //! Comments are object-attached state addressed by [`AttrTarget`] (see
-//! [`crate::catalog::attached`]). This module is the ONE place that decides comment
+//! [`crate::catalog::object`]). This module is the ONE place that decides comment
 //! migration steps, instead of every per-object diff re-implementing it:
 //!
 //! - **created** object → diff from the comments the server attaches at
@@ -13,8 +13,8 @@
 //! - **dropped** object → nothing; the comment dies with the object.
 
 use crate::catalog::Catalog;
-use crate::catalog::attached::Attached;
 use crate::catalog::id::DbObjectId;
+use crate::catalog::object::CatalogObject;
 use crate::catalog::target::AttrTarget;
 use crate::diff::operations::{CommentOperation, MigrationStep};
 use std::collections::BTreeMap;
@@ -32,21 +32,21 @@ fn drop(target: AttrTarget) -> MigrationStep {
 /// to the desired comments. For most objects that is a `SET` for every present
 /// target; an extension created with a control-file comment it should not keep
 /// needs a `DROP` or a different `SET`.
-pub fn desired_comment_steps(obj: &dyn Attached) -> Vec<MigrationStep> {
+pub fn desired_comment_steps(obj: &dyn CatalogObject) -> Vec<MigrationStep> {
     diff_targets(&obj.created_comment_targets(), &obj.comment_targets())
 }
 
 /// Diff comments for every attached object present in both/either catalog.
 pub fn diff_comments(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
     let old_by_id: BTreeMap<DbObjectId, Vec<(AttrTarget, Option<String>)>> = old
-        .attached_objects()
+        .objects()
         .into_iter()
-        .map(|o| (o.object_id(), o.comment_targets()))
+        .map(|o| (o.id(), o.comment_targets()))
         .collect();
 
     let mut steps = Vec::new();
-    for obj in new.attached_objects() {
-        match old_by_id.get(&obj.object_id()) {
+    for obj in new.objects() {
+        match old_by_id.get(&obj.id()) {
             // Created: emit every present comment.
             None => steps.extend(desired_comment_steps(obj)),
             // In-place: diff target by target.
@@ -84,6 +84,7 @@ fn diff_targets(
 mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::id::DependsOn;
 
     fn obj(name: &str) -> AttrTarget {
         AttrTarget::object(DbObjectId::Table {
@@ -177,13 +178,18 @@ mod tests {
         // The "created/recreated" path: a SET for every present comment, none for
         // the empty ones.
         struct Fixture(Vec<(AttrTarget, Option<String>)>);
-        impl Attached for Fixture {
-            fn object_id(&self) -> DbObjectId {
+        impl DependsOn for Fixture {
+            fn id(&self) -> DbObjectId {
                 DbObjectId::Table {
                     schema: "s".into(),
                     name: "f".into(),
                 }
             }
+            fn depends_on(&self) -> &[DbObjectId] {
+                &[]
+            }
+        }
+        impl CatalogObject for Fixture {
             fn own_comment(&self) -> Option<String> {
                 None
             }

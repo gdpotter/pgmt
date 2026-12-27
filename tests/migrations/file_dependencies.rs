@@ -2,6 +2,10 @@
 
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
+use pgmt::catalog::Catalog;
+use pgmt::catalog::file_dependencies::FileDependencyAugmentation;
+use pgmt::catalog::id::DbObjectId;
+use pgmt::diff::operations::MigrationStep;
 
 #[tokio::test]
 async fn test_file_dependency_augmentation_in_migration_flow() -> Result<()> {
@@ -59,6 +63,54 @@ async fn test_file_dependency_augmentation_in_migration_flow() -> Result<()> {
         )
         .await?;
 
+    Ok(())
+}
+
+/// A `-- require:` header can make a sequence depend on a function. Recreating
+/// the function must leave the sequence alone, or it would start over.
+#[tokio::test]
+async fn test_recreating_a_required_function_keeps_the_sequence() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let (initial_db, target_db) = helper.setup_migration_test().await;
+    for (db, returns) in [(&initial_db, "integer"), (&target_db, "bigint")] {
+        db.execute("CREATE SCHEMA app").await;
+        db.execute(&format!(
+            "CREATE FUNCTION app.f() RETURNS {returns} LANGUAGE sql AS 'SELECT 1'"
+        ))
+        .await;
+        db.execute("CREATE SEQUENCE app.ticket").await;
+    }
+
+    let mut edges = FileDependencyAugmentation::new();
+    edges.add_dependency(
+        DbObjectId::Sequence {
+            schema: "app".to_string(),
+            name: "ticket".to_string(),
+        },
+        DbObjectId::Function {
+            schema: "app".to_string(),
+            name: "f".to_string(),
+            arguments: String::new(),
+        },
+    );
+    let old = Catalog::load_unfiltered(initial_db.pool())
+        .await?
+        .with_file_dependencies_augmented(edges.clone());
+    let new = Catalog::load_unfiltered(target_db.pool())
+        .await?
+        .with_file_dependencies_augmented(edges);
+
+    let steps = helper.run_migration_pipeline(&old, &new).await?;
+    assert!(!steps.is_empty(), "the function changes");
+    assert!(
+        !steps
+            .iter()
+            .any(|step| matches!(step, MigrationStep::Sequence(_))),
+        "the sequence is untouched: {steps:?}"
+    );
+
+    initial_db.cleanup().await;
+    target_db.cleanup().await;
     Ok(())
 }
 

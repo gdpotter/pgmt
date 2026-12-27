@@ -23,15 +23,12 @@ pub mod tables;
 pub mod triggers;
 pub mod views;
 
-use crate::catalog::id::{DbObjectId, DependsOn};
-use crate::catalog::{
-    Catalog, aggregate::Aggregate, cast::Cast, collation::Collation, constraint::Constraint,
-    custom_type::CustomType, domain::Domain, extension::Extension, function::Function,
-    index::Index, operator::Operator, sequence::Sequence, table::Table, view::View,
-};
+use crate::catalog::Catalog;
+use crate::catalog::id::DbObjectId;
+use crate::catalog::object::CatalogObject;
 use crate::diff::operations::MigrationStep;
 pub use planning::PlannedStep;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::info;
 
 /// The engine: diff two catalogs, expand cascades, and order the steps — with
@@ -80,142 +77,107 @@ pub fn plan(old: &Catalog, new: &Catalog) -> anyhow::Result<Vec<MigrationStep>> 
 
 pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
     info!("Diffing catalogs...");
-    let mut out = Vec::new();
-
-    out.extend(diff_list(
-        &old.schemas,
-        &new.schemas,
-        |s| DbObjectId::Schema {
-            name: s.name.clone(),
-        },
-        schemas::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.extensions,
-        &new.extensions,
-        Extension::id,
-        extensions::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.types,
-        &new.types,
-        CustomType::id,
-        custom_types::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.collations,
-        &new.collations,
-        Collation::id,
-        collations::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.domains,
-        &new.domains,
-        Domain::id,
-        domains::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.sequences,
-        &new.sequences,
-        Sequence::id,
-        sequences::diff,
-    ));
-
-    out.extend(diff_list(&old.tables, &new.tables, Table::id, tables::diff));
-
-    out.extend(diff_list(
-        &old.indexes,
-        &new.indexes,
-        Index::id,
-        indexes::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.constraints,
-        &new.constraints,
-        Constraint::id,
-        constraints::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.triggers,
-        &new.triggers,
-        |t| t.id(),
-        triggers::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.policies,
-        &new.policies,
-        |p| DbObjectId::Policy {
-            schema: p.schema.clone(),
-            table: p.table_name.clone(),
-            name: p.name.clone(),
-        },
-        policies::diff,
-    ));
-
-    out.extend(diff_list(&old.views, &new.views, View::id, views::diff));
-
-    out.extend(diff_list(
-        &old.functions,
-        &new.functions,
-        Function::id,
-        functions::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.aggregates,
-        &new.aggregates,
-        Aggregate::id,
-        aggregates::diff,
-    ));
-
-    out.extend(diff_list(
-        &old.operators,
-        &new.operators,
-        Operator::id,
-        operators::diff,
-    ));
-
-    out.extend(diff_list(&old.casts, &new.casts, Cast::id, casts::diff));
-
+    let mut out = diff_objects(old, new, &|_| true);
     out.extend(grants::diff_grants(&old.grants, &new.grants));
-
-    // Comments for every attached object, in one place (the analog of
-    // diff_grants).
+    // Comments for every object, in one place (the analog of diff_grants).
     out.extend(comments::diff_comments(old, new));
-
     info!("Diff complete");
     out
 }
 
-pub fn diff_list<T, I: Eq + Ord + Clone, R>(
-    old: &[T],
-    new: &[T],
+/// The steps that drop the objects in `ids` and create them again, for objects
+/// that are in both catalogs. Their grants and comments aren't included.
+pub fn recreate(ids: &BTreeSet<DbObjectId>, old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
+    let empty = Catalog::empty();
+    let selected = |id: &DbObjectId| ids.contains(id);
+    let mut steps = diff_objects(old, &empty, &selected);
+    steps.extend(diff_objects(&empty, new, &selected));
+    steps
+}
+
+/// Diff the objects `selected` accepts, without their grants and comments.
+///
+/// Destructured so that adding a kind of object fails to compile here until it
+/// is diffed.
+fn diff_objects(
+    old: &Catalog,
+    new: &Catalog,
+    selected: &dyn Fn(&DbObjectId) -> bool,
+) -> Vec<MigrationStep> {
+    fn diff<T: CatalogObject>(
+        old: &[T],
+        new: &[T],
+        selected: &dyn Fn(&DbObjectId) -> bool,
+        diff_one: fn(Option<&T>, Option<&T>) -> Vec<MigrationStep>,
+    ) -> Vec<MigrationStep> {
+        let select = |object: &&T| selected(&object.id());
+        diff_list(
+            old.iter().filter(select),
+            new.iter().filter(select),
+            T::id,
+            diff_one,
+        )
+    }
+
+    let Catalog {
+        scope: _,
+        schemas,
+        extensions,
+        types,
+        collations,
+        domains,
+        sequences,
+        tables,
+        indexes,
+        constraints,
+        triggers,
+        policies,
+        views,
+        functions,
+        aggregates,
+        operators,
+        casts,
+        grants: _,
+        forward_deps: _,
+        reverse_deps: _,
+    } = new;
+    [
+        diff(&old.schemas, schemas, selected, schemas::diff),
+        diff(&old.extensions, extensions, selected, extensions::diff),
+        diff(&old.types, types, selected, custom_types::diff),
+        diff(&old.collations, collations, selected, collations::diff),
+        diff(&old.domains, domains, selected, domains::diff),
+        diff(&old.sequences, sequences, selected, sequences::diff),
+        diff(&old.tables, tables, selected, tables::diff),
+        diff(&old.indexes, indexes, selected, indexes::diff),
+        diff(&old.constraints, constraints, selected, constraints::diff),
+        diff(&old.triggers, triggers, selected, triggers::diff),
+        diff(&old.policies, policies, selected, policies::diff),
+        diff(&old.views, views, selected, views::diff),
+        diff(&old.functions, functions, selected, functions::diff),
+        diff(&old.aggregates, aggregates, selected, aggregates::diff),
+        diff(&old.operators, operators, selected, operators::diff),
+        diff(&old.casts, casts, selected, casts::diff),
+    ]
+    .concat()
+}
+
+pub fn diff_list<'a, T: 'a, I: Ord, R>(
+    old: impl IntoIterator<Item = &'a T>,
+    new: impl IntoIterator<Item = &'a T>,
     id_of: impl Fn(&T) -> I,
     diff_fn: impl Fn(Option<&T>, Option<&T>) -> Vec<R>,
 ) -> Vec<R> {
-    let mut old_map = BTreeMap::new();
-    for o in old {
-        old_map.insert(id_of(o), o);
-    }
-    let mut new_map = BTreeMap::new();
-    for n in new {
-        new_map.insert(id_of(n), n);
-    }
+    let old: Vec<(I, &T)> = old.into_iter().map(|o| (id_of(o), o)).collect();
+    let new: Vec<(I, &T)> = new.into_iter().map(|n| (id_of(n), n)).collect();
+    let old_by_id: BTreeMap<&I, &T> = old.iter().map(|(id, o)| (id, *o)).collect();
+    let new_ids: BTreeSet<&I> = new.iter().map(|(id, _)| id).collect();
 
     let mut results = Vec::new();
 
     // Drops first: items in old but not in new, preserving old-list order
-    for o in old {
-        let id = id_of(o);
-        if !new_map.contains_key(&id) {
+    for (id, o) in &old {
+        if !new_ids.contains(id) {
             results.extend(diff_fn(Some(o), None));
         }
     }
@@ -223,9 +185,8 @@ pub fn diff_list<T, I: Eq + Ord + Clone, R>(
     // Modifications and additions: iterate new list to preserve positional order.
     // This is critical for columns — ADD COLUMN always appends in PostgreSQL,
     // so the order of ADD COLUMN statements determines physical column order.
-    for n in new {
-        let id = id_of(n);
-        results.extend(diff_fn(old_map.get(&id).cloned(), Some(n)));
+    for (id, n) in &new {
+        results.extend(diff_fn(old_by_id.get(id).copied(), Some(n)));
     }
 
     results

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +12,7 @@ use crate::baseline::operations::{
     BaselineCreationRequest, create_baseline, display_baseline_summary,
 };
 use crate::catalog::Catalog;
+use crate::catalog::id::{DbObjectId, plural_kind};
 use crate::config::load_config;
 use crate::constants::CONFIG_FILENAME;
 use crate::db::connection::mask_url_password;
@@ -487,7 +489,7 @@ async fn process_imported_catalog(
     catalog: &Catalog,
     options: &InitOptions,
 ) -> Result<BaselineResult> {
-    let total_objects = count_catalog_objects(catalog);
+    let total_objects = catalog.object_count();
 
     if total_objects == 0 {
         println!("⚠️  No database objects found in the imported schema.");
@@ -585,20 +587,6 @@ async fn process_imported_catalog(
     }
 }
 
-/// Count total objects in a catalog
-fn count_catalog_objects(catalog: &Catalog) -> usize {
-    catalog.tables.len()
-        + catalog.views.len()
-        + catalog.functions.len()
-        + catalog.types.len()
-        + catalog.sequences.len()
-        + catalog.indexes.len()
-        + catalog.constraints.len()
-        + catalog.triggers.len()
-        + catalog.extensions.len()
-        + catalog.grants.len()
-}
-
 /// Represents the state of a database for baseline decision making
 #[derive(Debug)]
 pub enum DatabaseState {
@@ -610,7 +598,7 @@ pub enum DatabaseState {
 
 /// Analyze database state to determine if it's empty or contains existing objects
 fn analyze_database_state(catalog: &Catalog) -> DatabaseState {
-    let total_objects = count_catalog_objects(catalog);
+    let total_objects = catalog.object_count();
 
     // Consider database empty if it has 1 or fewer objects
     // (the migration tracking table is excluded from object counts by filtering)
@@ -625,19 +613,18 @@ fn analyze_database_state(catalog: &Catalog) -> DatabaseState {
 
 /// Show a preview of catalog contents
 fn show_catalog_preview(catalog: &Catalog) {
-    let total_objects = count_catalog_objects(catalog);
+    let total_objects = catalog.object_count();
 
     println!("\n📊 Schema Import Preview:");
-    println!("  📋 {} tables", catalog.tables.len());
-    println!("  👁 {} views", catalog.views.len());
-    println!("  ⚙️ {} functions", catalog.functions.len());
-    println!("  🏷️ {} custom types", catalog.types.len());
-    println!("  🔢 {} sequences", catalog.sequences.len());
-    println!("  📇 {} indexes", catalog.indexes.len());
-    println!("  🔗 {} constraints", catalog.constraints.len());
-    println!("  ⚡  {} triggers", catalog.triggers.len());
-    println!("  🧩 {} extensions", catalog.extensions.len());
-    println!("  🔑 {} grants", catalog.grants.len());
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for id in catalog.object_ids() {
+        if !matches!(id, DbObjectId::Schema { .. }) {
+            *counts.entry(id.kind()).or_default() += 1;
+        }
+    }
+    for (kind, count) in counts {
+        println!("  {count} {}", plural_kind(kind));
+    }
     println!("  ═══════════════════");
     println!("  📦 {} total objects", total_objects);
 }
@@ -981,7 +968,7 @@ mod tests {
     #[test]
     fn test_count_catalog_objects() {
         let catalog = Catalog::empty();
-        assert_eq!(count_catalog_objects(&catalog), 0);
+        assert_eq!(catalog.object_count(), 0);
     }
 
     #[test]

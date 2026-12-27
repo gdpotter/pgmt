@@ -3,7 +3,7 @@
 //! This module provides reusable output formatting for both `pgmt diff` and `pgmt migrate diff`.
 
 use crate::catalog::Catalog;
-use crate::catalog::id::DbObjectId;
+use crate::catalog::id::{capitalize, plural_kind};
 use crate::diff::operations::{FunctionOperation, MigrationStep, SqlRenderer, ViewOperation};
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -99,16 +99,6 @@ fn render_sql_script(steps: &[MigrationStep], context: &DiffContext) -> String {
     output
 }
 
-/// The heading a kind of object is counted under.
-fn plural_kind(id: &DbObjectId) -> String {
-    match id {
-        DbObjectId::Type { .. } => "Custom Types".to_string(),
-        DbObjectId::Index { .. } => "Indexes".to_string(),
-        DbObjectId::Policy { .. } => "Policies".to_string(),
-        _ => format!("{}s", id.kind_title()),
-    }
-}
-
 fn output_summary_format(steps: &[MigrationStep]) {
     if steps.is_empty() {
         println!("No differences found.");
@@ -118,14 +108,14 @@ fn output_summary_format(steps: &[MigrationStep]) {
     println!("Schema Diff Summary:\n");
 
     // Count changes by type
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for step in steps {
-        *counts.entry(plural_kind(&step.id())).or_insert(0) += 1;
+        *counts.entry(step.id().kind()).or_insert(0) += 1;
     }
 
-    // Print summary
-    for (type_name, count) in counts.iter() {
-        println!("{:<15} {} changes", format!("{}:", type_name), count);
+    for (kind, count) in counts {
+        let heading = format!("{}:", capitalize(&plural_kind(kind)));
+        println!("{heading:<15} {count} changes");
     }
 
     let destructive_count = steps.iter().filter(|s| s.has_destructive_sql()).count();

@@ -4,7 +4,7 @@
 //! using hierarchical enums and trait-based rendering.
 
 use crate::catalog::id::DbObjectId;
-use crate::render::{Safety, TxRequirement};
+use crate::render::{RenderedSql, Safety, TxRequirement};
 
 // Re-export SqlRenderer from render module
 pub use crate::render::SqlRenderer;
@@ -86,6 +86,42 @@ pub enum MigrationStep {
     Comment(CommentOperation),
 }
 
+/// Runs the same code on a step's operation, whichever kind it is.
+macro_rules! for_operation {
+    ($step:expr, $op:ident => $result:expr) => {
+        match $step {
+            MigrationStep::Schema($op) => $result,
+            MigrationStep::Table($op) => $result,
+            MigrationStep::View($op) => $result,
+            MigrationStep::Type($op) => $result,
+            MigrationStep::Domain($op) => $result,
+            MigrationStep::Collation($op) => $result,
+            MigrationStep::Sequence($op) => $result,
+            MigrationStep::Function($op) => $result,
+            MigrationStep::Aggregate($op) => $result,
+            MigrationStep::Operator($op) => $result,
+            MigrationStep::Cast($op) => $result,
+            MigrationStep::Index($op) => $result,
+            MigrationStep::Constraint($op) => $result,
+            MigrationStep::Trigger($op) => $result,
+            MigrationStep::Policy($op) => $result,
+            MigrationStep::Extension($op) => $result,
+            MigrationStep::Grant($op) => $result,
+            MigrationStep::Comment($op) => $result,
+        }
+    };
+}
+
+impl SqlRenderer for MigrationStep {
+    fn to_sql(&self) -> Vec<RenderedSql> {
+        for_operation!(self, op => op.to_sql())
+    }
+
+    fn db_object_id(&self) -> DbObjectId {
+        for_operation!(self, op => op.db_object_id())
+    }
+}
+
 impl MigrationStep {
     /// Returns the database object ID for this migration step
     pub fn id(&self) -> DbObjectId {
@@ -95,26 +131,7 @@ impl MigrationStep {
     /// Returns the kind of operation (Create, Drop, or Alter).
     /// Used for ordering migrations - drops should happen before creates for the same object.
     pub fn operation_kind(&self) -> OperationKind {
-        match self {
-            Self::Schema(op) => op.operation_kind(),
-            Self::Table(op) => op.operation_kind(),
-            Self::View(op) => op.operation_kind(),
-            Self::Type(op) => op.operation_kind(),
-            Self::Domain(op) => op.operation_kind(),
-            Self::Collation(op) => op.operation_kind(),
-            Self::Sequence(op) => op.operation_kind(),
-            Self::Function(op) => op.operation_kind(),
-            Self::Aggregate(op) => op.operation_kind(),
-            Self::Operator(op) => op.operation_kind(),
-            Self::Cast(op) => op.operation_kind(),
-            Self::Index(op) => op.operation_kind(),
-            Self::Constraint(op) => op.operation_kind(),
-            Self::Trigger(op) => op.operation_kind(),
-            Self::Policy(op) => op.operation_kind(),
-            Self::Extension(op) => op.operation_kind(),
-            Self::Grant(op) => op.operation_kind(),
-            Self::Comment(op) => op.operation_kind(),
-        }
+        for_operation!(self, op => op.operation_kind())
     }
 
     /// Returns true if any of the rendered SQL statements are destructive (risk data loss).

@@ -1,4 +1,5 @@
 use crate::catalog::Catalog;
+use crate::catalog::id::capitalize;
 use crate::constants::BASELINE_FILENAME_PREFIX;
 use crate::diff::operations::MigrationStep;
 use crate::migrate::generation::{MigrationGenerationInput, generate_migration};
@@ -100,7 +101,9 @@ pub fn display_baseline_summary(result: &BaselineCreationResult) {
         // Count different types of objects
         let mut object_counts = std::collections::BTreeMap::new();
         for step in &result.steps {
-            *object_counts.entry(step.id().kind_title()).or_insert(0) += 1;
+            *object_counts
+                .entry(capitalize(step.id().kind()))
+                .or_insert(0) += 1;
         }
 
         println!("   Objects captured:");

@@ -295,12 +295,6 @@ impl DbObjectId {
             DbObjectId::Comment { .. } => "comment",
         }
     }
-
-    /// [`Self::kind`] with a leading capital, for headings in reports.
-    pub fn kind_title(&self) -> String {
-        let (initial, rest) = self.kind().split_at(1);
-        format!("{}{rest}", initial.to_uppercase())
-    }
 }
 
 impl fmt::Display for DbObjectId {
@@ -309,6 +303,21 @@ impl fmt::Display for DbObjectId {
             Self::Comment { object_id } => write!(f, "comment on {object_id}"),
             _ => write!(f, "{} {}", self.kind(), self.object_name()),
         }
+    }
+}
+
+/// A [`DbObjectId::kind`] as a heading.
+pub fn capitalize(kind: &str) -> String {
+    let (initial, rest) = kind.split_at(1);
+    format!("{}{rest}", initial.to_uppercase())
+}
+
+/// The plural of a [`DbObjectId::kind`].
+pub fn plural_kind(kind: &str) -> String {
+    match kind {
+        "index" => "indexes".to_string(),
+        "policy" => "policies".to_string(),
+        _ => format!("{kind}s"),
     }
 }
 

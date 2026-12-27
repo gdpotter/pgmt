@@ -1,7 +1,8 @@
-use crate::catalog::attached::Attached;
 use crate::catalog::constraint::ConstraintType;
+use crate::catalog::object::CatalogObject;
 use crate::catalog::target::AttrTarget;
 use crate::catalog::{Catalog, id::DbObjectId};
+use crate::diff;
 use crate::diff::comments::desired_comment_steps;
 use crate::diff::grants::{desired_acl_steps, grant_target_object};
 use crate::diff::operations::{
@@ -17,9 +18,6 @@ pub fn expand(
     old_catalog: &Catalog,
     new_catalog: &Catalog,
 ) -> Vec<MigrationStep> {
-    let mut extra_steps: Vec<MigrationStep> = Vec::new();
-    let mut cascaded_ids: HashSet<DbObjectId> = HashSet::new();
-
     // What the plan already drops. CREATE OR REPLACE doesn't drop, so an object
     // only replaced in place is not in here and still needs a cascaded DROP.
     let dropped: BTreeSet<DbObjectId> = steps
@@ -59,44 +57,33 @@ pub fn expand(
     // recreated too (a view calling a cascaded function, a view on that view, a
     // policy calling it).
     //
-    // The walk never recreates a table the plan keeps: that would discard its
-    // rows. A table depends on a root through a column, and the column is what
-    // changes instead: [`lift_column_defaults`] takes a DEFAULT off across the
-    // root's recreate. A column whose type or generation expression depends on
-    // the root is left as it is, and PostgreSQL rejects the root's DROP with an
-    // error naming the column.
-    //
-    // A domain is recreated only with its base type or collation, since a
-    // column may be using it. [`lift_domain_expressions`] does the same for its
-    // DEFAULT and CHECKs.
+    // [`can_recreate`] says which kinds of object that applies to. A domain is
+    // recreated only with its base type or collation, since a column may be using
+    // it: [`lift_expressions`] takes its DEFAULT and CHECKs off instead.
     let mut reached: BTreeSet<DbObjectId> = BTreeSet::new();
     for root in &roots {
         collect_dependents(root, old_catalog, &mut reached, &|dependent, on| {
             dropped.contains(dependent)
                 || match dependent {
-                    DbObjectId::Table { .. } => false,
                     DbObjectId::Domain { schema, name } => old_catalog
                         .find_domain(schema, name)
                         .is_some_and(|d| d.type_depends_on.contains(on)),
-                    _ => true,
+                    _ => can_recreate(dependent),
                 }
         });
     }
-    for id in reached {
-        if dropped.contains(&id) {
-            continue;
-        }
-        if let Some(steps) = old_catalog.synthesize_drop_create(&id, new_catalog) {
-            extra_steps.extend(steps);
-            cascaded_ids.insert(id);
-        }
-    }
+    // What the plan doesn't drop is in both catalogs.
+    let recreated: BTreeSet<DbObjectId> = reached
+        .into_iter()
+        .filter(|id| can_recreate(id) && !dropped.contains(id))
+        .collect();
+    let extra_steps = diff::recreate(&recreated, old_catalog, new_catalog);
 
     let mut all = steps;
     all.extend(extra_steps);
 
     // Filter out ALTER operations for objects that we're cascading with DROP+CREATE
-    let all = filter_cascaded_alters(all, &cascaded_ids);
+    let all = filter_cascaded_alters(all, &recreated);
 
     // Filter out redundant owned sequence drops
     let filtered = filter_owned_sequence_drops(all, old_catalog);
@@ -106,6 +93,39 @@ pub fn expand(
 
     // A DROP discards attached state, so re-state it for recreated objects.
     reapply_attached_state_for_recreated_objects(filtered, new_catalog)
+}
+
+/// Whether the plan may drop an object it keeps and create it again, because
+/// something the object uses has to be dropped.
+///
+/// A table depends on what is dropped through a column, so the column changes
+/// instead: [`lift_expressions`] takes a
+/// DEFAULT off for the time being. A column's type or generation expression
+/// can't be taken off, and PostgreSQL rejects the drop, naming the column.
+fn can_recreate(id: &DbObjectId) -> bool {
+    match id {
+        DbObjectId::View { .. }
+        | DbObjectId::Type { .. }
+        | DbObjectId::Domain { .. }
+        | DbObjectId::Collation { .. }
+        | DbObjectId::Function { .. }
+        | DbObjectId::Procedure { .. }
+        | DbObjectId::Aggregate { .. }
+        | DbObjectId::Operator { .. }
+        | DbObjectId::Cast { .. }
+        | DbObjectId::Index { .. }
+        | DbObjectId::Constraint { .. }
+        | DbObjectId::Trigger { .. }
+        | DbObjectId::Policy { .. } => true,
+        // Dropping one of these loses data: rows, a sequence's position, or
+        // everything inside a schema or extension.
+        DbObjectId::Table { .. }
+        | DbObjectId::Sequence { .. }
+        | DbObjectId::Schema { .. }
+        | DbObjectId::Extension { .. } => false,
+        // Not objects of their own. They go with what they are on.
+        DbObjectId::Grant { .. } | DbObjectId::Comment { .. } | DbObjectId::Column { .. } => false,
+    }
 }
 
 /// Take every expression that uses something the plan drops off the table or
@@ -340,10 +360,6 @@ fn lift_domain_expressions(
 /// re-emit it in full: every GRANT plus any REVOKE … FROM PUBLIC, and every
 /// comment. Brand-new objects are already handled correctly by the global diffs
 /// and are intentionally left untouched.
-///
-/// Comments are only re-stated for objects routed through the central comment
-/// pass ([`Attached`]); the rest still carry their comments in their per-object
-/// diff (via [`Catalog::synthesize_drop_create`]) and are left untouched here.
 fn reapply_attached_state_for_recreated_objects(
     steps: Vec<MigrationStep>,
     new_catalog: &Catalog,
@@ -351,12 +367,13 @@ fn reapply_attached_state_for_recreated_objects(
     // An object with a structural DROP step that still exists in the desired
     // catalog is being recreated, not removed. Grant/comment steps are excluded:
     // their id() is synthetic, never an object being recreated.
+    let new_ids = new_catalog.object_ids();
     let recreated: BTreeSet<DbObjectId> = steps
         .iter()
         .filter(|step| {
             !step.is_grant()
                 && step.operation_kind() == OperationKind::Drop
-                && new_catalog.contains_id(&step.id())
+                && Catalog::id_present_in(&new_ids, &step.id())
         })
         .map(|step| step.id())
         .collect();
@@ -365,17 +382,16 @@ fn reapply_attached_state_for_recreated_objects(
         return steps;
     }
 
-    // The recreated objects whose comments are centrally managed.
-    let recreated_attached: Vec<&dyn Attached> = new_catalog
-        .attached_objects()
+    let recreated_objects: Vec<&dyn CatalogObject> = new_catalog
+        .objects()
         .into_iter()
-        .filter(|o| recreated.contains(&o.object_id()))
+        .filter(|o| recreated.contains(&o.id()))
         .collect();
 
     // Their comment targets. We strip by exact target, not object id, because a
     // sub-object's target can be a different id than the object — e.g. a table's
     // primary-key comment targets the PK constraint, not the table.
-    let recreated_comment_targets: BTreeSet<AttrTarget> = recreated_attached
+    let recreated_comment_targets: BTreeSet<AttrTarget> = recreated_objects
         .iter()
         .flat_map(|o| o.comment_targets().into_iter().map(|(t, _)| t))
         .collect();
@@ -394,7 +410,7 @@ fn reapply_attached_state_for_recreated_objects(
     for id in &recreated {
         result.extend(desired_acl_steps(id, new_catalog));
     }
-    for obj in &recreated_attached {
+    for obj in &recreated_objects {
         result.extend(desired_comment_steps(*obj));
     }
 
@@ -482,7 +498,7 @@ fn filter_owned_sequence_drops(
 /// so we replace them with a full DROP+CREATE cycle.
 fn filter_cascaded_alters(
     steps: Vec<MigrationStep>,
-    cascaded_ids: &HashSet<DbObjectId>,
+    cascaded_ids: &BTreeSet<DbObjectId>,
 ) -> Vec<MigrationStep> {
     if cascaded_ids.is_empty() {
         return steps;

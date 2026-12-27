@@ -1,6 +1,6 @@
 //! Diff schemas: CREATE any new, DROP any missing. Comments are handled
 //! centrally by [`crate::diff::comments`] (including normalizing PostgreSQL's
-//! default `public` schema comment — see `Schema`'s `Attached` impl).
+//! default `public` schema comment — see `Schema`'s `CatalogObject` impl).
 
 use crate::catalog::schema::Schema;
 use crate::diff::operations::{MigrationStep, SchemaOperation};

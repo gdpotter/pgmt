@@ -168,11 +168,6 @@ impl ObjectFilter {
 
         // Keep the dependency maps consistent with the filtered object set —
         // consumers like `pgmt debug dependencies` iterate them directly.
-        //
-        // Resolve through a prebuilt id set rather than `contains_id`, which
-        // scans: one scan per dependency key is O(keys x objects), and on a
-        // schema with tens of thousands of objects that alone runs for tens of
-        // seconds of pure CPU.
         let present = catalog.object_ids();
         catalog
             .forward_deps

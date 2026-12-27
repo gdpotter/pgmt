@@ -121,6 +121,6 @@ The `cascade::expand()` function in `src/diff/cascade.rs`:
 4. Synthesizes CREATE operations (after the change)
 5. Re-applies grants and comments, since DROP discards them
 
-A table the plan keeps is never recreated, because that would lose its rows. If a column's `DEFAULT` uses a recreated object, the default is dropped before it and set again after.
+A table or sequence the plan keeps is never recreated, because that would lose its rows or its position. If a column's `DEFAULT` uses a recreated object, the default is dropped before it and set again after.
 
-This is implemented via `Catalog::synthesize_drop_create()` which uses existing diff functions to generate the operations.
+`diff::recreate()` generates the operations: the diff from the old object to nothing, then from nothing to the new one. `can_recreate()` lists which kinds of object this applies to.

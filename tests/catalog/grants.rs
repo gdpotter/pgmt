@@ -412,9 +412,9 @@ async fn test_function_grant_is_default_acl() {
     .await;
 }
 
-/// Test that Catalog::contains_id works correctly for all object types
+/// The ids a catalog reports are exact, down to a function's arguments.
 #[tokio::test]
-async fn test_catalog_contains_id() {
+async fn test_catalog_object_ids() {
     with_test_db(async |db| {
         // Create various objects
         db.execute("CREATE SCHEMA test_contains_schema").await;
@@ -424,42 +424,44 @@ async fn test_catalog_contains_id() {
 
         let catalog = Catalog::load_unfiltered(db.pool()).await.unwrap();
 
-        // Test contains_id for schema
-        assert!(catalog.contains_id(&DbObjectId::Schema {
+        let ids = catalog.object_ids();
+
+        // Test the id of a schema
+        assert!(ids.contains(&DbObjectId::Schema {
             name: "test_contains_schema".to_string()
         }));
-        assert!(!catalog.contains_id(&DbObjectId::Schema {
+        assert!(!ids.contains(&DbObjectId::Schema {
             name: "nonexistent_schema".to_string()
         }));
 
-        // Test contains_id for type
-        assert!(catalog.contains_id(&DbObjectId::Type {
+        // Test the id of a type
+        assert!(ids.contains(&DbObjectId::Type {
             schema: "test_contains_schema".to_string(),
             name: "my_enum".to_string()
         }));
-        assert!(!catalog.contains_id(&DbObjectId::Type {
+        assert!(!ids.contains(&DbObjectId::Type {
             schema: "test_contains_schema".to_string(),
             name: "nonexistent_type".to_string()
         }));
 
-        // Test contains_id for table
-        assert!(catalog.contains_id(&DbObjectId::Table {
+        // Test the id of a table
+        assert!(ids.contains(&DbObjectId::Table {
             schema: "test_contains_schema".to_string(),
             name: "my_table".to_string()
         }));
-        assert!(!catalog.contains_id(&DbObjectId::Table {
+        assert!(!ids.contains(&DbObjectId::Table {
             schema: "test_contains_schema".to_string(),
             name: "nonexistent_table".to_string()
         }));
 
-        // Test contains_id for function (need to match arguments exactly)
+        // Test the id of a function (need to match arguments exactly)
         // The function has no arguments, so arguments should be empty string
-        assert!(catalog.contains_id(&DbObjectId::Function {
+        assert!(ids.contains(&DbObjectId::Function {
             schema: "test_contains_schema".to_string(),
             name: "my_func".to_string(),
             arguments: "".to_string()
         }));
-        assert!(!catalog.contains_id(&DbObjectId::Function {
+        assert!(!ids.contains(&DbObjectId::Function {
             schema: "test_contains_schema".to_string(),
             name: "my_func".to_string(),
             arguments: "integer".to_string()  // Wrong arguments
