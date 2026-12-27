@@ -28,15 +28,11 @@ pub enum NamespaceSlot {
     },
     /// `pg_type` namespace (per schema): standalone types and domains.
     Type { schema: String, name: String },
-    /// `pg_proc` namespace, keyed by (schema, name, argtypes): functions and
-    /// procedures share it, so a function and a procedure with the same
-    /// signature collide. Aggregates also live in `pg_proc` but are keyed and
-    /// ordered separately by the function-overload rule and their own variant.
-    Routine {
-        schema: String,
-        name: String,
-        arguments: String,
-    },
+    /// `pg_proc` namespace, shared by functions and procedures. PostgreSQL keys
+    /// it by argument types too, so overloads can coexist. They share a slot
+    /// because a call can be ambiguous while they do: with both `f(integer)` and
+    /// `f(integer, boolean DEFAULT false)`, `f(1)` is an error.
+    Routine { schema: String, name: String },
 }
 
 /// The namespace slots a step occupies. May return more than one: an index-
@@ -77,27 +73,13 @@ pub fn namespace_slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
                 name: name.clone(),
             }]
         }
-        // Functions and procedures share the `pg_proc` namespace keyed by
-        // (schema, name, argtypes); a function and a procedure with the same
-        // signature collide, so they occupy a shared Routine slot. (Broader
-        // same-name overload ambiguity is handled by the function-overload rule
-        // in `planning::collect_edges`.)
-        DbObjectId::Function {
-            schema,
-            name,
-            arguments,
-        }
-        | DbObjectId::Procedure {
-            schema,
-            name,
-            arguments,
-        } => vec![NamespaceSlot::Routine {
+        DbObjectId::Function { schema, name, .. }
+        | DbObjectId::Procedure { schema, name, .. } => vec![NamespaceSlot::Routine {
             schema: schema.clone(),
             name: name.clone(),
-            arguments: arguments.clone(),
         }],
-        // Aggregates also live in pg_proc but are ordered via their own variant
-        // and the overload rule.
+        // Aggregates also live in `pg_proc`, but only their own identity orders
+        // them.
         DbObjectId::Aggregate { .. } => vec![],
         // No relevant shared name-space, or not a creatable relation. Triggers
         // and policies are per-table and their names do not collide with any
@@ -231,7 +213,6 @@ mod tests {
             })
             .is_empty()
         );
-        // Aggregates are ordered via their own variant + the overload rule.
         assert!(
             namespace_slots(&DbObjectId::Aggregate {
                 schema: "public".into(),
@@ -243,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn function_and_procedure_share_routine_slot() {
+    fn routine_overloads_share_a_slot() {
         let func = namespace_slots(&DbObjectId::Function {
             schema: "public".into(),
             name: "foo".into(),
@@ -252,19 +233,15 @@ mod tests {
         let proc = namespace_slots(&DbObjectId::Procedure {
             schema: "public".into(),
             name: "foo".into(),
-            arguments: "integer".into(),
+            arguments: "integer, boolean".into(),
         });
         assert_eq!(
             func,
             vec![NamespaceSlot::Routine {
                 schema: "public".into(),
                 name: "foo".into(),
-                arguments: "integer".into()
             }]
         );
-        assert_eq!(
-            func, proc,
-            "a function and procedure with the same signature must collide"
-        );
+        assert_eq!(func, proc, "routines of one name must collide");
     }
 }

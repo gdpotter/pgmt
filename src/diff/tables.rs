@@ -46,7 +46,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 (None, None) => (None, None),
                 (Some(o_pk), Some(n_pk)) if o_pk == n_pk => (None, None),
                 (None, Some(pk)) => (None, Some(pk.clone())),
-                (Some(pk), None) => (Some(pk.name.clone()), None),
+                (Some(pk), None) => (Some(pk.clone()), None),
                 (Some(o_pk), Some(n_pk)) => {
                     let structure_same = o_pk.name == n_pk.name && o_pk.columns == n_pk.columns;
                     if structure_same && o_pk.comment != n_pk.comment {
@@ -54,15 +54,15 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                         // handled centrally by `crate::diff::comments`.
                         (None, None)
                     } else {
-                        (Some(o_pk.name.clone()), Some(n_pk.clone()))
+                        (Some(o_pk.clone()), Some(n_pk.clone()))
                     }
                 }
             };
 
             let mut actions: Vec<ColumnAction> = Vec::new();
 
-            if let Some(name) = drop_pk {
-                actions.push(ColumnAction::DropPrimaryKey { name });
+            if let Some(constraint) = drop_pk {
+                actions.push(ColumnAction::DropPrimaryKey { constraint });
             }
 
             actions.extend(diff_list(

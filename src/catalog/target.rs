@@ -38,6 +38,12 @@ impl AttrTarget {
         }
     }
 
+    /// Whether the two are the same thing, or one is part of the other.
+    pub fn overlaps(&self, other: &AttrTarget) -> bool {
+        self.object == other.object
+            && (self.sub.is_none() || other.sub.is_none() || self.sub == other.sub)
+    }
+
     /// The identity this target depends on / orders after. Column targets
     /// resolve to their parent object (the column lives inside it).
     pub fn db_object_id(&self) -> DbObjectId {

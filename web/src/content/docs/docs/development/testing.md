@@ -187,7 +187,7 @@ When adding new database object support, create tests for:
 2. **Comment support** - Verify comments are fetched and managed
 3. **Dependencies** - Verify dependency tracking works
 4. **Migration generation** - Verify create/drop/modify operations
-5. **Full pipeline** - Test `diff_all()` → `cascade::expand()` → `diff_order()`
+5. **Full pipeline** - Test `diff_all()` → `cascade::expand()` → `order_planned()`
 
 See the [contributing guide](/docs/development/contributing) for complete testing patterns.
 

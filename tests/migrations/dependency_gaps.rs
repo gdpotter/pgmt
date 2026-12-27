@@ -30,6 +30,14 @@ async fn assert_applies_keeping_tables(initial: &[&str], target: &[&str]) -> Res
     Ok(())
 }
 
+async fn assert_applies_and_converges(initial: &[&str], target: &[&str]) -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(&[], initial, target, |_, _| Ok(()))
+        .await?;
+    Ok(())
+}
+
 /// A view that stops reading a column releases it, so the view is replaced
 /// before the column is dropped.
 #[tokio::test]
@@ -180,6 +188,151 @@ async fn test_view_reading_a_column_of_a_recreated_view() -> Result<()> {
             "CREATE VIEW public.a AS SELECT id, note FROM public.t",
             outer,
         ],
+    )
+    .await
+}
+
+/// A default moves to another overload of the function it called. The old
+/// overload goes before the new one is created, so the default is dropped before
+/// both and set after them.
+#[tokio::test]
+async fn test_default_moves_to_another_overload_of_its_function() -> Result<()> {
+    let function = |arg: &str| {
+        format!("CREATE FUNCTION public.g({arg}) RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+    };
+    assert_applies_keeping_tables(
+        &[
+            &function("integer"),
+            "CREATE TABLE public.t (id int PRIMARY KEY, n int DEFAULT public.g(1))",
+        ],
+        &[
+            &function("bigint"),
+            "CREATE TABLE public.t (id int PRIMARY KEY, n int DEFAULT public.g(1::bigint))",
+        ],
+    )
+    .await
+}
+
+/// A default cast through an enum that is replaced by a domain of the same name.
+/// The enum has to go before the domain takes its name.
+#[tokio::test]
+async fn test_default_moves_to_a_domain_taking_its_enums_name() -> Result<()> {
+    assert_applies_keeping_tables(
+        &[
+            "CREATE TYPE public.x AS ENUM ('a')",
+            "CREATE TABLE public.t (id int PRIMARY KEY, n text DEFAULT ('a'::public.x)::text)",
+        ],
+        &[
+            "CREATE DOMAIN public.x AS varchar(5)",
+            "CREATE TABLE public.t (id int PRIMARY KEY, n text DEFAULT ('b'::public.x)::text)",
+        ],
+    )
+    .await
+}
+
+/// A column with a default becomes a generated one. The column is dropped and
+/// added again, which takes its default with it.
+#[tokio::test]
+async fn test_column_with_default_becomes_generated() -> Result<()> {
+    assert_applies_keeping_tables(
+        &["CREATE TABLE public.t (id int PRIMARY KEY, n int DEFAULT 1)"],
+        &["CREATE TABLE public.t (id int PRIMARY KEY, n int GENERATED ALWAYS AS (id + 1) STORED)"],
+    )
+    .await
+}
+
+/// A column's privilege is revoked before the column is dropped.
+#[tokio::test]
+async fn test_column_privilege_on_a_dropped_column() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &["DO $$ BEGIN CREATE ROLE gap_reader; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"],
+            &[
+                "CREATE TABLE public.t (id int PRIMARY KEY, a int, b int)",
+                "GRANT SELECT (a, b) ON public.t TO gap_reader",
+            ],
+            &[
+                "CREATE TABLE public.t (id int PRIMARY KEY, b int)",
+                "GRANT SELECT (b) ON public.t TO gap_reader",
+            ],
+            |_, _| Ok(()),
+        )
+        .await?;
+    Ok(())
+}
+
+/// A sequence outlives the table that owned it, so it is released before the
+/// table's drop would take it along.
+#[tokio::test]
+async fn test_sequence_outlives_the_table_that_owned_it() -> Result<()> {
+    assert_applies_and_converges(
+        &[
+            "CREATE TABLE public.t (id int PRIMARY KEY)",
+            "CREATE SEQUENCE public.q OWNED BY public.t.id",
+        ],
+        &["CREATE SEQUENCE public.q"],
+    )
+    .await
+}
+
+/// A default moves to a new function that calls the recreated one the old
+/// default called: the new function can only be created after that one's DROP.
+#[tokio::test]
+async fn test_default_moves_to_a_caller_of_its_recreated_function() -> Result<()> {
+    assert_applies_keeping_tables(
+        &[
+            F_INT,
+            "CREATE TABLE public.t (id int PRIMARY KEY, n bigint DEFAULT public.f())",
+        ],
+        &[
+            F_BIGINT,
+            "CREATE FUNCTION public.g(p bigint DEFAULT public.f()) RETURNS bigint LANGUAGE sql AS 'SELECT p'",
+            "CREATE TABLE public.t (id int PRIMARY KEY, n bigint DEFAULT public.g())",
+        ],
+    )
+    .await
+}
+
+const KEYLESS_PARENT: &str = "CREATE TABLE public.z_parent (id int NOT NULL)";
+const KEYED_PARENT: &str = "CREATE TABLE public.z_parent (id int PRIMARY KEY)";
+const CHILD: &str = "CREATE TABLE public.a_child (parent int)";
+const CHILD_WITH_FK: &str =
+    "CREATE TABLE public.a_child (parent int REFERENCES public.z_parent (id))";
+
+/// A foreign key is added after the primary key it references.
+#[tokio::test]
+async fn test_primary_key_is_added_before_a_foreign_key_to_it() -> Result<()> {
+    assert_applies_keeping_tables(&[KEYLESS_PARENT, CHILD], &[KEYED_PARENT, CHILD_WITH_FK]).await
+}
+
+/// A foreign key is dropped before the primary key it references.
+#[tokio::test]
+async fn test_foreign_key_is_dropped_before_the_primary_key_it_references() -> Result<()> {
+    assert_applies_keeping_tables(&[KEYED_PARENT, CHILD_WITH_FK], &[KEYLESS_PARENT, CHILD]).await
+}
+
+/// A view that groups by a primary key needs the key, not only its column.
+#[tokio::test]
+async fn test_primary_key_is_added_before_a_view_grouping_by_it() -> Result<()> {
+    let table = |key: &str| format!("CREATE TABLE public.z_t (id int {key}, name text)");
+    assert_applies_keeping_tables(
+        &[&table("NOT NULL")],
+        &[
+            &table("PRIMARY KEY"),
+            "CREATE VIEW public.a_v AS SELECT id, name FROM public.z_t GROUP BY id",
+        ],
+    )
+    .await
+}
+
+/// A primary key moves to another column: the old one goes before the new one
+/// is added, and before its column can allow nulls.
+#[tokio::test]
+async fn test_primary_key_moves_to_another_column() -> Result<()> {
+    assert_applies_keeping_tables(
+        &["CREATE TABLE public.t (a int, b int, CONSTRAINT t_a PRIMARY KEY (a))"],
+        &["CREATE TABLE public.t (a int, b int, CONSTRAINT t_b PRIMARY KEY (b))"],
     )
     .await
 }

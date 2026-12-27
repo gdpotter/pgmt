@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Objects are now created and dropped in the right order when an expression uses a collation, operator, sequence, type, aggregate, or extension function. pgmt tracked only some of these in each place an expression can appear (column defaults, generated columns, constraints, indexes, policies, triggers, domains, views, and functions), so a migration could create an object before something it needs, or drop something still in use.
 - Dropping a column and updating a view to stop reading it now works in one migration. The column was dropped while the view still used it.
 - Dropping a table together with something its row-level security policies use, such as a sequence, now works, as does dropping two tables whose policies read each other. The migration now includes a `DROP POLICY` for each policy on a dropped table.
+- Turning a column that has a default into a generated column now works. The migration dropped and re-added the column, then tried to drop its old default, and Postgres rejected that with `column "..." of relation "..." is a generated column`.
 
 ## 0.6.7 - 2026-11-25
 

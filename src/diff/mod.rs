@@ -7,6 +7,7 @@ pub mod comments;
 pub mod constraints;
 pub mod custom_types;
 pub mod domains;
+pub mod effects;
 pub mod extensions;
 pub mod functions;
 pub mod grants;

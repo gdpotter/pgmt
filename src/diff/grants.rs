@@ -309,10 +309,9 @@ pub fn coalesce_column_grants(steps: Vec<MigrationStep>) -> Vec<MigrationStep> {
         .map(|acc| {
             let cg = ColumnGrants {
                 grantee: acc.grantee,
-                relation: acc.relation.clone(),
+                relation: acc.relation,
                 with_grant_option: acc.with_grant_option,
                 privilege_columns: acc.privilege_columns,
-                depends_on: vec![acc.relation],
                 rep_id: acc.rep_id,
             };
             Some(MigrationStep::Grant(if acc.is_grant {

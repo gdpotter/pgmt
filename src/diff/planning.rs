@@ -8,21 +8,15 @@
 //! requirements is the degenerate case: nothing forces a section boundary, and
 //! the traversal reduces to a deterministic Kahn topological sort.
 //!
-//! The edges come from one derivation ([`collect_edges`]): catalog
-//! `forward_deps` (reversed for drops) with a step-declared fallback where the
-//! catalog is silent, plus the synthetic rules (drop-before-create,
-//! namespace-slot collisions, create-before-alter, same-id ALTER chains,
-//! routine-overload drop-before-create, extensions-first, and an ALTER TABLE
-//! that stops referencing an object before that object's drop). [`annotate`] adds
-//! one edge no catalog records — an `ALTER SEQUENCE … OWNED BY` step follows
-//! its owning table — and drops the relationship-provider edges (a relationship
-//! step shares its object's id but does not PROVIDE the object).
+//! The edges come from [`collect_edges`]: what each step does to the objects
+//! around it ([`effects`]), plus the orders PostgreSQL needs that no dependency
+//! expresses.
 
 use crate::catalog::Catalog;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::is_system_schema;
 use crate::diff::operations::{ColumnAction, MigrationStep, OperationKind, TableOperation};
-use crate::diff::{grants, namespace};
+use crate::diff::{effects, grants, namespace};
 use crate::render::TxRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::warn;
@@ -41,292 +35,104 @@ pub fn order_planned(
     new_catalog: &Catalog,
     module_of: &mut dyn FnMut(&MigrationStep) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<Vec<PlannedStep>> {
-    let steps = grants::coalesce_column_grants(steps);
+    let steps = split_table_alters(grants::coalesce_column_grants(steps));
     let planned = annotate(steps, old_catalog, new_catalog, module_of)?;
-    affinity_order(planned)
+    Ok(join_table_alters(affinity_order(planned)?))
 }
 
-/// Resolve a dependency ID for ordering purposes.
-/// Column dependencies resolve to the table or view the column belongs to, since
-/// columns aren't standalone objects.
-fn resolve_for_ordering(dep: &DbObjectId, catalog: &Catalog) -> DbObjectId {
-    match dep {
-        DbObjectId::Column { schema, table, .. } if catalog.find_view(schema, table).is_some() => {
-            DbObjectId::View {
-                schema: schema.clone(),
-                name: table.clone(),
-            }
+/// One step per `ALTER TABLE` action. Each action renders as a statement of its
+/// own, and one may have to run before another object's step and the next after
+/// it.
+fn split_table_alters(steps: Vec<MigrationStep>) -> Vec<MigrationStep> {
+    let mut split = Vec::with_capacity(steps.len());
+    for step in steps {
+        match step {
+            MigrationStep::Table(TableOperation::Alter {
+                schema,
+                name,
+                actions,
+            }) => split.extend(actions.into_iter().map(|action| {
+                MigrationStep::Table(TableOperation::Alter {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                    actions: vec![action],
+                })
+            })),
+            other => split.push(other),
         }
-        DbObjectId::Column { schema, table, .. } => DbObjectId::Table {
-            schema: schema.clone(),
-            name: table.clone(),
-        },
-        other => other.clone(),
     }
+    split
 }
 
-/// The objects an `ALTER TABLE` step stops referencing, which must therefore
-/// still exist when it runs: it goes before their drops, and does not wait on
-/// their recreates.
-///
-/// - `DROP COLUMN` releases everything the column depended on.
-/// - `DROP DEFAULT` releases what the old default used, even when a later
-///   `SET DEFAULT` step takes it up again. That is how a default is lifted across
-///   the recreate of something it uses. `DROP EXPRESSION` does the same for a
-///   generated column.
-/// - `SET DEFAULT` releases what the old default used.
-/// - `ALTER COLUMN ... TYPE` releases the old type and collation.
-///
-/// An object that another part of the step takes up is not released: the step
-/// has to wait for it.
-fn released_dependencies(
-    step: &MigrationStep,
+/// Undo [`split_table_alters`] for the actions the order left next to each
+/// other, so a table's changes read as one step.
+fn join_table_alters(ordered: Vec<PlannedStep>) -> Vec<PlannedStep> {
+    let mut joined: Vec<PlannedStep> = Vec::with_capacity(ordered.len());
+    // Where each step of `ordered` is in `joined`.
+    let mut position: Vec<usize> = Vec::with_capacity(ordered.len());
+    for mut planned in ordered {
+        let mut deps: BTreeSet<usize> = planned.deps.iter().map(|&d| position[d]).collect();
+        let last = joined.len().wrapping_sub(1);
+        if let Some(previous) = joined.last_mut()
+            && previous.module == planned.module
+            && previous.tx == planned.tx
+            && previous.step.id() == planned.step.id()
+            && let MigrationStep::Table(TableOperation::Alter { actions, .. }) = &mut previous.step
+            && let MigrationStep::Table(TableOperation::Alter { actions: next, .. }) =
+                &mut planned.step
+        {
+            actions.append(next);
+            deps.extend(&previous.deps);
+            deps.remove(&last);
+            previous.deps = deps.into_iter().collect();
+            position.push(last);
+            continue;
+        }
+        planned.deps = deps.into_iter().collect();
+        position.push(joined.len());
+        joined.push(planned);
+    }
+    joined
+}
+
+/// Dependencies that are in neither the plan nor the catalog the step works
+/// against, as `(object, dependency)`.
+fn missing_dependencies(
+    steps: &[MigrationStep],
     old_catalog: &Catalog,
     new_catalog: &Catalog,
-) -> BTreeSet<DbObjectId> {
-    let mut released = BTreeSet::new();
-    let MigrationStep::Table(TableOperation::Alter {
-        schema,
-        name,
-        actions,
-    }) = step
-    else {
-        return released;
-    };
-    let Some(old_table) = old_catalog.find_table(schema, name) else {
-        return released;
-    };
-    let old_column = |column: &str| old_table.columns.iter().find(|c| c.name == column);
-
-    for action in actions {
-        match action {
-            ColumnAction::Drop { name: column } => {
-                if let Some(old) = old_column(column) {
-                    released.extend(old.depends_on.iter().cloned());
-                    released.extend(old.expression_depends_on.iter().cloned());
-                }
+) -> BTreeSet<(DbObjectId, DbObjectId)> {
+    let (old_ids, new_ids) = (old_catalog.object_ids(), new_catalog.object_ids());
+    let mut missing = BTreeSet::new();
+    for step in steps {
+        let (catalog, ids) = if step.operation_kind() == OperationKind::Drop {
+            (old_catalog, &old_ids)
+        } else {
+            (new_catalog, &new_ids)
+        };
+        let id = step.id();
+        for dep in catalog.forward_deps.get(&id).into_iter().flatten() {
+            if !Catalog::id_present_in(ids, dep) {
+                missing.insert((id.clone(), dep.clone()));
             }
-            ColumnAction::DropDefault { name: column }
-            | ColumnAction::DropGenerated { name: column } => {
-                if let Some(old) = old_column(column) {
-                    released.extend(old.expression_depends_on.iter().cloned());
-                }
-            }
-            ColumnAction::SetDefault { name: column, .. } => {
-                if let Some(old) = old_column(column) {
-                    released.extend(old.expression_depends_on.iter().cloned());
-                }
-            }
-            ColumnAction::AlterType { name: column, .. } => {
-                if let Some(old) = old_column(column) {
-                    released.extend(old.depends_on.iter().cloned());
-                }
-            }
-            _ => {}
         }
     }
-    let taken_up = taken_up_dependencies(step, new_catalog);
-    released.retain(|dep| !taken_up.contains(dep));
-    released
+    missing
 }
 
-/// The objects an `ALTER TABLE` step starts referencing, which must therefore
-/// exist in their new form when it runs: what an added column uses, a new
-/// default, a new type and collation.
-pub(crate) fn taken_up_dependencies(
-    step: &MigrationStep,
-    new_catalog: &Catalog,
-) -> BTreeSet<DbObjectId> {
-    let mut taken_up = BTreeSet::new();
-    let MigrationStep::Table(TableOperation::Alter {
-        schema,
-        name,
-        actions,
-    }) = step
-    else {
-        return taken_up;
-    };
-    let Some(new_table) = new_catalog.find_table(schema, name) else {
-        return taken_up;
-    };
-    let new_column = |column: &str| new_table.columns.iter().find(|c| c.name == column);
-
-    for action in actions {
-        match action {
-            ColumnAction::Add { column } => {
-                taken_up.extend(column.depends_on.iter().cloned());
-                taken_up.extend(column.expression_depends_on.iter().cloned());
-            }
-            ColumnAction::SetDefault { name: column, .. } => {
-                if let Some(new) = new_column(column) {
-                    taken_up.extend(new.expression_depends_on.iter().cloned());
-                }
-            }
-            ColumnAction::AlterType { name: column, .. } => {
-                if let Some(new) = new_column(column) {
-                    taken_up.extend(new.depends_on.iter().cloned());
-                }
-            }
-            _ => {}
-        }
-    }
-    taken_up
-}
-
-/// The shared ordering edge rules, computed once over `steps`.
+/// Every ordering edge of a plan, as `(before, after)` pairs of step positions.
 ///
-/// Returns directed edges as `(before_idx, after_idx)` index pairs — `before`
-/// must be emitted before `after` — plus the missing catalog dependencies
-/// encountered, so the caller can warn. Rules: comment attachment, catalog
-/// `forward_deps` reversed for drops with a step-declared fallback, same-id
-/// drop→create→alter, namespace-slot drop-before-create, routine-overload
-/// drop-before-create, and extensions-first.
-///
-/// A relationship step (an FK create or an `ALTER SEQUENCE … OWNED BY`) shares
-/// its object's id but does not PROVIDE the object, so it is never used as a
-/// dependency provider: binding "X depends on seq" to seq's OWNED BY step would
-/// make the table wait on an ALTER that waits on the table. [`annotate`]
-/// separately adds the one edge no catalog records — the `owned_by` table edge.
-#[allow(clippy::type_complexity)]
+/// Dependencies between objects come from what the steps do
+/// ([`effects::ordering_edges`]). The rest are orders PostgreSQL needs and no
+/// dependency expresses: one object's own steps, names that can't be taken
+/// until they are free, and extensions before what may use them.
 fn collect_edges(
     steps: &[MigrationStep],
     old_catalog: &Catalog,
     new_catalog: &Catalog,
-) -> (Vec<(usize, usize)>, Vec<(DbObjectId, DbObjectId)>) {
-    let mut id_to_indices: BTreeMap<DbObjectId, Vec<usize>> = BTreeMap::new();
-    for (i, step) in steps.iter().enumerate() {
-        id_to_indices.entry(step.id()).or_default().push(i);
-    }
-
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut missing_deps: Vec<(DbObjectId, DbObjectId)> = Vec::new();
-
-    for (i, step) in steps.iter().enumerate() {
-        let is_drop = step.operation_kind() == OperationKind::Drop;
-        let released = released_dependencies(step, old_catalog, new_catalog);
-
-        // A step that stops referencing an object runs while it still exists.
-        for dep in &released {
-            for &dep_i in id_to_indices.get(dep).into_iter().flatten() {
-                if steps[dep_i].operation_kind() == OperationKind::Drop {
-                    edges.push((i, dep_i));
-                }
-            }
-        }
-
-        if let DbObjectId::Comment { object_id } = &step.id() {
-            // Comments attach after the step that creates/alters their object.
-            if let Some(indices) = id_to_indices.get(object_id.as_ref()) {
-                for &dep_i in indices {
-                    edges.push((dep_i, i));
-                }
-            }
-
-            // For constraint comments, also depend on the parent table
-            // (since PK constraints can be inline in CREATE TABLE)
-            if let DbObjectId::Constraint { schema, table, .. } = object_id.as_ref() {
-                let table_id = DbObjectId::Table {
-                    schema: schema.clone(),
-                    name: table.clone(),
-                };
-                if let Some(indices) = id_to_indices.get(&table_id) {
-                    for &dep_i in indices {
-                        edges.push((dep_i, i));
-                    }
-                }
-            }
-
-            continue;
-        }
-
-        // Get dependencies from catalog's forward_deps
-        let catalog_deps = if is_drop {
-            old_catalog.forward_deps.get(&step.id())
-        } else {
-            new_catalog.forward_deps.get(&step.id())
-        };
-
-        // Process catalog dependencies (use reversed edges for drops)
-        if let Some(deps) = catalog_deps {
-            let catalog = if is_drop { old_catalog } else { new_catalog };
-            for dep in deps {
-                // The step runs before the drop of anything it releases, so it
-                // can't also wait for that object's recreate.
-                if !is_drop && released.contains(dep) {
-                    continue;
-                }
-                // Resolve Column dependencies to their parent Table for ordering
-                let resolved_dep = resolve_for_ordering(dep, catalog);
-                if let Some(indices) = id_to_indices.get(&resolved_dep) {
-                    for &dep_i in indices {
-                        // A relationship step (FK create, OWNED BY) shares its
-                        // object's id but does not PROVIDE the object — binding
-                        // "X depends on seq" to seq's OWNED BY step would make
-                        // the table wait on an ALTER that waits on the table.
-                        if !is_drop && steps[dep_i].is_relationship() {
-                            continue;
-                        }
-                        if is_drop {
-                            edges.push((i, dep_i));
-                        } else {
-                            edges.push((dep_i, i));
-                        }
-                    }
-                } else {
-                    if !catalog.contains_id(&resolved_dep) {
-                        missing_deps.push((step.id(), dep.clone()));
-                    }
-                }
-            }
-        } else {
-            // Only use step-level dependencies as a fallback when no catalog deps exist.
-            // This handles dynamically generated steps (like REVOKE for missing defaults)
-            // that aren't in the catalog but still need proper ordering.
-            // Step-level deps always use create-style edges: dep → step
-            let step_deps = step.dependencies();
-            for dep in &step_deps {
-                // Resolve Column dependencies to their parent Table for ordering
-                let resolved_dep = resolve_for_ordering(dep, new_catalog);
-                if let Some(indices) = id_to_indices.get(&resolved_dep) {
-                    for &dep_i in indices {
-                        if steps[dep_i].is_relationship() {
-                            continue;
-                        }
-                        // Always: dependency comes before this step
-                        edges.push((dep_i, i));
-                    }
-                } else {
-                    // For step-level deps, check new_catalog (these are for "create" scenarios)
-                    if !new_catalog.contains_id(&resolved_dep) {
-                        missing_deps.push((step.id(), dep.clone()));
-                    }
-                }
-            }
-        }
-    }
-
-    let mut drop_indices: BTreeMap<DbObjectId, Vec<usize>> = BTreeMap::new();
-    let mut create_indices: BTreeMap<DbObjectId, Vec<usize>> = BTreeMap::new();
-    let mut other_indices: BTreeMap<DbObjectId, Vec<usize>> = BTreeMap::new();
-
-    for (i, step) in steps.iter().enumerate() {
-        let id = step.id();
-        match step.operation_kind() {
-            OperationKind::Drop => drop_indices.entry(id).or_default().push(i),
-            OperationKind::Create => create_indices.entry(id).or_default().push(i),
-            OperationKind::Alter => other_indices.entry(id).or_default().push(i),
-        }
-    }
-
-    for (id, drops) in &drop_indices {
-        if let Some(creates) = create_indices.get(id) {
-            for &drop_i in drops {
-                for &create_i in creates {
-                    edges.push((drop_i, create_i));
-                }
-            }
-        }
-    }
+) -> Vec<(usize, usize)> {
+    let mut edges = effects::ordering_edges(steps, old_catalog, new_catalog);
+    edges.extend(same_object_edges(steps));
 
     // Same-slot DROP-before-CREATE across object types. PostgreSQL enforces name
     // uniqueness over a coarser key than identity (e.g. a CONSTRAINT and an INDEX
@@ -362,70 +168,6 @@ fn collect_edges(
                         if drop_i != create_i {
                             edges.push((drop_i, create_i));
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    for (id, creates) in &create_indices {
-        if let Some(others) = other_indices.get(id) {
-            for &create_i in creates {
-                for &other_i in others {
-                    edges.push((create_i, other_i));
-                }
-            }
-        }
-    }
-
-    // Among ALTER steps targeting the same object, preserve their emission
-    // order. The diff emits these in a deliberate sequence — e.g. DROP
-    // CONSTRAINT before the re-ADD when a domain CHECK constraint's expression
-    // changes. Both are ALTERs with the same DbObjectId, so the Drop→Create→
-    // Alter edges above impose no order between them; without an explicit edge
-    // the toposort is free to flip them, emitting "ADD CONSTRAINT" before its
-    // matching "DROP CONSTRAINT" and failing with "constraint ... already
-    // exists". Chaining consecutive same-id ALTERs (indices are in emission
-    // order) only ever points earlier → later, so it cannot introduce a cycle.
-    for indices in other_indices.values() {
-        for window in indices.windows(2) {
-            edges.push((window[0], window[1]));
-        }
-    }
-
-    // Special rule: Function overloads with the same schema+name but different arguments must
-    // have all drops ordered before all creates. When both calculate_score(integer) and
-    // calculate_score(integer, boolean DEFAULT false) exist simultaneously, PostgreSQL cannot
-    // resolve ambiguous calls like calculate_score(1). Ensuring old overloads are dropped
-    // before new ones are created prevents this ambiguity during migration execution.
-    {
-        let mut func_drops: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
-        let mut func_creates: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
-
-        for (i, step) in steps.iter().enumerate() {
-            // Procedures share pg_proc with functions, so overload ambiguity
-            // spans both — group them together by schema+name.
-            let routine_name = match &step.id() {
-                DbObjectId::Function { schema, name, .. }
-                | DbObjectId::Procedure { schema, name, .. } => {
-                    Some((schema.clone(), name.clone()))
-                }
-                _ => None,
-            };
-            if let Some(key) = routine_name {
-                match step.operation_kind() {
-                    OperationKind::Drop => func_drops.entry(key).or_default().push(i),
-                    OperationKind::Create => func_creates.entry(key).or_default().push(i),
-                    _ => {}
-                }
-            }
-        }
-
-        for (key, drops) in &func_drops {
-            if let Some(creates) = func_creates.get(key) {
-                for &drop_i in drops {
-                    for &create_i in creates {
-                        edges.push((drop_i, create_i));
                     }
                 }
             }
@@ -470,7 +212,71 @@ fn collect_edges(
         }
     }
 
-    (edges, missing_deps)
+    edges
+}
+
+/// An object is created before it is altered, and its ALTERs keep the order the
+/// diff made them in, such as dropping a domain's CHECK before adding it back.
+///
+/// A table's ALTERs keep their order only where it matters: among the changes to
+/// one column, among added columns, which end up in that order in the table, and
+/// between dropping a primary key and adding another. The rest can move apart, as when one column's default has to go before a
+/// function's DROP and another's has to wait for its CREATE.
+fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Sequence<'a> {
+        Object(DbObjectId),
+        Column(DbObjectId, &'a str),
+        AddedColumns(DbObjectId),
+        PrimaryKey(DbObjectId),
+    }
+
+    let mut creates: BTreeMap<DbObjectId, usize> = BTreeMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        if step.operation_kind() == OperationKind::Create {
+            creates.insert(step.id(), i);
+        }
+    }
+
+    let mut edges = Vec::new();
+    let mut previous: BTreeMap<Sequence, usize> = BTreeMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        if step.operation_kind() != OperationKind::Alter {
+            continue;
+        }
+        let id = step.id();
+        if let Some(&create) = creates.get(&id) {
+            edges.push((create, i));
+        }
+
+        let mut sequences = Vec::new();
+        if let MigrationStep::Table(TableOperation::Alter { actions, .. }) = step {
+            for action in actions {
+                for column in action.column_names() {
+                    sequences.push(Sequence::Column(id.clone(), column));
+                }
+                match action {
+                    ColumnAction::Add { .. } => {
+                        sequences.push(Sequence::AddedColumns(id.clone()));
+                    }
+                    ColumnAction::DropPrimaryKey { .. } | ColumnAction::AddPrimaryKey { .. } => {
+                        sequences.push(Sequence::PrimaryKey(id.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            sequences.push(Sequence::Object(id));
+        }
+        for sequence in sequences {
+            if let Some(before) = previous.insert(sequence, i)
+                && before != i
+            {
+                edges.push((before, i));
+            }
+        }
+    }
+    edges
 }
 
 // ---------------------------------------------------------------------------
@@ -549,25 +355,20 @@ impl SectionBoundaries {
 
 /// Build the single annotated graph over `steps`.
 ///
-/// Edge sources: catalog `forward_deps` (reversed for drops), step-declared
-/// dependencies as a fallback where the catalog is silent, the synthetic
-/// rules (drop-before-create, namespace-slot collisions, create-before-alter,
-/// same-id ALTER chains, extensions-first), and an explicit edge from an
-/// `ALTER SEQUENCE ... OWNED BY` step to its owning table's steps —
-/// `owned_by` is an unparsed string the catalogs never see, so no other
-/// source records that ordering.
+/// The edges are [`collect_edges`]'s. A dependency on something in neither the
+/// plan nor the catalog can't order anything, so it is only warned about.
 pub fn annotate(
     steps: Vec<MigrationStep>,
     old_catalog: &Catalog,
     new_catalog: &Catalog,
     module_of: &mut dyn FnMut(&MigrationStep) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<Vec<PlannedStep>> {
-    let (edges, missing_deps) = collect_edges(&steps, old_catalog, new_catalog);
+    let edges = collect_edges(&steps, old_catalog, new_catalog);
 
     // Warn about catalog dependencies that aren't present (excluding system
     // schemas, which are expected to be missing — they may be filtered by
     // config).
-    for (object_id, missing_dep) in &missing_deps {
+    for (object_id, missing_dep) in missing_dependencies(&steps, old_catalog, new_catalog) {
         if let Some(schema) = missing_dep.schema()
             && is_system_schema(schema)
         {
@@ -583,37 +384,6 @@ pub fn annotate(
     for (before, after) in edges {
         if before != after {
             deps[after].insert(before);
-        }
-    }
-
-    // The owned_by edge: `ALTER SEQUENCE ... OWNED BY schema.table.column` must
-    // follow its owning table's steps, but `owned_by` is an unparsed string the
-    // catalogs never see, so no rule in `collect_edges` records it. Add it here.
-    let mut id_to_indices: BTreeMap<DbObjectId, Vec<usize>> = BTreeMap::new();
-    for (i, step) in steps.iter().enumerate() {
-        id_to_indices.entry(step.id()).or_default().push(i);
-    }
-    for (i, step) in steps.iter().enumerate() {
-        if let MigrationStep::Sequence(crate::diff::operations::SequenceOperation::AlterOwnership {
-            owned_by,
-            ..
-        }) = step
-            && owned_by != "NONE"
-        {
-            let parts: Vec<&str> = owned_by.split('.').collect();
-            if parts.len() == 3 {
-                let table_id = DbObjectId::Table {
-                    schema: parts[0].to_string(),
-                    name: parts[1].to_string(),
-                };
-                if let Some(indices) = id_to_indices.get(&table_id) {
-                    for &dep_i in indices {
-                        if dep_i != i {
-                            deps[i].insert(dep_i);
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -942,7 +712,7 @@ mod tests {
             }),
         ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
+        let edges = collect_edges(&steps, &empty, &empty);
         assert!(
             edges.contains(&(1, 0)),
             "drop must precede create for the same id; edges={edges:?}"
@@ -955,25 +725,96 @@ mod tests {
     fn test_collect_edges_create_before_alter() {
         let steps = vec![table_alter("public", "t"), table_create("public", "t")];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
+        let edges = collect_edges(&steps, &empty, &empty);
         assert!(
             edges.contains(&(1, 0)),
             "create must precede alter for the same id; edges={edges:?}"
         );
     }
 
-    /// Same-id ALTER chain: consecutive ALTERs on one object keep emission
-    /// order (e.g. DROP CONSTRAINT before re-ADD). Two same-id alters (idx 0,
-    /// idx 1) → edge (0, 1).
+    fn alter_columns(actions: Vec<ColumnAction>) -> Vec<MigrationStep> {
+        split_table_alters(vec![MigrationStep::Table(TableOperation::Alter {
+            schema: "public".to_string(),
+            name: "t".to_string(),
+            actions,
+        })])
+    }
+
+    fn drop_default(column: &str) -> ColumnAction {
+        ColumnAction::DropDefault {
+            name: column.to_string(),
+        }
+    }
+
+    fn set_not_null(column: &str) -> ColumnAction {
+        ColumnAction::SetNotNull {
+            name: column.to_string(),
+        }
+    }
+
+    /// An object's ALTERs keep the order the diff made them in.
     #[test]
-    fn test_collect_edges_same_id_alter_chain() {
-        let steps = vec![table_alter("public", "t"), table_alter("public", "t")];
+    fn test_collect_edges_same_object_alters_keep_their_order() {
+        use crate::diff::operations::DomainOperation;
+        let steps = vec![
+            MigrationStep::Domain(DomainOperation::DropConstraint {
+                schema: "public".to_string(),
+                name: "d".to_string(),
+                constraint_name: "c".to_string(),
+            }),
+            MigrationStep::Domain(DomainOperation::AddConstraint {
+                schema: "public".to_string(),
+                name: "d".to_string(),
+                constraint_name: "c".to_string(),
+                expression: "CHECK (VALUE > 0)".to_string(),
+            }),
+        ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
-        assert!(
-            edges.contains(&(0, 1)),
-            "consecutive same-id alters keep emission order; edges={edges:?}"
-        );
+        let edges = collect_edges(&steps, &empty, &empty);
+        assert!(edges.contains(&(0, 1)), "edges={edges:?}");
+    }
+
+    /// The changes to one column keep their order, and those to different
+    /// columns are free to move apart.
+    #[test]
+    fn test_collect_edges_only_one_columns_alters_keep_their_order() {
+        let steps = alter_columns(vec![
+            drop_default("a"),
+            drop_default("b"),
+            set_not_null("a"),
+        ]);
+        let empty = Catalog::empty();
+        let edges = collect_edges(&steps, &empty, &empty);
+        assert_eq!(edges, vec![(0, 2)]);
+    }
+
+    /// Actions that end up next to each other become one step again, and what
+    /// depended on any of them depends on that step.
+    #[test]
+    fn test_join_table_alters_repoints_deps() {
+        let mut steps = alter_columns(vec![drop_default("a"), drop_default("b")]);
+        steps.push(table_create("public", "other"));
+        steps.extend(alter_columns(vec![set_not_null("a")]));
+        let deps = [vec![], vec![0], vec![1], vec![0, 2]];
+        let planned = steps
+            .into_iter()
+            .zip(deps)
+            .map(|(step, deps)| PlannedStep {
+                step,
+                module: None,
+                tx: TxRequirement::Transactional,
+                deps,
+            })
+            .collect();
+
+        let joined = join_table_alters(planned);
+
+        let deps: Vec<_> = joined.iter().map(|p| p.deps.clone()).collect();
+        assert_eq!(deps, vec![vec![], vec![0], vec![0, 1]]);
+        assert!(matches!(
+            &joined[0].step,
+            MigrationStep::Table(TableOperation::Alter { actions, .. }) if actions.len() == 2
+        ));
     }
 
     /// Namespace-slot drop-before-create across object types. A CONSTRAINT and a
@@ -993,7 +834,7 @@ mod tests {
             })),
         ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
+        let edges = collect_edges(&steps, &empty, &empty);
         // Distinct ids, so the same-id rule cannot apply.
         assert_ne!(steps[0].id(), steps[1].id());
         assert!(
@@ -1024,7 +865,7 @@ mod tests {
             }),
         ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
+        let edges = collect_edges(&steps, &empty, &empty);
         assert!(
             edges.contains(&(1, 0)),
             "extension create must precede non-extension creates; edges={edges:?}"
@@ -1050,7 +891,7 @@ mod tests {
             }),
         ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
+        let edges = collect_edges(&steps, &empty, &empty);
         assert!(
             edges.contains(&(1, 0)),
             "comment must follow the step that creates its object; edges={edges:?}"
@@ -1074,7 +915,7 @@ mod tests {
         let mut new_catalog = Catalog::empty();
         new_catalog.forward_deps.insert(a, vec![b]);
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &new_catalog);
+        let edges = collect_edges(&steps, &empty, &new_catalog);
         assert!(
             edges.contains(&(1, 0)),
             "a create must follow its dependency b; edges={edges:?}"
@@ -1098,50 +939,46 @@ mod tests {
         let mut old_catalog = Catalog::empty();
         old_catalog.forward_deps.insert(a, vec![b]);
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &old_catalog, &empty);
+        let edges = collect_edges(&steps, &old_catalog, &empty);
         assert!(
             edges.contains(&(0, 1)),
             "dependent a must be dropped before its dependency b; edges={edges:?}"
         );
     }
 
-    /// Step-declared dependency fallback: when the catalog is silent about a
-    /// step (dynamically generated grants/revokes), its own `depends_on` orders
-    /// it. A grant depending on schema `s`, empty catalogs, so the fallback
-    /// fires: schema create (idx 1) → grant (idx 0).
+    /// A REVOKE that no catalog records, such as one removing PostgreSQL's
+    /// default privileges, still follows the CREATE of the object it is on.
     #[test]
-    fn test_collect_edges_step_declared_dependency_fallback() {
+    fn test_collect_edges_unrecorded_revoke_follows_its_object() {
         use crate::catalog::grant::{Grant, GranteeType};
         use crate::catalog::target::AttrTarget;
         use crate::diff::operations::GrantOperation;
-        let schema_id = DbObjectId::Schema {
+        let schema = DbObjectId::Schema {
             name: "s".to_string(),
         };
         let grant = Grant {
             grantee: GranteeType::Public,
-            target: AttrTarget::object(DbObjectId::Table {
-                schema: "s".to_string(),
-                name: "t".to_string(),
-            }),
-            privileges: vec!["SELECT".to_string()],
+            target: AttrTarget::object(schema.clone()),
+            privileges: vec!["USAGE".to_string()],
             with_grant_option: false,
-            depends_on: vec![schema_id.clone()],
+            depends_on: vec![schema],
             object_owner: "owner".to_string(),
             is_default_acl: false,
         };
         let steps = vec![
-            MigrationStep::Grant(GrantOperation::Grant { grant }),
+            MigrationStep::Grant(GrantOperation::Revoke { grant }),
             MigrationStep::Schema(SchemaOperation::Create {
                 name: "s".to_string(),
             }),
         ];
         let empty = Catalog::empty();
-        let (edges, _) = collect_edges(&steps, &empty, &empty);
-        assert!(
-            edges.contains(&(1, 0)),
-            "a step's declared dependency must precede it when the catalog is \
-             silent; edges={edges:?}"
-        );
+        let mut new_catalog = Catalog::empty();
+        new_catalog.schemas.push(crate::catalog::schema::Schema {
+            name: "s".to_string(),
+            comment: None,
+        });
+        let edges = collect_edges(&steps, &empty, &new_catalog);
+        assert!(edges.contains(&(1, 0)), "edges={edges:?}");
     }
 
     /// Routine overload rule: a new overload's CREATE must not run before the

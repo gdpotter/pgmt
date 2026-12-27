@@ -40,7 +40,7 @@ Compares two catalogs (old vs new) to determine what changed.
 - Generates `MigrationStep` operations in dependency order
 - Classifies operations as safe vs destructive
 
-**Key files:** `tables.rs`, `views.rs` for object diffing; `cascade.rs` for dependency-aware drops; `diff_order.rs` for topological sorting.
+**Key files:** `tables.rs`, `views.rs` for object diffing; `cascade.rs` for dependency-aware drops; `effects.rs` for what each step uses, removes, and creates; `planning.rs` for ordering the steps from that.
 
 ## Schema Loader (`src/schema_loader.rs`)
 

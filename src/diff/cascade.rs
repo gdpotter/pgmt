@@ -7,8 +7,7 @@ use crate::diff::grants::{desired_acl_steps, grant_target_object};
 use crate::diff::operations::{
     ColumnAction, MigrationStep, OperationKind, SequenceOperation, TableOperation,
 };
-use crate::diff::planning::taken_up_dependencies;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Given a base list of steps, adds drop/recreate steps for dependent objects that must cascade.
 /// Also filters out a DROP SEQUENCE for an owned sequence when the owning table is also being
@@ -107,12 +106,12 @@ pub fn expand(
 /// the catalog, so they take an instant `ACCESS EXCLUSIVE` lock with no rewrite
 /// or scan, but the lock is held until the section commits.
 ///
-/// The planner orders a `DROP DEFAULT` before the drops of what the default
-/// referenced, and a `SET DEFAULT` after the creates of what the new default
-/// references. A column whose diff already drops it or changes its default needs
-/// nothing more, unless the same `ALTER TABLE` also takes up one of the dropped
-/// objects: that step waits for the recreate, so the default is lifted ahead of
-/// it. A generated column is left alone: its expression can't be lifted, so
+/// A default the diff replaces is dropped first too, and the diff's own `SET
+/// DEFAULT` follows. Setting the new one directly would be a statement shorter,
+/// but isn't always possible: the new default can need something that is only
+/// created after the drop, such as another overload of the function.
+///
+/// A generated column is left alone: its expression can't be lifted, so
 /// PostgreSQL rejects the drop.
 fn release_column_defaults(
     steps: Vec<MigrationStep>,
@@ -128,11 +127,9 @@ fn release_column_defaults(
         return steps;
     }
 
-    // Columns whose DEFAULT the diff already removes or replaces, keyed by
-    // (schema, table, column), and whether that happens before the drops. A step
-    // that also takes up a dropped object waits for its recreate, so it is too
-    // late to release anything.
-    let mut changed: BTreeMap<(&str, &str, &str), bool> = BTreeMap::new();
+    // Columns whose DEFAULT the diff removes, and those it sets a new one on.
+    let mut removed: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    let mut replaced: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
     for step in &steps {
         if let MigrationStep::Table(TableOperation::Alter {
             schema,
@@ -140,13 +137,16 @@ fn release_column_defaults(
             actions,
         }) = step
         {
-            let before_drops = taken_up_dependencies(step, new_catalog).is_disjoint(&dropped);
             for action in actions {
-                if let ColumnAction::Drop { name: column }
-                | ColumnAction::DropDefault { name: column }
-                | ColumnAction::SetDefault { name: column, .. } = action
-                {
-                    changed.insert((schema, name, column), before_drops);
+                match action {
+                    ColumnAction::Drop { name: column }
+                    | ColumnAction::DropDefault { name: column } => {
+                        removed.insert((schema, name, column));
+                    }
+                    ColumnAction::SetDefault { name: column, .. } => {
+                        replaced.insert((schema, name, column));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -178,17 +178,15 @@ fn release_column_defaults(
                 table.name.as_str(),
                 column.name.as_str(),
             );
-            let already_changed = changed.get(&key);
-            if already_changed == Some(&true) {
+            if removed.contains(&key) {
                 continue;
             }
 
             drop_actions.push(ColumnAction::DropDefault {
                 name: column.name.clone(),
             });
-            // A diff that changes the default states the new one itself.
             let new_column = new_table.columns.iter().find(|c| c.name == column.name);
-            if already_changed.is_none()
+            if !replaced.contains(&key)
                 && let Some(default) = new_column.and_then(|c| c.default.as_ref())
             {
                 set_actions.push(ColumnAction::SetDefault {
@@ -218,8 +216,8 @@ fn release_column_defaults(
         return steps;
     }
 
-    // Same-table ALTERs keep their emission order, so the lift goes first and
-    // the restore last: neither then waits on an ALTER the diff made.
+    // A column's ALTERs run in the order they are listed, so the lift goes ahead
+    // of what the diff does to the column and the restore after it.
     lifts.into_iter().chain(steps).chain(restores).collect()
 }
 

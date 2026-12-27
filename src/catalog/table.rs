@@ -332,8 +332,8 @@ mod tests {
                 assert_eq!(actions.len(), 1);
 
                 match &actions[0] {
-                    ColumnAction::DropPrimaryKey { name } => {
-                        assert_eq!(name, "users_pkey");
+                    ColumnAction::DropPrimaryKey { constraint } => {
+                        assert_eq!(constraint.name, "users_pkey");
                     }
                     _ => panic!("Expected DropPrimaryKey action"),
                 }
@@ -380,8 +380,8 @@ mod tests {
                 assert_eq!(actions.len(), 2);
 
                 match &actions[0] {
-                    ColumnAction::DropPrimaryKey { name } => {
-                        assert_eq!(name, "users_pkey");
+                    ColumnAction::DropPrimaryKey { constraint } => {
+                        assert_eq!(constraint.name, "users_pkey");
                     }
                     _ => panic!("Expected DropPrimaryKey action first"),
                 }

@@ -38,13 +38,8 @@ pub struct ColumnGrants {
     /// `{"SELECT": {"a", "b"}, "UPDATE": {"a"}}`. Sorted map/sets keep the
     /// rendered privilege and column order stable across runs.
     pub privilege_columns: BTreeMap<String, BTreeSet<String>>,
-    /// What this grant orders after — always the owning relation.
-    pub depends_on: Vec<DbObjectId>,
     /// The id of one constituent per-column grant, used as this operation's
-    /// identity for dependency ordering. For `GrantColumns` it names a grant
-    /// present in the new catalog; for `RevokeColumns`, one present in the old
-    /// catalog — so ordering resolves the relation edge in the correct
-    /// direction (create: relation -> grant; drop: revoke -> relation).
+    /// identity.
     pub rep_id: String,
 }
 

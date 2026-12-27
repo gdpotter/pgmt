@@ -145,24 +145,6 @@ impl MigrationStep {
         requirement
     }
 
-    /// Returns true if this step is a "relationship" step: one whose id it
-    /// shares with an object it does not PROVIDE (an FK create, an `ALTER
-    /// SEQUENCE … OWNED BY`). Ordering (`planning::collect_edges`) never treats
-    /// such a step as a dependency provider, so nothing waits on it merely for
-    /// sharing the object's id.
-    pub fn is_relationship(&self) -> bool {
-        match self {
-            MigrationStep::Sequence(SequenceOperation::AlterOwnership { .. }) => true,
-            MigrationStep::Constraint(ConstraintOperation::Create(constraint)) => {
-                matches!(
-                    constraint.constraint_type,
-                    crate::catalog::constraint::ConstraintType::ForeignKey { .. }
-                )
-            }
-            _ => false,
-        }
-    }
-
     /// Returns a human-readable one-line summary like "Create view public.user_rankings"
     pub fn summary(&self) -> String {
         let verb = match self.operation_kind() {
@@ -176,19 +158,5 @@ impl MigrationStep {
     /// Returns true if this step is a grant operation
     pub fn is_grant(&self) -> bool {
         matches!(self, MigrationStep::Grant(_))
-    }
-
-    /// Returns step-level dependencies that may not be in the catalog's forward_deps.
-    /// This is used for dynamically generated steps (like REVOKE for missing defaults)
-    /// that aren't part of the catalog but still need proper ordering.
-    pub fn dependencies(&self) -> Vec<DbObjectId> {
-        match self {
-            MigrationStep::Grant(GrantOperation::Grant { grant }) => grant.depends_on.clone(),
-            MigrationStep::Grant(GrantOperation::Revoke { grant }) => grant.depends_on.clone(),
-            MigrationStep::Grant(GrantOperation::GrantColumns(cg)) => cg.depends_on.clone(),
-            MigrationStep::Grant(GrantOperation::RevokeColumns(cg)) => cg.depends_on.clone(),
-            // Other operations use catalog.forward_deps exclusively
-            _ => vec![],
-        }
     }
 }

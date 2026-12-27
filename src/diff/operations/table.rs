@@ -33,7 +33,7 @@ impl TableOperation {
     }
 }
 
-/// Column-level actions within ALTER TABLE
+/// One action within ALTER TABLE
 #[derive(Debug, Clone)]
 pub enum ColumnAction {
     Add {
@@ -82,10 +82,34 @@ pub enum ColumnAction {
         constraint: PrimaryKey,
     },
     DropPrimaryKey {
-        name: String,
+        constraint: PrimaryKey,
     },
     EnableRls,
     DisableRls,
     ForceRls,
     NoForceRls,
+}
+
+impl ColumnAction {
+    /// The columns the action changes. A primary key counts as a change to each
+    /// of its columns: it makes them NOT NULL.
+    pub fn column_names(&self) -> Vec<&str> {
+        match self {
+            Self::Add { column } => vec![&column.name],
+            Self::Drop { name }
+            | Self::SetNotNull { name }
+            | Self::DropNotNull { name }
+            | Self::SetDefault { name, .. }
+            | Self::DropDefault { name }
+            | Self::DropGenerated { name }
+            | Self::AddIdentity { name, .. }
+            | Self::SetIdentityKind { name, .. }
+            | Self::DropIdentity { name }
+            | Self::AlterType { name, .. } => vec![name],
+            Self::AddPrimaryKey { constraint } | Self::DropPrimaryKey { constraint } => {
+                constraint.columns.iter().map(String::as_str).collect()
+            }
+            Self::EnableRls | Self::DisableRls | Self::ForceRls | Self::NoForceRls => vec![],
+        }
+    }
 }

@@ -229,12 +229,12 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
                 tx: TxRequirement::Transactional,
             }
         }
-        ColumnAction::DropPrimaryKey { name } => RenderedSql {
+        ColumnAction::DropPrimaryKey { constraint } => RenderedSql {
             sql: format!(
                 "ALTER TABLE {}.{} DROP CONSTRAINT {};",
                 quote_ident(schema),
                 quote_ident(table),
-                quote_ident(name)
+                quote_ident(&constraint.name)
             ),
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
@@ -497,7 +497,11 @@ mod tests {
             schema: "public".to_string(),
             name: "users".to_string(),
             actions: vec![ColumnAction::DropPrimaryKey {
-                name: "users_pkey".to_string(),
+                constraint: PrimaryKey {
+                    name: "users_pkey".to_string(),
+                    columns: vec!["id".to_string()],
+                    comment: None,
+                },
             }],
         };
         let rendered = op.to_sql();

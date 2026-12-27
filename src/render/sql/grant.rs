@@ -547,7 +547,6 @@ mod tests {
             },
             with_grant_option,
             privilege_columns,
-            depends_on: vec![],
             rep_id: "app_user@column:public.t.a".to_string(),
         }
     }

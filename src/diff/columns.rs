@@ -16,7 +16,26 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
         }
         // 3) existed in both →  type, default, or not null changed?
         (Some(o), Some(n)) => {
+            // PostgreSQL can't make an existing column generated, nor change its
+            // expression before version 17, so the column is dropped and added
+            // in its new form.
+            if n.generated.is_some() && o.generated != n.generated {
+                return vec![
+                    ColumnAction::Drop {
+                        name: o.name.clone(),
+                    },
+                    ColumnAction::Add { column: n.clone() },
+                ];
+            }
+
             let mut changes = Vec::new();
+            // The old default can use the old type, so it goes before the type
+            // changes.
+            if o.default.is_some() && n.default.is_none() {
+                changes.push(ColumnAction::DropDefault {
+                    name: n.name.clone(),
+                });
+            }
             // Collation is structural and rides the TYPE clause: ALTER TYPE
             // recomputes the column's collation, so a collation-only change
             // (add, change, or remove back to the type default) re-states the
@@ -29,27 +48,10 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 });
             }
 
-            if o.generated != n.generated {
-                match (&o.generated, &n.generated) {
-                    (Some(_), None) => {
-                        changes.push(ColumnAction::DropGenerated {
-                            name: n.name.clone(),
-                        });
-                    }
-                    (None, Some(_)) => {
-                        changes.push(ColumnAction::Drop {
-                            name: n.name.clone(),
-                        });
-                        changes.extend(diff(None, Some(n)));
-                    }
-                    (Some(old_expr), Some(new_expr)) if old_expr != new_expr => {
-                        changes.push(ColumnAction::Drop {
-                            name: n.name.clone(),
-                        });
-                        changes.extend(diff(None, Some(n)));
-                    }
-                    _ => {}
-                }
+            if o.generated.is_some() && n.generated.is_none() {
+                changes.push(ColumnAction::DropGenerated {
+                    name: n.name.clone(),
+                });
             }
 
             // Check for changes in IDENTITY
@@ -76,11 +78,6 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
 
             // Check for changes in DEFAULT
             match (&o.default, &n.default) {
-                (Some(_), None) => {
-                    changes.push(ColumnAction::DropDefault {
-                        name: n.name.clone(),
-                    });
-                }
                 (None, Some(d)) => {
                     changes.push(ColumnAction::SetDefault {
                         name: n.name.clone(),

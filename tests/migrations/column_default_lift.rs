@@ -157,9 +157,8 @@ async fn test_removed_default_drops_before_its_function() -> Result<()> {
     Ok(())
 }
 
-/// A default switching to another function releases the old one by itself: its
-/// SET DEFAULT runs after the new function's CREATE and before the old one's
-/// DROP, with no extra DROP DEFAULT.
+/// A default switching to another function is dropped before the old function
+/// and set to the new one after its CREATE.
 #[tokio::test]
 async fn test_switched_default_releases_old_function() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
@@ -179,13 +178,14 @@ async fn test_switched_default_releases_old_function() -> Result<()> {
             ],
             |steps, _| {
                 assert_no_table_recreate(steps);
-                assert!(drop_default(steps).is_none(), "no lift needed: {steps:#?}");
+                let release = drop_default(steps).expect("DROP DEFAULT");
                 let create_m =
                     position_of(steps, OperationKind::Create, &next_m).expect("CREATE next_m");
                 let switch = set_default(steps).expect("SET DEFAULT");
                 let drop_n =
                     position_of(steps, OperationKind::Drop, &next_n()).expect("DROP next_n");
-                assert!(create_m < switch && switch < drop_n);
+                assert!(release < drop_n);
+                assert!(release < switch && create_m < switch);
                 Ok(())
             },
         )
