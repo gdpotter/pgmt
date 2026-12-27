@@ -1010,3 +1010,51 @@ async fn test_policy_on_varchar_in_list_converges() -> Result<()> {
 
     Ok(())
 }
+
+/// A table removed together with something its policy uses: the policy is
+/// dropped first, since PostgreSQL won't drop what it still uses.
+#[tokio::test]
+async fn test_drop_table_with_sequence_its_policy_uses() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &["CREATE SCHEMA app"],
+            &[
+                "CREATE SEQUENCE app.a_seq",
+                "CREATE TABLE app.t (id int)",
+                "CREATE POLICY pol ON app.t USING (nextval('app.a_seq'::regclass) > 0)",
+            ],
+            &[],
+            |_, final_catalog| {
+                assert!(final_catalog.tables.is_empty());
+                assert!(final_catalog.sequences.is_empty());
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Two removed tables whose policies read each other: neither table can go
+/// before the other's policy.
+#[tokio::test]
+async fn test_drop_tables_whose_policies_read_each_other() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &["CREATE SCHEMA app"],
+            &[
+                "CREATE TABLE app.a (id int)",
+                "CREATE TABLE app.b (id int)",
+                "CREATE POLICY pol ON app.a USING (EXISTS (SELECT FROM app.b WHERE b.id > 0))",
+                "CREATE POLICY pol ON app.b USING (EXISTS (SELECT FROM app.a WHERE a.id > 0))",
+            ],
+            &[],
+            |_, final_catalog| {
+                assert!(final_catalog.tables.is_empty());
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
