@@ -965,8 +965,11 @@ async fn test_add_new_overload() -> Result<()> {
     Ok(())
 }
 
+/// A function that returns the table's row type depends on the type as a whole,
+/// not on any column, so PostgreSQL retypes the column without touching it and
+/// the plan leaves it alone.
 #[tokio::test]
-async fn test_function_cascade_on_column_type_change() -> Result<()> {
+async fn test_row_type_function_survives_column_type_change() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
 
     helper
@@ -983,50 +986,20 @@ async fn test_function_cascade_on_column_type_change() -> Result<()> {
                 "CREATE TABLE app.users (id SERIAL PRIMARY KEY, tenant_id BIGINT NOT NULL)",
                 "CREATE OR REPLACE FUNCTION app.get_user(user_id INTEGER) RETURNS app.users AS $$ SELECT * FROM app.users WHERE id = user_id; $$ LANGUAGE sql",
             ],
-            |steps, final_catalog| {
-                // Should have: Drop function → Alter column → Create function
-                let drop_func = steps.iter().any(|s| {
-                    matches!(s, MigrationStep::Function(FunctionOperation::Drop { schema, name, .. })
-                        if schema == "app" && name == "get_user")
-                });
-                let create_func = steps.iter().any(|s| {
-                    matches!(s, MigrationStep::Function(FunctionOperation::Create { schema, name, .. })
-                        if schema == "app" && name == "get_user")
-                });
+            |steps, _| {
                 let has_alter_type = steps.iter().any(|s| {
                     matches!(s, MigrationStep::Table(TableOperation::Alter { actions, .. })
                         if actions.iter().any(|a| matches!(a, pgmt::diff::operations::ColumnAction::AlterType { .. })))
                 });
-
-                assert!(drop_func, "Should have DROP FUNCTION");
-                assert!(create_func, "Should have CREATE FUNCTION");
                 assert!(has_alter_type, "Should have ALTER COLUMN TYPE");
 
-                // Verify ordering: DROP FUNCTION → ALTER → CREATE FUNCTION
-                let drop_pos = steps
+                let touches_function = steps
                     .iter()
-                    .position(|s| {
-                        matches!(s, MigrationStep::Function(FunctionOperation::Drop { schema, name, .. })
-                            if schema == "app" && name == "get_user")
-                    })
-                    .unwrap();
-                let create_pos = steps
-                    .iter()
-                    .position(|s| {
-                        matches!(s, MigrationStep::Function(FunctionOperation::Create { schema, name, .. })
-                            if schema == "app" && name == "get_user")
-                    })
-                    .unwrap();
-
-                assert!(drop_pos < create_pos, "DROP FUNCTION should come before CREATE FUNCTION");
-
-                // Verify final state
-                let function = final_catalog
-                    .functions
-                    .iter()
-                    .find(|f| f.name == "get_user")
-                    .expect("Function should exist");
-                assert_eq!(function.name, "get_user");
+                    .any(|s| matches!(s, MigrationStep::Function(_)));
+                assert!(
+                    !touches_function,
+                    "a function on the row type must not be dropped or recreated"
+                );
 
                 Ok(())
             },

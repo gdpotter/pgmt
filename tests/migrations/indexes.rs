@@ -3,7 +3,8 @@ use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::diff::operations::{
-    CollationOperation, CommentOperation, IndexOperation, MigrationStep, TypeOperation,
+    CollationOperation, CommentOperation, DomainOperation, IndexOperation, MigrationStep,
+    SqlRenderer,
 };
 use pgmt::diff::plan;
 
@@ -285,79 +286,68 @@ async fn test_multi_column_index_migration() -> Result<()> {
     Ok(())
 }
 
+/// An expression index that uses a domain is dropped before the domain's
+/// recreate and rebuilt after it. No column has the domain's type, so only the
+/// index depends on it and the table is untouched.
 #[tokio::test]
 async fn test_index_cascade_on_type_change() -> Result<()> {
     with_test_db(async |initial_db| {
         with_test_db(async |target_db| {
-            // Initial: composite type, table with that type, expression index
             initial_db
-                .execute("CREATE TYPE dimensions AS (width INT, height INT)")
+                .execute("CREATE DOMAIN positive AS INT CHECK (VALUE > 0)")
                 .await;
             initial_db
-                .execute("CREATE TABLE products (id SERIAL PRIMARY KEY, dims dimensions)")
+                .execute("CREATE TABLE products (id SERIAL PRIMARY KEY, width INT)")
                 .await;
             initial_db
-                .execute("CREATE INDEX idx_dims ON products (((dims).width))")
+                .execute("CREATE INDEX idx_width ON products ((width::positive))")
                 .await;
 
-            // Target: composite type gains a field
+            // Target: the domain's base type changes, which recreates it
             target_db
-                .execute("CREATE TYPE dimensions AS (width INT, height INT, depth INT)")
+                .execute("CREATE DOMAIN positive AS BIGINT CHECK (VALUE > 0)")
                 .await;
             target_db
-                .execute("CREATE TABLE products (id SERIAL PRIMARY KEY, dims dimensions)")
+                .execute("CREATE TABLE products (id SERIAL PRIMARY KEY, width INT)")
                 .await;
             target_db
-                .execute("CREATE INDEX idx_dims ON products (((dims).width))")
+                .execute("CREATE INDEX idx_width ON products ((width::positive))")
                 .await;
 
             let initial_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
             let target_catalog = Catalog::load_unfiltered(target_db.pool()).await?;
 
             let steps = plan(&initial_catalog, &target_catalog)?;
+            let position = |pred: &dyn Fn(&MigrationStep) -> bool| {
+                steps.iter().position(pred).expect("expected step not found")
+            };
 
-            // The type change should cascade to the index
-            let drop_index_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Index(IndexOperation::Drop { name, .. })
-                        if name == "idx_dims")
-                })
-                .expect("Should have DROP INDEX for idx_dims");
+            let drop_index = position(&|s| {
+                matches!(s, MigrationStep::Index(IndexOperation::Drop { name, .. }) if name == "idx_width")
+            });
+            let create_index = position(&|s| {
+                matches!(s, MigrationStep::Index(IndexOperation::Create(index)) if index.name == "idx_width")
+            });
+            let drop_domain = position(&|s| {
+                matches!(s, MigrationStep::Domain(DomainOperation::Drop { name, .. }) if name == "positive")
+            });
+            let create_domain = position(&|s| {
+                matches!(s, MigrationStep::Domain(DomainOperation::Create { name, .. }) if name == "positive")
+            });
 
-            let create_index_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Index(IndexOperation::Create(index))
-                        if index.name == "idx_dims")
-                })
-                .expect("Should have CREATE INDEX for idx_dims");
-
-            let drop_type_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Drop { name, .. })
-                        if name == "dimensions")
-                })
-                .expect("Should have DROP TYPE for dimensions");
-
-            let create_type_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Create { name, .. })
-                        if name == "dimensions")
-                })
-                .expect("Should have CREATE TYPE for dimensions");
-
-            // Index must be dropped before type, and created after type
+            assert!(drop_index < drop_domain, "index drops before the domain");
+            assert!(create_domain < create_index, "index is rebuilt after the domain");
             assert!(
-                drop_index_pos < drop_type_pos,
-                "DROP INDEX should come before DROP TYPE"
+                !steps.iter().any(|s| matches!(s, MigrationStep::Table(_))),
+                "the table is untouched"
             );
-            assert!(
-                create_type_pos < create_index_pos,
-                "CREATE TYPE should come before CREATE INDEX"
-            );
+
+            // The plan applies.
+            for step in &steps {
+                for rendered in step.to_sql() {
+                    initial_db.execute(&rendered.sql).await;
+                }
+            }
 
             Ok(())
         })

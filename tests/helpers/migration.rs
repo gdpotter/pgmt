@@ -72,6 +72,24 @@ impl MigrationTestHelper {
         Ok(())
     }
 
+    /// Execute migration steps on a database until one fails, returning that
+    /// failure's database error. `None` means every step applied.
+    pub async fn apply_error(&self, db: &TestDatabase, steps: &[MigrationStep]) -> Option<String> {
+        use sqlx::Executor;
+        for step in steps {
+            for rendered in step.to_sql() {
+                if let Err(e) = db
+                    .pool()
+                    .execute(sqlx::AssertSqlSafe(rendered.sql.clone()))
+                    .await
+                {
+                    return Some(e.to_string());
+                }
+            }
+        }
+        None
+    }
+
     /// Complete end-to-end migration test with clear 3-vector approach:
     /// 1. Setup initial and target databases with provided SQL
     /// 2. Load catalogs, settling the target as the CLI settles its desired state

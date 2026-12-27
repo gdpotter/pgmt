@@ -938,12 +938,12 @@ async fn test_composite_attribute_collation_change_migration() -> Result<()> {
     Ok(())
 }
 
-/// Changing a collation's attributes must cascade through the generic
-/// reverse-dependency walk: the composite type using it (and transitively the
-/// table using the composite type) is drop/recreated around the collation,
-/// the plan applies cleanly, and a re-diff is empty.
+/// Changing a collation's attributes recreates the composite type using it,
+/// but never the table whose column uses the type: that would discard the
+/// table's rows. The table is kept, and PostgreSQL rejects the type's DROP
+/// while the column uses it.
 #[tokio::test]
-async fn test_collation_change_cascades_composite_type_and_table() -> Result<()> {
+async fn test_collation_change_recreates_composite_type_but_not_table() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
     let (initial_db, target_db) = helper.setup_migration_test().await;
 
@@ -955,6 +955,9 @@ async fn test_collation_change_cascades_composite_type_and_table() -> Result<()>
         .await;
     initial_db
         .execute("CREATE TABLE items (id integer PRIMARY KEY, tag tagged)")
+        .await;
+    initial_db
+        .execute("INSERT INTO items VALUES (1, ROW('a'))")
         .await;
 
     target_db
@@ -973,9 +976,11 @@ async fn test_collation_change_cascades_composite_type_and_table() -> Result<()>
         .run_migration_pipeline(&initial_catalog, &target_catalog)
         .await?;
 
-    let drop_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Drop { name, .. }) if name == "items"),
+    assert!(
+        !steps
+            .iter()
+            .any(|s| matches!(s, MigrationStep::Table(TableOperation::Drop { .. }))),
+        "a kept table must never be recreated, got: {steps:#?}"
     );
     let drop_type = position(
         &steps,
@@ -985,43 +990,20 @@ async fn test_collation_change_cascades_composite_type_and_table() -> Result<()>
         &steps,
         |s| matches!(s, MigrationStep::Collation(CollationOperation::Drop { name, .. }) if name == "ci"),
     );
-    let create_collation = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Collation(CollationOperation::Create { collation }) if collation.name == "ci"),
-    );
-    let create_type = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Type(TypeOperation::Create { name, .. }) if name == "tagged"),
-    );
-    let create_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Create { name, .. }) if name == "items"),
-    );
-    assert!(drop_table < drop_type, "table drops before its type");
     assert!(drop_type < drop_collation, "type drops before collation");
-    assert!(
-        drop_collation < create_collation,
-        "collation drop precedes its recreate"
-    );
-    assert!(
-        create_collation < create_type,
-        "collation recreated before the type"
-    );
-    assert!(create_type < create_table, "table recreated last");
 
-    helper.execute_migration(&initial_db, &steps).await?;
-    let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
-    assert_eq!(
-        final_catalog.collations[0].locale.as_deref(),
-        Some("und-u-ks-level1")
-    );
-    let rediff = helper
-        .run_migration_pipeline(&final_catalog, &target_catalog)
-        .await?;
+    let error = helper
+        .apply_error(&initial_db, &steps)
+        .await
+        .expect("dropping the type must fail while a column uses it");
     assert!(
-        rediff.is_empty(),
-        "re-diff after applying the cascade must be empty, got: {rediff:?}"
+        error.contains("because other objects depend on it"),
+        "{error}"
     );
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM items")
+        .fetch_one(initial_db.pool())
+        .await?;
+    assert_eq!(rows, 1, "the table keeps its rows");
 
     initial_db.cleanup().await;
     target_db.cleanup().await;

@@ -400,13 +400,11 @@ async fn test_collation_change_cascades_dependent_domain() -> Result<()> {
 }
 
 /// The deep chain: collation <- domain <- table column using the domain.
-/// Changing the collation must transitively cascade through the existing
-/// machinery: the table (which references the domain) and the domain are both
-/// drop/recreated around the collation, the plan applies cleanly, and a
-/// re-diff is empty. Like every recreate cascade, the table is fully
-/// recreated.
+/// Changing the collation recreates the domain around it, but never the table
+/// using the domain: that would discard the table's rows. The table is kept,
+/// and PostgreSQL rejects the domain's DROP while the column uses it.
 #[tokio::test]
-async fn test_collation_change_cascades_through_domain_to_table() -> Result<()> {
+async fn test_collation_change_through_domain_never_recreates_table() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
     let (initial_db, target_db) = helper.setup_migration_test().await;
 
@@ -418,6 +416,9 @@ async fn test_collation_change_cascades_through_domain_to_table() -> Result<()> 
         .await;
     initial_db
         .execute("CREATE TABLE users (id integer PRIMARY KEY, address email)")
+        .await;
+    initial_db
+        .execute("INSERT INTO users VALUES (1, 'a@example.com')")
         .await;
 
     target_db
@@ -436,9 +437,11 @@ async fn test_collation_change_cascades_through_domain_to_table() -> Result<()> 
         .run_migration_pipeline(&initial_catalog, &target_catalog)
         .await?;
 
-    let drop_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Drop { name, .. }) if name == "users"),
+    assert!(
+        !steps
+            .iter()
+            .any(|s| matches!(s, MigrationStep::Table(TableOperation::Drop { .. }))),
+        "a kept table must never be recreated, got: {steps:#?}"
     );
     let drop_domain = position(
         &steps,
@@ -448,42 +451,23 @@ async fn test_collation_change_cascades_through_domain_to_table() -> Result<()> 
         &steps,
         |s| matches!(s, MigrationStep::Collation(CollationOperation::Drop { name, .. }) if name == "ci"),
     );
-    let create_collation = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Collation(CollationOperation::Create { collation }) if collation.name == "ci"),
-    );
-    let create_domain = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Domain(DomainOperation::Create { name, .. }) if name == "email"),
-    );
-    let create_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Create { name, .. }) if name == "users"),
-    );
-    assert!(drop_table < drop_domain, "table drops before its domain");
     assert!(
         drop_domain < drop_collation,
         "domain drops before collation"
     );
-    assert!(
-        create_collation < create_domain,
-        "collation recreated first"
-    );
-    assert!(create_domain < create_table, "table recreated last");
 
-    helper.execute_migration(&initial_db, &steps).await?;
-    let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
-    assert_eq!(
-        final_catalog.collations[0].locale.as_deref(),
-        Some("und-u-ks-level1")
-    );
-    let rediff = helper
-        .run_migration_pipeline(&final_catalog, &target_catalog)
-        .await?;
+    let error = helper
+        .apply_error(&initial_db, &steps)
+        .await
+        .expect("dropping the domain must fail while a column uses it");
     assert!(
-        rediff.is_empty(),
-        "re-diff after applying the cascade must be empty, got: {rediff:?}"
+        error.contains("because other objects depend on it"),
+        "{error}"
     );
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM users")
+        .fetch_one(initial_db.pool())
+        .await?;
+    assert_eq!(rows, 1, "the table keeps its rows");
 
     initial_db.cleanup().await;
     target_db.cleanup().await;
@@ -822,11 +806,11 @@ async fn test_column_with_system_collation_round_trips() -> Result<()> {
     Ok(())
 }
 
-/// A table whose column directly uses a collation must drop/recreate around a
-/// collation attribute change — proving the column-level dependency edge feeds
-/// the existing cascade machinery without any cascade-specific code.
+/// A collation attribute change recreates the collation, but never a table
+/// whose column uses it: that would discard the table's rows. The table is
+/// kept, and PostgreSQL rejects the collation's DROP while the column uses it.
 #[tokio::test]
-async fn test_collation_change_cascades_table_with_collated_column() -> Result<()> {
+async fn test_collation_change_never_recreates_table_with_collated_column() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
     let (initial_db, target_db) = helper.setup_migration_test().await;
 
@@ -835,6 +819,9 @@ async fn test_collation_change_cascades_table_with_collated_column() -> Result<(
         .await;
     initial_db
         .execute("CREATE TABLE users (id integer PRIMARY KEY, name text COLLATE ci)")
+        .await;
+    initial_db
+        .execute("INSERT INTO users VALUES (1, 'a')")
         .await;
 
     target_db
@@ -850,45 +837,29 @@ async fn test_collation_change_cascades_table_with_collated_column() -> Result<(
         .run_migration_pipeline(&initial_catalog, &target_catalog)
         .await?;
 
-    let drop_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Drop { name, .. }) if name == "users"),
+    assert!(
+        !steps
+            .iter()
+            .any(|s| matches!(s, MigrationStep::Table(TableOperation::Drop { .. }))),
+        "a kept table must never be recreated, got: {steps:#?}"
     );
-    let drop_collation = position(
+    position(
         &steps,
         |s| matches!(s, MigrationStep::Collation(CollationOperation::Drop { name, .. }) if name == "ci"),
     );
-    let create_collation = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Collation(CollationOperation::Create { collation }) if collation.name == "ci"),
-    );
-    let create_table = position(
-        &steps,
-        |s| matches!(s, MigrationStep::Table(TableOperation::Create { name, .. }) if name == "users"),
-    );
-    assert!(
-        drop_table < drop_collation,
-        "dependent table must drop before the collation"
-    );
-    assert!(drop_collation < create_collation);
-    assert!(
-        create_collation < create_table,
-        "table must be recreated after the collation"
-    );
 
-    helper.execute_migration(&initial_db, &steps).await?;
-    let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
-    assert_eq!(
-        final_catalog.collations[0].locale.as_deref(),
-        Some("und-u-ks-level1")
-    );
-    let rediff = helper
-        .run_migration_pipeline(&final_catalog, &target_catalog)
-        .await?;
+    let error = helper
+        .apply_error(&initial_db, &steps)
+        .await
+        .expect("dropping the collation must fail while a column uses it");
     assert!(
-        rediff.is_empty(),
-        "re-diff after applying the cascade must be empty, got: {rediff:?}"
+        error.contains("because other objects depend on it"),
+        "{error}"
     );
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM users")
+        .fetch_one(initial_db.pool())
+        .await?;
+    assert_eq!(rows, 1, "the table keeps its rows");
 
     initial_db.cleanup().await;
     target_db.cleanup().await;

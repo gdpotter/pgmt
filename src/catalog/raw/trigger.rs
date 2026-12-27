@@ -51,6 +51,20 @@ pub struct RawTriggers {
     /// The `pg_depend` edges out of each trigger row: the trigger function, and
     /// whatever its WHEN clause names. `source_oid` is the trigger's OID.
     pub dependencies: Vec<RawReference>,
+    /// The columns of its own table that each trigger names, in `UPDATE OF` or
+    /// its WHEN clause.
+    pub column_dependencies: Vec<RawTriggerColumnDependency>,
+}
+
+/// One column-level `pg_depend` edge (`refobjsubid > 0`) from a trigger to a
+/// column of the table it fires on.
+///
+/// PostgreSQL refuses `ALTER COLUMN ... TYPE` on such a column, so a type change
+/// has to drop and recreate the trigger around it.
+#[derive(Debug, Clone)]
+pub struct RawTriggerColumnDependency {
+    pub trigger_oid: Oid,
+    pub column_name: String,
 }
 
 /// Fetch every trigger on a table, view or materialized view, unresolved and
@@ -62,7 +76,43 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawTriggers> {
     Ok(RawTriggers {
         triggers: fetch_triggers(&mut *conn).await?,
         dependencies: fetch_dependencies(&mut *conn).await?,
+        column_dependencies: fetch_column_dependencies(&mut *conn).await?,
     })
+}
+
+/// The column-level `pg_depend` edges out of every `pg_trigger` row.
+async fn fetch_column_dependencies(
+    conn: &mut PgConnection,
+) -> Result<Vec<RawTriggerColumnDependency>> {
+    // The attnum-to-name correspondence is `pg_attribute`'s alone, so the column
+    // name is resolved here rather than in the converter.
+    let rows = sqlx::query!(
+        r#"
+        SELECT DISTINCT
+            t.oid AS "trigger_oid!",
+            a.attname AS "column_name!"
+        FROM pg_trigger t
+        JOIN pg_depend d
+          ON d.classid = 'pg_trigger'::regclass
+         AND d.objid = t.oid
+         AND d.refclassid = 'pg_class'::regclass
+         AND d.refobjid = t.tgrelid
+        JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = d.refobjsubid
+        WHERE d.refobjsubid > 0
+          AND d.deptype = 'n'
+        ORDER BY t.oid, a.attname
+        "#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| RawTriggerColumnDependency {
+            trigger_oid: row.trigger_oid,
+            column_name: row.column_name,
+        })
+        .collect())
 }
 
 /// The `pg_depend` edges out of every `pg_trigger` row.
@@ -295,6 +345,20 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
         if let Some(dep) = row.dependency(shared) {
             converted.objects[idx].1.depends_on.push(dep);
         }
+    }
+
+    // The columns the trigger names. A column type change cascades through these
+    // edges, since PostgreSQL refuses to retype a column a trigger names.
+    for row in &raw.column_dependencies {
+        let Some(&idx) = kept.get(&row.trigger_oid.0) else {
+            continue;
+        };
+        let trigger = &mut converted.objects[idx].1;
+        trigger.depends_on.push(DbObjectId::Column {
+            schema: trigger.schema.clone(),
+            table: trigger.table_name.clone(),
+            column: row.column_name.clone(),
+        });
     }
 
     for (_, trigger) in &mut converted.objects {

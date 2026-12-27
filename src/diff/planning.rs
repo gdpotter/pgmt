@@ -12,7 +12,8 @@
 //! `forward_deps` (reversed for drops) with a step-declared fallback where the
 //! catalog is silent, plus the synthetic rules (drop-before-create,
 //! namespace-slot collisions, create-before-alter, same-id ALTER chains,
-//! routine-overload drop-before-create, extensions-first). [`annotate`] adds
+//! routine-overload drop-before-create, extensions-first, and an ALTER TABLE
+//! that stops referencing an object before that object's drop). [`annotate`] adds
 //! one edge no catalog records — an `ALTER SEQUENCE … OWNED BY` step follows
 //! its owning table — and drops the relationship-provider edges (a relationship
 //! step shares its object's id but does not PROVIDE the object).
@@ -20,7 +21,8 @@
 use crate::catalog::Catalog;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::is_system_schema;
-use crate::diff::operations::{MigrationStep, OperationKind};
+use crate::diff::cascade::is_default_dependency;
+use crate::diff::operations::{ColumnAction, MigrationStep, OperationKind, TableOperation};
 use crate::diff::{grants, namespace};
 use crate::render::TxRequirement;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +59,91 @@ fn resolve_for_ordering(dep: &DbObjectId) -> DbObjectId {
     }
 }
 
+/// The objects an `ALTER TABLE` step stops referencing, which must therefore
+/// still exist when it runs: it goes before their drops, and does not wait on
+/// their recreates.
+///
+/// - `DROP COLUMN` releases everything the column depended on that its
+///   replacement, if any, does not.
+/// - `DROP DEFAULT` releases the routines and sequences the old default used,
+///   even when a later `SET DEFAULT` takes them up again. That is how a default
+///   is lifted across the recreate of a routine it calls.
+/// - `SET DEFAULT` releases the routines and sequences of the old default that
+///   the new one no longer uses.
+/// - `ALTER COLUMN ... TYPE` releases the old type and collation the new
+///   column no longer uses.
+fn released_dependencies(
+    step: &MigrationStep,
+    old_catalog: &Catalog,
+    new_catalog: &Catalog,
+) -> BTreeSet<DbObjectId> {
+    let mut released = BTreeSet::new();
+    let MigrationStep::Table(TableOperation::Alter {
+        schema,
+        name,
+        actions,
+    }) = step
+    else {
+        return released;
+    };
+    let Some(old_table) = old_catalog.find_table(schema, name) else {
+        return released;
+    };
+    let new_table = new_catalog.find_table(schema, name);
+    let old_column = |column: &str| old_table.columns.iter().find(|c| c.name == column);
+    let new_deps = |column: &str| -> Vec<DbObjectId> {
+        new_table
+            .and_then(|t| t.columns.iter().find(|c| c.name == column))
+            .map(|c| c.depends_on.clone())
+            .unwrap_or_default()
+    };
+
+    for action in actions {
+        match action {
+            ColumnAction::Drop { name: column } => {
+                if let Some(old) = old_column(column) {
+                    let kept = new_deps(column);
+                    released.extend(old.depends_on.iter().filter(|d| !kept.contains(d)).cloned());
+                }
+            }
+            ColumnAction::DropDefault { name: column } => {
+                if let Some(old) = old_column(column) {
+                    released.extend(
+                        old.depends_on
+                            .iter()
+                            .filter(|d| is_default_dependency(d))
+                            .cloned(),
+                    );
+                }
+            }
+            ColumnAction::SetDefault { name: column, .. } => {
+                if let Some(old) = old_column(column) {
+                    let kept = new_deps(column);
+                    released.extend(
+                        old.depends_on
+                            .iter()
+                            .filter(|d| is_default_dependency(d) && !kept.contains(d))
+                            .cloned(),
+                    );
+                }
+            }
+            ColumnAction::AlterType { name: column, .. } => {
+                if let Some(old) = old_column(column) {
+                    let kept = new_deps(column);
+                    released.extend(
+                        old.depends_on
+                            .iter()
+                            .filter(|d| !is_default_dependency(d) && !kept.contains(d))
+                            .cloned(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    released
+}
+
 /// The shared ordering edge rules, computed once over `steps`.
 ///
 /// Returns directed edges as `(before_idx, after_idx)` index pairs — `before`
@@ -87,6 +174,16 @@ fn collect_edges(
 
     for (i, step) in steps.iter().enumerate() {
         let is_drop = step.operation_kind() == OperationKind::Drop;
+        let released = released_dependencies(step, old_catalog, new_catalog);
+
+        // A step that stops referencing an object runs while it still exists.
+        for dep in &released {
+            for &dep_i in id_to_indices.get(dep).into_iter().flatten() {
+                if steps[dep_i].operation_kind() == OperationKind::Drop {
+                    edges.push((i, dep_i));
+                }
+            }
+        }
 
         if let DbObjectId::Comment { object_id } = &step.id() {
             // Comments attach after the step that creates/alters their object.
@@ -123,6 +220,11 @@ fn collect_edges(
         // Process catalog dependencies (use reversed edges for drops)
         if let Some(deps) = catalog_deps {
             for dep in deps {
+                // What this step releases it must not wait for: it runs
+                // before that object's drop, so before its recreate too.
+                if !is_drop && released.contains(dep) {
+                    continue;
+                }
                 // Resolve Column dependencies to their parent Table for ordering
                 let resolved_dep = resolve_for_ordering(dep);
                 if let Some(indices) = id_to_indices.get(&resolved_dep) {
