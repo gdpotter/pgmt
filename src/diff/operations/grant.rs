@@ -43,19 +43,6 @@ pub struct ColumnGrants {
     pub rep_id: String,
 }
 
-impl ColumnGrants {
-    /// The `(schema, name)` of the owning relation. The relation is always a
-    /// table or view (the only relations with grantable columns).
-    pub fn relation_schema_and_name(&self) -> (String, String) {
-        match &self.relation {
-            DbObjectId::Table { schema, name } | DbObjectId::View { schema, name } => {
-                (schema.clone(), name.clone())
-            }
-            other => unreachable!("column grant relation must be a table or view, got {other}"),
-        }
-    }
-}
-
 impl GrantOperation {
     pub fn operation_kind(&self) -> OperationKind {
         match self {

@@ -24,228 +24,21 @@ pub enum OutputFormat {
     Text,
 }
 
-/// JSON-serializable representation of a DbObjectId
-#[derive(Debug, Serialize)]
-#[serde(tag = "type")]
-pub enum ObjectIdJson {
-    Schema {
-        name: String,
-    },
-    Table {
-        schema: String,
-        name: String,
-    },
-    View {
-        schema: String,
-        name: String,
-    },
-    Type {
-        schema: String,
-        name: String,
-    },
-    Domain {
-        schema: String,
-        name: String,
-    },
-    Function {
-        schema: String,
-        name: String,
-        arguments: String,
-    },
-    Procedure {
-        schema: String,
-        name: String,
-        arguments: String,
-    },
-    Sequence {
-        schema: String,
-        name: String,
-    },
-    Index {
-        schema: String,
-        name: String,
-    },
-    Constraint {
-        schema: String,
-        table: String,
-        name: String,
-    },
-    Trigger {
-        schema: String,
-        table: String,
-        name: String,
-    },
-    Policy {
-        schema: String,
-        table: String,
-        name: String,
-    },
-    Extension {
-        name: String,
-    },
-    Aggregate {
-        schema: String,
-        name: String,
-        arguments: String,
-    },
-    Operator {
-        schema: String,
-        name: String,
-        arguments: String,
-    },
-    Cast {
-        source: String,
-        target: String,
-    },
-    Collation {
-        schema: String,
-        name: String,
-    },
-    Grant {
-        id: String,
-    },
-    Comment {
-        object_id: Box<ObjectIdJson>,
-    },
-    Column {
-        schema: String,
-        table: String,
-        column: String,
-    },
-}
-
-impl From<&DbObjectId> for ObjectIdJson {
-    fn from(id: &DbObjectId) -> Self {
-        match id {
-            DbObjectId::Schema { name } => ObjectIdJson::Schema { name: name.clone() },
-            DbObjectId::Table { schema, name } => ObjectIdJson::Table {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::View { schema, name } => ObjectIdJson::View {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Type { schema, name } => ObjectIdJson::Type {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Domain { schema, name } => ObjectIdJson::Domain {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Function {
-                schema,
-                name,
-                arguments,
-            } => ObjectIdJson::Function {
-                schema: schema.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            },
-            DbObjectId::Procedure {
-                schema,
-                name,
-                arguments,
-            } => ObjectIdJson::Procedure {
-                schema: schema.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            },
-            DbObjectId::Sequence { schema, name } => ObjectIdJson::Sequence {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Index { schema, name } => ObjectIdJson::Index {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Constraint {
-                schema,
-                table,
-                name,
-            } => ObjectIdJson::Constraint {
-                schema: schema.clone(),
-                table: table.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Trigger {
-                schema,
-                table,
-                name,
-            } => ObjectIdJson::Trigger {
-                schema: schema.clone(),
-                table: table.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Policy {
-                schema,
-                table,
-                name,
-            } => ObjectIdJson::Policy {
-                schema: schema.clone(),
-                table: table.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Extension { name } => ObjectIdJson::Extension { name: name.clone() },
-            DbObjectId::Aggregate {
-                schema,
-                name,
-                arguments,
-            } => ObjectIdJson::Aggregate {
-                schema: schema.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            },
-            DbObjectId::Operator {
-                schema,
-                name,
-                arguments,
-            } => ObjectIdJson::Operator {
-                schema: schema.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            },
-            DbObjectId::Cast { source, target } => ObjectIdJson::Cast {
-                source: source.clone(),
-                target: target.clone(),
-            },
-            DbObjectId::Collation { schema, name } => ObjectIdJson::Collation {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-            DbObjectId::Grant { id } => ObjectIdJson::Grant { id: id.clone() },
-            DbObjectId::Comment { object_id } => ObjectIdJson::Comment {
-                object_id: Box::new(ObjectIdJson::from(object_id.as_ref())),
-            },
-            DbObjectId::Column {
-                schema,
-                table,
-                column,
-            } => ObjectIdJson::Column {
-                schema: schema.clone(),
-                table: table.clone(),
-                column: column.clone(),
-            },
-        }
-    }
-}
-
 /// Information about a single object's dependencies
 #[derive(Debug, Serialize)]
 pub struct ObjectDependencyInfo {
-    pub id: ObjectIdJson,
+    pub id: DbObjectId,
     pub source_file: Option<String>,
-    pub intrinsic_dependencies: Vec<ObjectIdJson>,
-    pub augmented_dependencies: Vec<ObjectIdJson>,
-    pub all_dependencies: Vec<ObjectIdJson>,
+    pub intrinsic_dependencies: Vec<DbObjectId>,
+    pub augmented_dependencies: Vec<DbObjectId>,
+    pub all_dependencies: Vec<DbObjectId>,
 }
 
 /// Complete dependency report
 #[derive(Debug, Serialize)]
 pub struct DependencyReport {
     pub objects: Vec<ObjectDependencyInfo>,
-    pub file_mappings: BTreeMap<String, Vec<ObjectIdJson>>,
+    pub file_mappings: BTreeMap<String, Vec<DbObjectId>>,
     pub file_dependencies: BTreeMap<String, Vec<String>>,
 }
 
@@ -319,11 +112,11 @@ pub async fn cmd_debug_dependencies(
         }
 
         objects.push(ObjectDependencyInfo {
-            id: ObjectIdJson::from(object_id),
+            id: object_id.clone(),
             source_file,
-            intrinsic_dependencies: intrinsic_deps.iter().map(ObjectIdJson::from).collect(),
-            augmented_dependencies: augmented_deps.iter().map(ObjectIdJson::from).collect(),
-            all_dependencies: all_deps.iter().map(|d| ObjectIdJson::from(*d)).collect(),
+            intrinsic_dependencies: intrinsic_deps.clone(),
+            all_dependencies: all_deps.into_iter().cloned().collect(),
+            augmented_dependencies: augmented_deps,
         });
     }
 
@@ -348,25 +141,17 @@ pub async fn cmd_debug_dependencies(
             .unwrap_or_default();
 
         objects.push(ObjectDependencyInfo {
-            id: ObjectIdJson::from(object_id),
+            id: object_id.clone(),
             source_file: Some(file_path.clone()),
             intrinsic_dependencies: vec![],
-            augmented_dependencies: augmented_deps.iter().map(ObjectIdJson::from).collect(),
-            all_dependencies: augmented_deps.iter().map(ObjectIdJson::from).collect(),
+            augmented_dependencies: augmented_deps.clone(),
+            all_dependencies: augmented_deps,
         });
     }
 
-    // Build file mappings
-    let file_mappings: BTreeMap<String, Vec<ObjectIdJson>> = processed
-        .file_mapping
-        .file_objects
-        .iter()
-        .map(|(path, objs)| (path.clone(), objs.iter().map(ObjectIdJson::from).collect()))
-        .collect();
-
     let report = DependencyReport {
         objects,
-        file_mappings,
+        file_mappings: processed.file_mapping.file_objects,
         file_dependencies: processed.file_dependencies,
     };
 
@@ -449,78 +234,94 @@ fn print_text_report(report: &DependencyReport) {
     }
 }
 
-/// Format an ObjectIdJson for display
-fn format_object_id(obj: &ObjectIdJson) -> String {
-    match obj {
-        ObjectIdJson::Schema { name } => format!("Schema: {}", name),
-        ObjectIdJson::Table { schema, name } => format!("Table: {}.{}", schema, name),
-        ObjectIdJson::View { schema, name } => format!("View: {}.{}", schema, name),
-        ObjectIdJson::Type { schema, name } => format!("Type: {}.{}", schema, name),
-        ObjectIdJson::Domain { schema, name } => format!("Domain: {}.{}", schema, name),
-        ObjectIdJson::Function {
-            schema,
-            name,
-            arguments,
-        } => {
-            format!("Function: {}.{}({})", schema, name, arguments)
-        }
-        ObjectIdJson::Procedure {
-            schema,
-            name,
-            arguments,
-        } => {
-            format!("Procedure: {}.{}({})", schema, name, arguments)
-        }
-        ObjectIdJson::Sequence { schema, name } => format!("Sequence: {}.{}", schema, name),
-        ObjectIdJson::Index { schema, name } => format!("Index: {}.{}", schema, name),
-        ObjectIdJson::Constraint {
-            schema,
-            table,
-            name,
-        } => {
-            format!("Constraint: {}.{}.{}", schema, table, name)
-        }
-        ObjectIdJson::Trigger {
-            schema,
-            table,
-            name,
-        } => {
-            format!("Trigger: {}.{}.{}", schema, table, name)
-        }
-        ObjectIdJson::Policy {
-            schema,
-            table,
-            name,
-        } => {
-            format!("Policy: {}.{}.{}", schema, table, name)
-        }
-        ObjectIdJson::Extension { name } => format!("Extension: {}", name),
-        ObjectIdJson::Aggregate {
-            schema,
-            name,
-            arguments,
-        } => {
-            format!("Aggregate: {}.{}({})", schema, name, arguments)
-        }
-        ObjectIdJson::Operator {
-            schema,
-            name,
-            arguments,
-        } => {
-            format!("Operator: {}.{}({})", schema, name, arguments)
-        }
-        ObjectIdJson::Cast { source, target } => format!("Cast: ({} AS {})", source, target),
-        ObjectIdJson::Collation { schema, name } => format!("Collation: {}.{}", schema, name),
-        ObjectIdJson::Grant { id } => format!("Grant: {}", id),
-        ObjectIdJson::Comment { object_id } => {
-            format!("Comment on {}", format_object_id(object_id))
-        }
-        ObjectIdJson::Column {
-            schema,
-            table,
-            column,
-        } => {
-            format!("Column: {}.{}.{}", schema, table, column)
+/// An object as the text report shows it, such as `Table: app.users`.
+fn format_object_id(id: &DbObjectId) -> String {
+    if let DbObjectId::Comment { object_id } = id {
+        return format!("Comment on {}", format_object_id(object_id));
+    }
+    let text = id.to_string();
+    let (kind, rest) = text.split_at(id.kind().len());
+    let (initial, letters) = kind.split_at(1);
+    format!("{}{letters}:{rest}", initial.to_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scripts read the JSON, so a kind's name and fields are part of the
+    /// command's contract.
+    #[test]
+    fn test_object_id_output() {
+        let s = str::to_string;
+        let table = DbObjectId::Table {
+            schema: s("app"),
+            name: s("t"),
+        };
+        let cases = [
+            (
+                DbObjectId::Schema { name: s("app") },
+                r#"{"type":"Schema","name":"app"}"#,
+                "Schema: app",
+            ),
+            (
+                table.clone(),
+                r#"{"type":"Table","schema":"app","name":"t"}"#,
+                "Table: app.t",
+            ),
+            (
+                DbObjectId::Function {
+                    schema: s("app"),
+                    name: s("f"),
+                    arguments: s("a integer"),
+                },
+                r#"{"type":"Function","schema":"app","name":"f","arguments":"a integer"}"#,
+                "Function: app.f(a integer)",
+            ),
+            (
+                DbObjectId::Constraint {
+                    schema: s("app"),
+                    table: s("t"),
+                    name: s("c"),
+                },
+                r#"{"type":"Constraint","schema":"app","table":"t","name":"c"}"#,
+                "Constraint: app.t.c",
+            ),
+            (
+                DbObjectId::Column {
+                    schema: s("app"),
+                    table: s("t"),
+                    column: s("x"),
+                },
+                r#"{"type":"Column","schema":"app","table":"t","column":"x"}"#,
+                "Column: app.t.x",
+            ),
+            (
+                DbObjectId::Cast {
+                    source: s("text"),
+                    target: s("app.ty"),
+                },
+                r#"{"type":"Cast","source":"text","target":"app.ty"}"#,
+                "Cast: (text AS app.ty)",
+            ),
+            (
+                DbObjectId::Grant {
+                    id: s("r@table:app.t"),
+                },
+                r#"{"type":"Grant","id":"r@table:app.t"}"#,
+                "Grant: r@table:app.t",
+            ),
+            (
+                DbObjectId::Comment {
+                    object_id: Box::new(table),
+                },
+                r#"{"type":"Comment","object_id":{"type":"Table","schema":"app","name":"t"}}"#,
+                "Comment on Table: app.t",
+            ),
+        ];
+        for (id, json, text) in cases {
+            assert_eq!(serde_json::to_string(&id).unwrap(), json);
+            assert_eq!(format_object_id(&id), text);
         }
     }
 }

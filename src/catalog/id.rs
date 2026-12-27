@@ -1,7 +1,12 @@
+use serde::Serialize;
 use std::fmt;
 
 /// A globally unique identifier for any database object in pgmt.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// `pgmt debug dependencies --format json` prints it as is, so renaming a
+/// variant or field changes that output.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(tag = "type")]
 pub enum DbObjectId {
     Schema {
         name: String,

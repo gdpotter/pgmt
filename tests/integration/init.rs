@@ -1,8 +1,11 @@
 use anyhow::Result;
+use pgmt::catalog::Catalog;
 use pgmt::commands::init::import::ImportSource;
 use pgmt::commands::init::{BaselineCreationConfig, InitOptions, ObjectManagementConfig};
-use pgmt::config::types::Directories;
+use pgmt::config::types::{Directories, Objects};
+use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
 use pgmt::prompts::ShadowDatabaseInput;
+use pgmt::schema_generator::{SchemaGenerator, SchemaGeneratorConfig};
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -1189,6 +1192,108 @@ async fn test_init_comprehensive_schema_import() -> Result<()> {
             "extensions.sql should contain btree_gist (required for exclusion constraints)"
         );
 
+        Ok(())
+    })
+    .await
+}
+
+/// What belongs to an object is written to its file, and the files build the
+/// same schema again.
+#[tokio::test]
+async fn test_generated_files_keep_each_object_together() -> Result<()> {
+    with_test_db(async |db| {
+        for sql in [
+            "CREATE SCHEMA app",
+            "CREATE TYPE app.status AS ENUM ('on', 'off')",
+            "CREATE DOMAIN app.amount AS int CHECK (VALUE > 0)",
+            "CREATE TABLE app.t (id serial PRIMARY KEY, s app.status, a app.amount)",
+            "CREATE INDEX t_s ON app.t (s)",
+            "CREATE VIEW app.v AS SELECT id, s FROM app.t",
+            "CREATE FUNCTION app.f(x int) RETURNS int LANGUAGE sql AS 'SELECT x'",
+            "CREATE SEQUENCE app.counter",
+            "GRANT USAGE ON TYPE app.status TO pg_monitor",
+            "GRANT USAGE ON DOMAIN app.amount TO pg_monitor",
+            "GRANT SELECT (id) ON app.v TO pg_monitor",
+            "GRANT SELECT (s) ON app.t TO pg_monitor",
+            "GRANT EXECUTE ON FUNCTION app.f(int) TO pg_monitor",
+            "GRANT USAGE ON SEQUENCE app.counter TO pg_monitor",
+            "GRANT USAGE ON SEQUENCE app.t_id_seq TO pg_monitor",
+            "COMMENT ON TYPE app.status IS 'a status'",
+            "COMMENT ON COLUMN app.v.id IS 'the id'",
+            "COMMENT ON INDEX app.t_s IS 'an index'",
+        ] {
+            db.execute(sql).await;
+        }
+        let catalog = Catalog::load_unfiltered(db.pool()).await?;
+
+        let dir = TempDir::new()?;
+        SchemaGenerator::new(
+            catalog.clone(),
+            dir.path().to_path_buf(),
+            SchemaGeneratorConfig::default(),
+        )
+        .generate_files()?;
+
+        let expected = [
+            (
+                "app/types/status.sql",
+                vec!["GRANT USAGE ON TYPE", "COMMENT ON TYPE"],
+            ),
+            ("app/domains/amount.sql", vec!["GRANT USAGE ON DOMAIN"]),
+            ("app/views/v.sql", vec!["GRANT SELECT", "COMMENT ON COLUMN"]),
+            ("app/functions/f.sql", vec!["GRANT EXECUTE"]),
+            ("app/sequences/counter.sql", vec!["GRANT USAGE ON SEQUENCE"]),
+            (
+                "app/tables/t.sql",
+                vec![
+                    "GRANT SELECT",
+                    "GRANT USAGE ON SEQUENCE",
+                    "COMMENT ON INDEX",
+                ],
+            ),
+            ("schemas.sql", vec!["CREATE SCHEMA"]),
+        ];
+        let mut files = Vec::new();
+        let mut directories = vec![dir.path().to_path_buf()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else {
+                    let relative = path.strip_prefix(dir.path())?;
+                    files.push(relative.to_string_lossy().to_string());
+                }
+            }
+        }
+        files.sort();
+        let mut expected_files: Vec<_> = expected.iter().map(|(f, _)| f.to_string()).collect();
+        expected_files.sort();
+        assert_eq!(files, expected_files);
+        for (file, statements) in expected {
+            let content = fs::read_to_string(dir.path().join(file))?;
+            for statement in statements {
+                assert!(
+                    content.contains(statement),
+                    "{file} lacks {statement}: {content}"
+                );
+            }
+        }
+
+        let rebuilt = SchemaProcessor::new(
+            db.pool().clone(),
+            SchemaProcessorConfig {
+                clean_before_apply: true,
+                objects: Objects::default(),
+            },
+        )
+        .process_schema_directory(dir.path())
+        .await?;
+        let steps = pgmt::diff::plan(&catalog, &rebuilt.catalog)?;
+        assert!(
+            steps.is_empty(),
+            "the files differ from the schema: {steps:#?}"
+        );
         Ok(())
     })
     .await

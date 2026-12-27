@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dropping a table together with something its row-level security policies use, such as a sequence, now works, as does dropping two tables whose policies read each other. The migration now includes a `DROP POLICY` for each policy on a dropped table.
 - Changing a function, type, or other object that a domain's default or `CHECK` uses no longer fails while a table uses the domain. The migration tried to drop and recreate the domain, which Postgres rejected with `cannot drop type ... because other objects depend on it`. It now drops only the default or constraint and adds it again afterwards. Adding a constraint to a domain makes Postgres check the existing rows of every table that uses it.
 - Turning a column that has a default into a generated column now works. The migration dropped and re-added the column, then tried to drop its old default, and Postgres rejected that with `column "..." of relation "..." is a generated column`.
+- `pgmt init` writes a grant to the file of the type, domain or view it is on. Grants on types and domains went to separate `types.sql` and `domains.sql` files, and column grants on a view went under `tables/`.
 
 ## 0.6.7 - 2026-11-25
 
