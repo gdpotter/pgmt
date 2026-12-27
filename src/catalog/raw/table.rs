@@ -3,11 +3,10 @@
 //! The fetches keep the OIDs and attnums the converter resolves with, plus the
 //! outputs of the server-side functions that cannot be computed in Rust:
 //! `format_type` for a column's rendered type, `pg_get_expr` for defaults and
-//! generation expressions, `pg_get_function_identity_arguments` for the
-//! routines a column's expression calls, and the aggregated column list of a
-//! primary key. Everything else — schema-name resolution, extension-ownership
-//! and system-schema exclusion, type classification, dependency derivation,
-//! comment attachment — happens in the converter, where the OIDs die.
+//! generation expressions, and the aggregated column list of a primary key.
+//! Everything else — schema-name resolution, extension-ownership and
+//! system-schema exclusion, type classification, dependency derivation, comment
+//! attachment — happens in the converter, where the OIDs die.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
@@ -15,6 +14,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::info;
 
+use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{SharedCatalog, class};
@@ -72,34 +72,12 @@ pub struct RawPrimaryKey {
     pub columns: Vec<String>,
 }
 
-/// A sequence a column's default draws from (the `SERIAL` / `nextval` edge).
-#[derive(Debug, Clone)]
-pub struct RawColumnSequenceDependency {
-    pub attrelid: Oid,
-    pub attnum: i32,
-    pub sequence_namespace: Oid,
-    pub sequence_name: String,
-}
-
-/// A routine a column's default or generation expression calls.
-#[derive(Debug, Clone)]
-pub struct RawColumnFunctionDependency {
-    pub attrelid: Oid,
-    pub attnum: i32,
-    pub function_oid: Oid,
-    pub function_namespace: Oid,
-    pub function_name: String,
-    pub function_args: String,
-}
-
 /// Everything the table converter reads out of `pg_catalog`.
 #[derive(Debug, Clone, Default)]
 pub struct RawTables {
     pub tables: Vec<RawTable>,
     pub columns: Vec<RawColumn>,
     pub primary_keys: Vec<RawPrimaryKey>,
-    pub sequence_dependencies: Vec<RawColumnSequenceDependency>,
-    pub function_dependencies: Vec<RawColumnFunctionDependency>,
 }
 
 /// A converted table, still beside the OIDs the comment pass addresses it by.
@@ -116,8 +94,8 @@ pub struct ConvertedTable {
     pub primary_key_oid: Option<Oid>,
 }
 
-/// Fetch every table, column, primary key and column-expression dependency in
-/// the database, unresolved and unfiltered.
+/// Fetch every table, column and primary key in the database, unresolved and
+/// unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawTables> {
     info!("Fetching tables...");
     let tables = fetch_tables(&mut *conn).await?;
@@ -125,17 +103,11 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawTables> {
     let columns = fetch_columns(&mut *conn).await?;
     info!("Fetching primary keys...");
     let primary_keys = fetch_primary_keys(&mut *conn).await?;
-    info!("Fetching table sequence dependencies...");
-    let sequence_dependencies = fetch_sequence_dependencies(&mut *conn).await?;
-    info!("Fetching table function dependencies...");
-    let function_dependencies = fetch_function_dependencies(&mut *conn).await?;
 
     Ok(RawTables {
         tables,
         columns,
         primary_keys,
-        sequence_dependencies,
-        function_dependencies,
     })
 }
 
@@ -279,9 +251,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         });
     }
 
-    let sequence_deps = sequence_dependencies(raw, shared);
-    let function_deps = function_dependencies(raw, shared);
-
     for row in &raw.columns {
         let Some(&idx) = kept.get(&row.attrelid.0) else {
             continue;
@@ -292,12 +261,23 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         if let Some(dep) = resolved.as_ref().and_then(|t| t.dependency()) {
             depends_on.push(dep);
         }
-        if let Some(functions) = function_deps.get(&(row.attrelid.0, row.attnum)) {
-            depends_on.extend(functions.iter().cloned());
-        }
-        if let Some(sequences) = sequence_deps.get(&(row.attrelid.0, row.attnum)) {
-            depends_on.extend(sequences.iter().cloned());
-        }
+
+        // A DEFAULT can only name its own table through a constant such as
+        // `'t'::regclass`, and a generation expression reads its own columns;
+        // neither is a dependency on anything else.
+        let own = &converted.objects[idx].table;
+        let mut expression_depends_on =
+            shared.column_references(class::PG_ATTRDEF, row.attrelid, row.attnum);
+        expression_depends_on.retain(|dep| match dep {
+            DbObjectId::Table { schema, name }
+            | DbObjectId::Column {
+                schema,
+                table: name,
+                ..
+            } => (schema, name) != (&own.schema, &own.name),
+            _ => true,
+        });
+        dedup_preserving_order(&mut expression_depends_on);
 
         // A user-defined type is rendered schema-qualified; a built-in or an
         // extension-provided one keeps the server's rendering (extension types
@@ -355,6 +335,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             collation,
             comment: None,
             depends_on,
+            expression_depends_on,
         });
         converted.objects[idx].column_attnums.push(row.attnum);
     }
@@ -381,62 +362,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         .sort_by(|a, b| (&a.table.schema, &a.table.name).cmp(&(&b.table.schema, &b.table.name)));
 
     Ok(converted)
-}
-
-/// The sequence dependency of each column default that draws from one, keyed by
-/// `(table OID, attnum)`.
-fn sequence_dependencies(
-    raw: &RawTables,
-    shared: &SharedCatalog,
-) -> BTreeMap<(u32, i32), Vec<DbObjectId>> {
-    let mut by_column: BTreeMap<(u32, i32), Vec<DbObjectId>> = BTreeMap::new();
-    for row in &raw.sequence_dependencies {
-        let Some(schema) = shared.namespaces.name(row.sequence_namespace) else {
-            continue;
-        };
-        by_column
-            .entry((row.attrelid.0, row.attnum))
-            .or_default()
-            .push(DbObjectId::Sequence {
-                schema: schema.to_string(),
-                name: row.sequence_name.clone(),
-            });
-    }
-    by_column
-}
-
-/// The routine dependencies of each column default or generation expression,
-/// keyed by `(table OID, attnum)`. An extension-provided routine is depended on
-/// through its extension.
-fn function_dependencies(
-    raw: &RawTables,
-    shared: &SharedCatalog,
-) -> BTreeMap<(u32, i32), Vec<DbObjectId>> {
-    let mut by_column: BTreeMap<(u32, i32), Vec<DbObjectId>> = BTreeMap::new();
-    for row in &raw.function_dependencies {
-        let Some(schema) = shared.namespaces.name(row.function_namespace) else {
-            continue;
-        };
-        if is_system_schema(schema) {
-            continue;
-        }
-
-        let dependency = match shared.extensions.owner(class::PG_PROC, row.function_oid) {
-            Some(extension) => DbObjectId::Extension {
-                name: extension.to_string(),
-            },
-            None => DbObjectId::Function {
-                schema: schema.to_string(),
-                name: row.function_name.clone(),
-                arguments: row.function_args.clone(),
-            },
-        };
-        by_column
-            .entry((row.attrelid.0, row.attnum))
-            .or_default()
-            .push(dependency);
-    }
-    by_column
 }
 
 async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
@@ -549,97 +474,6 @@ async fn fetch_primary_keys(conn: &mut PgConnection) -> Result<Vec<RawPrimaryKey
             conrelid: row.conrelid,
             name: row.name,
             columns: row.columns,
-        })
-        .collect())
-}
-
-async fn fetch_sequence_dependencies(
-    conn: &mut PgConnection,
-) -> Result<Vec<RawColumnSequenceDependency>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            a.attrelid AS "attrelid!",
-            a.attnum AS "attnum!",
-            seq.relnamespace AS "sequence_namespace!",
-            seq.relname AS "sequence_name!"
-        FROM pg_depend d
-        JOIN pg_attrdef ad ON d.objid = ad.oid
-        JOIN pg_attribute a ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-        JOIN pg_class seq ON d.refobjid = seq.oid
-        WHERE d.refclassid = 'pg_class'::regclass
-          AND seq.relkind = 'S'
-        ORDER BY a.attrelid, a.attnum, seq.relnamespace, seq.relname
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawColumnSequenceDependency {
-            attrelid: row.attrelid,
-            attnum: row.attnum as i32,
-            sequence_namespace: row.sequence_namespace,
-            sequence_name: row.sequence_name,
-        })
-        .collect())
-}
-
-async fn fetch_function_dependencies(
-    conn: &mut PgConnection,
-) -> Result<Vec<RawColumnFunctionDependency>> {
-    // PostgreSQL records the routines a column expression calls differently by
-    // version: from v15 the edge hangs off the `pg_attrdef` entry as a NORMAL
-    // dependency, before that off the column itself as an AUTO dependency.
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT
-            a.attrelid AS "attrelid!",
-            a.attnum AS "attnum!",
-            pf.oid AS "function_oid!",
-            pf.pronamespace AS "function_namespace!",
-            pf.proname AS "function_name!",
-            pg_catalog.pg_get_function_identity_arguments(pf.oid) AS "function_args!"
-        FROM pg_depend d
-        JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND d.objid = ad.oid
-        JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
-        JOIN pg_proc pf ON d.refclassid = 'pg_proc'::regclass AND d.refobjid = pf.oid
-        WHERE (a.attgenerated = 's' OR a.atthasdef = true)
-          AND d.deptype = 'n'
-
-        UNION ALL
-
-        SELECT DISTINCT
-            a.attrelid AS "attrelid!",
-            a.attnum AS "attnum!",
-            pf.oid AS "function_oid!",
-            pf.pronamespace AS "function_namespace!",
-            pf.proname AS "function_name!",
-            pg_catalog.pg_get_function_identity_arguments(pf.oid) AS "function_args!"
-        FROM pg_depend d
-        JOIN pg_attribute a ON d.classid = 'pg_class'::regclass
-                             AND d.objid = a.attrelid
-                             AND d.objsubid = a.attnum
-        JOIN pg_proc pf ON d.refclassid = 'pg_proc'::regclass AND d.refobjid = pf.oid
-        WHERE (a.attgenerated = 's' OR a.atthasdef = true)
-          AND d.deptype = 'a'
-
-        ORDER BY 1, 2, 3
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawColumnFunctionDependency {
-            attrelid: row.attrelid,
-            attnum: row.attnum as i32,
-            function_oid: row.function_oid,
-            function_namespace: row.function_namespace,
-            function_name: row.function_name,
-            function_args: row.function_args,
         })
         .collect())
 }

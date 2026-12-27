@@ -185,6 +185,7 @@ mod tests {
                     collation: None,
                     comment: Some("Primary key".to_string()),
                     depends_on: vec![],
+                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "name".to_string(),
@@ -196,6 +197,7 @@ mod tests {
                     collation: None,
                     comment: None,
                     depends_on: vec![],
+                    expression_depends_on: vec![],
                 },
             ],
             None,

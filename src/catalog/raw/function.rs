@@ -79,59 +79,24 @@ pub struct RawFunctionParameter {
     pub mode: Option<String>,
 }
 
-/// One `pg_depend` edge from a routine to an object it references.
-///
-/// PostgreSQL records these only for what a function's *signature* names and,
-/// for `BEGIN ATOMIC` bodies (PostgreSQL 14+), for what the body reads —
-/// including the individual columns. A traditional `$$`-quoted body records
-/// nothing, which is what `-- require:` comments in schema files are for.
-///
-/// The referenced object is identified by the catalog table it lives in, and
-/// only the columns of that catalog are populated.
-#[derive(Debug, Clone)]
-pub struct RawFunctionDependency {
-    pub function_oid: Oid,
-    /// Name of the `pg_catalog` table the reference addresses (`pg_class`,
-    /// `pg_type`, `pg_proc`).
-    pub ref_class: String,
-    pub ref_oid: Oid,
-
-    /// Referenced relation (`pg_class`).
-    pub relation_kind: Option<String>,
-    pub relation_namespace: Option<Oid>,
-    pub relation_name: Option<String>,
-    /// The referenced column's name, when the edge addresses one
-    /// (`refobjsubid > 0`).
-    pub relation_column: Option<String>,
-
-    /// Referenced routine (`pg_proc`).
-    pub routine_namespace: Option<Oid>,
-    pub routine_name: Option<String>,
-    pub routine_args: Option<String>,
-}
-
 /// Everything the function converter reads out of `pg_catalog`.
 #[derive(Debug, Clone, Default)]
 pub struct RawFunctions {
     pub functions: Vec<RawFunction>,
     pub parameters: Vec<RawFunctionParameter>,
-    pub dependencies: Vec<RawFunctionDependency>,
 }
 
-/// Fetch every function and procedure in the database, with their parameters
-/// and dependency edges, unresolved and unfiltered.
+/// Fetch every function and procedure in the database, with their parameters,
+/// unresolved and unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawFunctions> {
     info!("Fetching functions...");
     let functions = fetch_functions(&mut *conn).await?;
     info!("Fetching function parameters...");
     let parameters = fetch_parameters(&mut *conn).await?;
-    info!("Fetching function dependencies...");
-    let dependencies = fetch_dependencies(&mut *conn).await?;
 
     Ok(RawFunctions {
         functions,
         parameters,
-        dependencies,
     })
 }
 
@@ -177,15 +142,12 @@ pub async fn load_with_exclusions(
 /// firewall.
 ///
 /// Routines in a system schema and routines owned by an extension are dropped
-/// here, each recorded with its named reason, along with the parameters and
-/// dependency edges belonging to them.
+/// here, each recorded with its named reason, along with the parameters
+/// belonging to them.
 pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(Oid, Function)>> {
     let namespaces = &shared.namespaces;
     let parameters = parameters_by_function(raw, shared);
 
-    // The routines that survive filtering, by OID, so every dependency row can
-    // be routed to its routine (or dropped with it).
-    let mut kept: BTreeMap<u32, usize> = BTreeMap::new();
     let mut converted: Converted<(Oid, Function)> = Converted::new();
 
     for row in &raw.functions {
@@ -274,7 +236,6 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             depends_on.push(dep);
         }
 
-        kept.insert(row.oid.0, converted.objects.len());
         converted.objects.push((
             row.oid,
             Function {
@@ -306,21 +267,17 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
         ));
     }
 
-    for row in &raw.dependencies {
-        let Some(&idx) = kept.get(&row.function_oid.0) else {
-            continue;
-        };
-        let (_, function) = &mut converted.objects[idx];
+    for (oid, function) in &mut converted.objects {
+        // Parameter defaults and `BEGIN ATOMIC` bodies (PostgreSQL 14+). A
+        // `$$`-quoted body records nothing, which is what `-- require:`
+        // comments in schema files are for.
         let function_id = function.id();
-
-        for dep in dependencies(row, shared) {
-            if dep != function_id {
-                function.depends_on.push(dep);
-            }
-        }
-    }
-
-    for (_, function) in &mut converted.objects {
+        function.depends_on.extend(
+            shared
+                .references(class::PG_PROC, *oid)
+                .into_iter()
+                .filter(|dep| *dep != function_id),
+        );
         // A `BEGIN ATOMIC` body records a referent once per column it reads, and
         // a signature can name one type in several parameters.
         dedup_preserving_order(&mut function.depends_on);
@@ -397,85 +354,6 @@ fn parameter_mode(mode: &str) -> String {
         "t" => "TABLE".to_string(),
         _ => "IN".to_string(),
     }
-}
-
-/// The objects one `pg_depend` edge of a routine depends on: a column-level
-/// edge yields both the column and the relation it belongs to, every other kind
-/// of edge at most one object.
-///
-/// A reference pgmt does not track — a built-in type or routine, a relation kind
-/// that is neither table, view nor sequence — yields nothing.
-fn dependencies(row: &RawFunctionDependency, shared: &SharedCatalog) -> Vec<DbObjectId> {
-    let namespaces = &shared.namespaces;
-    let mut deps = Vec::new();
-
-    if row.ref_class == class::PG_CLASS {
-        let (Some(relkind), Some(schema), Some(name)) = (
-            row.relation_kind.as_deref(),
-            row.relation_namespace.and_then(|ns| namespaces.name(ns)),
-            row.relation_name.clone(),
-        ) else {
-            return deps;
-        };
-        if is_system_schema(schema) {
-            return deps;
-        }
-
-        // A `BEGIN ATOMIC` body records what it reads at column granularity,
-        // which is what lets a dropped column cascade into the routine. The
-        // relation itself is depended on too, for ordering.
-        if let Some(column) = &row.relation_column
-            && matches!(relkind, "r" | "p" | "v" | "m")
-        {
-            deps.push(DbObjectId::Column {
-                schema: schema.to_string(),
-                table: name.clone(),
-                column: column.clone(),
-            });
-        }
-
-        match relkind {
-            "r" | "p" => deps.push(DbObjectId::Table {
-                schema: schema.to_string(),
-                name,
-            }),
-            "v" | "m" => deps.push(DbObjectId::View {
-                schema: schema.to_string(),
-                name,
-            }),
-            "S" => deps.push(DbObjectId::Sequence {
-                schema: schema.to_string(),
-                name,
-            }),
-            _ => {}
-        }
-        return deps;
-    }
-
-    if row.ref_class == class::PG_TYPE {
-        if let Some(dep) = shared
-            .resolve_type(row.ref_oid)
-            .and_then(|t| t.dependency())
-        {
-            deps.push(dep);
-        }
-        return deps;
-    }
-
-    if row.ref_class == class::PG_PROC
-        && let (Some(namespace), Some(name), Some(args)) =
-            (row.routine_namespace, &row.routine_name, &row.routine_args)
-        && let Some(schema) = namespaces.name(namespace)
-        && !is_system_schema(schema)
-    {
-        deps.push(DbObjectId::Function {
-            schema: schema.to_string(),
-            name: name.clone(),
-            arguments: args.clone(),
-        });
-    }
-
-    deps
 }
 
 async fn fetch_functions(conn: &mut PgConnection) -> Result<Vec<RawFunction>> {
@@ -609,72 +487,6 @@ async fn fetch_parameters(conn: &mut PgConnection) -> Result<Vec<RawFunctionPara
             formatted_type: row.formatted_type,
             name: row.name,
             mode: row.mode,
-        })
-        .collect())
-}
-
-async fn fetch_dependencies(conn: &mut PgConnection) -> Result<Vec<RawFunctionDependency>> {
-    // One edge can be recorded once per column of the target that the body
-    // reads, so the rows arrive duplicated; DISTINCT collapses them and the
-    // converter de-duplicates what survives resolution.
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT
-            p.oid AS "function_oid!",
-            refcl.relname AS "ref_class!",
-            d.refobjid AS "ref_oid!",
-
-            cls.relkind::text AS "relation_kind?",
-            cls.relnamespace AS "relation_namespace?",
-            cls.relname AS "relation_name?",
-            cls_attr.attname AS "relation_column?",
-
-            proc.pronamespace AS "routine_namespace?",
-            proc.proname AS "routine_name?",
-            pg_catalog.pg_get_function_identity_arguments(proc.oid) AS "routine_args?"
-
-        FROM pg_proc p
-        JOIN pg_depend d ON d.classid = 'pg_proc'::regclass::oid AND d.objid = p.oid
-        JOIN pg_class refcl ON refcl.oid = d.refclassid
-
-        LEFT JOIN pg_class cls
-          ON d.refclassid = 'pg_class'::regclass::oid
-         AND d.refobjid = cls.oid
-        LEFT JOIN pg_attribute cls_attr
-          ON cls_attr.attrelid = cls.oid
-         AND cls_attr.attnum = d.refobjsubid
-         AND d.refobjsubid > 0
-
-        LEFT JOIN pg_proc proc
-          ON d.refclassid = 'pg_proc'::regclass::oid
-         AND d.refobjid = proc.oid
-
-        WHERE p.prokind != 'a'
-          AND d.deptype = 'n'
-          AND d.refclassid IN (
-            'pg_class'::regclass::oid,
-            'pg_type'::regclass::oid,
-            'pg_proc'::regclass::oid
-          )
-        ORDER BY p.oid, refcl.relname, d.refobjid, cls_attr.attname
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawFunctionDependency {
-            function_oid: row.function_oid,
-            ref_class: row.ref_class,
-            ref_oid: row.ref_oid,
-            relation_kind: row.relation_kind,
-            relation_namespace: row.relation_namespace,
-            relation_name: row.relation_name,
-            relation_column: row.relation_column,
-            routine_namespace: row.routine_namespace,
-            routine_name: row.routine_name,
-            routine_args: row.routine_args,
         })
         .collect())
 }

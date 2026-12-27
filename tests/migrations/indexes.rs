@@ -342,7 +342,6 @@ async fn test_index_cascade_on_type_change() -> Result<()> {
                 "the table is untouched"
             );
 
-            // The plan applies.
             for step in &steps {
                 for rendered in step.to_sql() {
                     initial_db.execute(&rendered.sql).await;

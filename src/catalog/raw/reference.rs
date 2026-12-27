@@ -1,102 +1,311 @@
-//! The one resolution of a `pg_depend` reference edge into a dependency.
+//! What each object's definition references, read once for every kind.
 //!
-//! Several kinds record what their definition names as plain `pg_depend` rows
-//! pointing at `pg_type`, `pg_proc`, `pg_operator` or `pg_opclass` — an index
-//! over an expression, a CHECK constraint calling a function, a domain default
-//! doing the same. The raw fetches differ (the edge originates in a different
-//! catalog table each time), but what a resolved edge *means* does not, so it is
-//! spelled once here.
+//! PostgreSQL records what a definition names as `pg_depend` rows: a view calling
+//! a function, a CHECK using an operator, a DEFAULT casting through an enum. The
+//! rows look the same whichever kind of object they come from, so one query reads
+//! them all and one function turns a row into a dependency. A converter asks for
+//! an object's references by the catalog table and OID they are recorded under;
+//! it has no query of its own, so it can't miss a kind of referent that another
+//! converter handles.
+//!
+//! `pg_depend` isn't the whole answer for every kind. A converter adds the edges
+//! PostgreSQL doesn't record and leaves out the ones pgmt has no use for.
 
+use anyhow::Result;
+use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
+use std::collections::BTreeMap;
+use tracing::info;
 
 use super::exclusion::is_system_schema;
 use super::shared::{SharedCatalog, class};
 use crate::catalog::id::DbObjectId;
 
-/// One `pg_depend` edge from an object to a type, routine, operator or operator
-/// class its definition uses.
+/// One `pg_depend` edge from an object to something its definition names.
 ///
-/// The routine and operator fields are the parts of an identity only `pg_proc` /
-/// `pg_operator` can give; each group is `None` for an edge to any other
-/// catalog.
+/// The names are the parts of a referent's identity only its own catalog table
+/// can give; each group is `None` for an edge to any other catalog.
 #[derive(Debug, Clone)]
 pub struct RawReference {
-    /// The OID of the object the edge originates from, in that object's own
-    /// catalog table.
-    pub source_oid: Oid,
-    /// Name of the `pg_catalog` table the reference addresses (`pg_type`,
-    /// `pg_proc`, `pg_operator`, `pg_opclass`).
+    /// The attnum of the column the edge comes from, or 0 for the object itself.
+    pub source_column: i32,
+    /// Name of the `pg_catalog` table the reference addresses.
     pub ref_class: String,
     pub ref_oid: Oid,
 
+    /// Referenced relation (`pg_class`).
+    pub relation_kind: Option<String>,
+    pub relation_namespace: Option<Oid>,
+    pub relation_name: Option<String>,
+    /// The referenced column, when the edge addresses one (`refobjsubid > 0`).
+    pub relation_column: Option<String>,
+
     /// Referenced routine (`pg_proc`).
-    pub function_namespace: Option<Oid>,
-    pub function_name: Option<String>,
-    pub function_args: Option<String>,
+    pub routine_kind: Option<String>,
+    pub routine_namespace: Option<Oid>,
+    pub routine_name: Option<String>,
+    pub routine_args: Option<String>,
 
     /// Referenced operator (`pg_operator`). The operand types are already
-    /// rendered by `format_type`; `NONE` stands for an absent operand.
+    /// rendered by `format_type`; `None` stands for an absent operand.
     pub operator_namespace: Option<Oid>,
     pub operator_name: Option<String>,
     pub operator_left_type: Option<String>,
     pub operator_right_type: Option<String>,
+
+    /// Referenced collation (`pg_collation`).
+    pub collation_namespace: Option<Oid>,
+    pub collation_name: Option<String>,
+}
+
+/// Every object's references, by the catalog table and OID they are recorded
+/// under.
+///
+/// Two of those tables have no object of their own, so their rows are filed under
+/// the relation they belong to: a rewrite rule's (`pg_rewrite`) under its view,
+/// and a column default's (`pg_attrdef`) under its table, with the column in
+/// [`RawReference::source_column`].
+#[derive(Debug, Clone, Default)]
+pub struct References {
+    by_source: BTreeMap<(&'static str, u32), Vec<RawReference>>,
+}
+
+impl References {
+    fn of(&self, class: &'static str, oid: Oid) -> &[RawReference] {
+        self.by_source
+            .get(&(class, oid.0))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+impl SharedCatalog {
+    /// What the object's definition depends on, including what each of its
+    /// columns does. Repeats are left in: one referent is recorded once per
+    /// column of it that is read.
+    pub fn references(&self, class: &'static str, oid: Oid) -> Vec<DbObjectId> {
+        self.references
+            .of(class, oid)
+            .iter()
+            .flat_map(|reference| reference.dependencies(self))
+            .collect()
+    }
+
+    /// What one column's definition depends on.
+    pub fn column_references(&self, class: &'static str, oid: Oid, attnum: i32) -> Vec<DbObjectId> {
+        self.references
+            .of(class, oid)
+            .iter()
+            .filter(|reference| reference.source_column == attnum)
+            .flat_map(|reference| reference.dependencies(self))
+            .collect()
+    }
 }
 
 impl RawReference {
-    /// The dependency this edge creates, or `None` when it creates none.
+    /// The dependencies this edge creates: the column and its relation for an
+    /// edge to a column, one object for any other edge, and nothing for a
+    /// referent pgmt doesn't manage (a built-in, an operator class).
     ///
-    /// An extension-provided referent (pg_trgm's `gin_trgm_ops`,
-    /// fuzzystrmatch's `soundex()`, citext) resolves to the extension itself:
-    /// the object is filtered from the catalog, so the dependent must depend on
-    /// what creates it. A built-in type or a `pg_catalog` routine yields
-    /// nothing, and so does an in-database operator class, which is not a
-    /// catalog object of its own.
-    pub fn dependency(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
+    /// An extension-provided referent (pg_trgm's `gin_trgm_ops`, citext) resolves
+    /// to the extension: the object is filtered from the catalog, so the
+    /// dependent must depend on what creates it.
+    fn dependencies(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
         let ref_class = class::intern(&self.ref_class);
         if let Some(extension) =
             ref_class.and_then(|class| shared.extensions.owner(class, self.ref_oid))
         {
-            return Some(DbObjectId::Extension {
+            return vec![DbObjectId::Extension {
                 name: extension.to_string(),
-            });
+            }];
         }
 
         match self.ref_class.as_str() {
+            class::PG_CLASS => self.relation(shared),
             // The shared type map is what classifies a type reference: a
             // reference to an array resolves to its element type, and a domain
-            // is a domain rather than a type. Rebuilding either from a join on
-            // `pg_type` here would give identities no other object's
-            // dependencies use.
+            // is a domain rather than a type.
             class::PG_TYPE => shared
                 .resolve_type(self.ref_oid)
-                .and_then(|referent| referent.dependency()),
-            class::PG_PROC => {
-                let schema = shared.namespaces.name(self.function_namespace?)?;
-                if is_system_schema(schema) {
-                    return None;
-                }
-                Some(DbObjectId::Function {
-                    schema: schema.to_string(),
-                    name: self.function_name.clone()?,
-                    arguments: self.function_args.clone().unwrap_or_default(),
-                })
-            }
-            class::PG_OPERATOR => {
-                let schema = shared.namespaces.name(self.operator_namespace?)?;
-                if is_system_schema(schema) {
-                    return None;
-                }
-                Some(DbObjectId::Operator {
-                    schema: schema.to_string(),
-                    name: self.operator_name.clone()?,
-                    arguments: format!(
-                        "{}, {}",
-                        self.operator_left_type.as_deref().unwrap_or("NONE"),
-                        self.operator_right_type.as_deref().unwrap_or("NONE")
-                    ),
-                })
-            }
-            _ => None,
+                .and_then(|referent| referent.dependency())
+                .into_iter()
+                .collect(),
+            class::PG_PROC => self.routine(shared).into_iter().collect(),
+            class::PG_OPERATOR => self.operator(shared).into_iter().collect(),
+            class::PG_COLLATION => self.collation(shared).into_iter().collect(),
+            _ => Vec::new(),
         }
     }
+
+    fn relation(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
+        let (Some(schema), Some(name)) = (
+            user_schema(shared, self.relation_namespace),
+            self.relation_name.clone(),
+        ) else {
+            return Vec::new();
+        };
+
+        let relation = match self.relation_kind.as_deref() {
+            Some("r" | "p") => DbObjectId::Table {
+                schema: schema.clone(),
+                name: name.clone(),
+            },
+            Some("v" | "m") => DbObjectId::View {
+                schema: schema.clone(),
+                name: name.clone(),
+            },
+            Some("S") => return vec![DbObjectId::Sequence { schema, name }],
+            // An attribute of a composite type, `(value).attribute`.
+            Some("c") => return vec![DbObjectId::Type { schema, name }],
+            _ => return Vec::new(),
+        };
+
+        // The column is what a DROP COLUMN or a type change cascades through;
+        // the relation is what orders the two objects.
+        let column = self
+            .relation_column
+            .clone()
+            .map(|column| DbObjectId::Column {
+                schema,
+                table: name,
+                column,
+            });
+        column.into_iter().chain([relation]).collect()
+    }
+
+    fn routine(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
+        let schema = user_schema(shared, self.routine_namespace)?;
+        let name = self.routine_name.clone()?;
+        let arguments = self.routine_args.clone().unwrap_or_default();
+        Some(match self.routine_kind.as_deref() {
+            Some("a") => DbObjectId::Aggregate {
+                schema,
+                name,
+                arguments,
+            },
+            Some("p") => DbObjectId::Procedure {
+                schema,
+                name,
+                arguments,
+            },
+            _ => DbObjectId::Function {
+                schema,
+                name,
+                arguments,
+            },
+        })
+    }
+
+    fn operator(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
+        Some(DbObjectId::Operator {
+            schema: user_schema(shared, self.operator_namespace)?,
+            name: self.operator_name.clone()?,
+            arguments: format!(
+                "{}, {}",
+                self.operator_left_type.as_deref().unwrap_or("NONE"),
+                self.operator_right_type.as_deref().unwrap_or("NONE")
+            ),
+        })
+    }
+
+    fn collation(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
+        Some(DbObjectId::Collation {
+            schema: user_schema(shared, self.collation_namespace)?,
+            name: self.collation_name.clone()?,
+        })
+    }
+}
+
+/// The name of a schema whose objects pgmt manages, or `None` for a system one.
+fn user_schema(shared: &SharedCatalog, namespace: Option<Oid>) -> Option<String> {
+    let schema = shared.namespaces.name(namespace?)?;
+    (!is_system_schema(schema)).then(|| schema.to_string())
+}
+
+/// Read the references of every object in the database.
+pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
+    info!("Fetching object references...");
+    // Only `deptype = 'n'` rows are references a definition makes. An automatic
+    // ('a') or internal ('i') one mostly points at an object's owner, which is a
+    // dependency in the other direction. The exception is a generated column:
+    // before PostgreSQL 15 what its expression names is recorded as automatic,
+    // under the column itself instead of its `pg_attrdef` row.
+    //
+    // Objects created by initdb have OIDs below 16384 and are never pgmt's.
+    let rows = sqlx::query!(
+        r#"
+        SELECT DISTINCT
+            CASE d.deptype WHEN 'a' THEN 'pg_attrdef' ELSE src.relname::text END AS "source_class!",
+            COALESCE(rw.ev_class, ad.adrelid, d.objid) AS "source_oid!",
+            COALESCE(ad.adnum::integer, d.objsubid) AS "source_column!",
+            ref.relname::text AS "ref_class!",
+            d.refobjid AS "ref_oid!",
+
+            rel.relkind::text AS "relation_kind?",
+            rel.relnamespace AS "relation_namespace?",
+            rel.relname::text AS "relation_name?",
+            att.attname::text AS "relation_column?",
+
+            p.prokind::text AS "routine_kind?",
+            p.pronamespace AS "routine_namespace?",
+            p.proname::text AS "routine_name?",
+            pg_catalog.pg_get_function_identity_arguments(p.oid) AS "routine_args?",
+
+            o.oprnamespace AS "operator_namespace?",
+            o.oprname::text AS "operator_name?",
+            CASE WHEN o.oprleft <> 0 THEN pg_catalog.format_type(o.oprleft, NULL) END AS "operator_left_type?",
+            CASE WHEN o.oprright <> 0 THEN pg_catalog.format_type(o.oprright, NULL) END AS "operator_right_type?",
+
+            coll.collnamespace AS "collation_namespace?",
+            coll.collname::text AS "collation_name?"
+        FROM pg_depend d
+        JOIN pg_class src ON src.oid = d.classid
+        JOIN pg_class ref ON ref.oid = d.refclassid
+        LEFT JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid
+        LEFT JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid
+        LEFT JOIN pg_class rel ON d.refclassid = 'pg_class'::regclass AND rel.oid = d.refobjid
+        LEFT JOIN pg_attribute att
+          ON att.attrelid = rel.oid AND att.attnum = d.refobjsubid AND d.refobjsubid > 0
+        LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
+        LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
+        LEFT JOIN pg_collation coll
+          ON d.refclassid = 'pg_collation'::regclass AND coll.oid = d.refobjid
+        WHERE d.objid >= 16384
+          AND (d.deptype = 'n'
+               OR (d.deptype = 'a' AND d.classid = 'pg_class'::regclass AND d.objsubid > 0))
+        ORDER BY 1, 2, 3, 4, 5, 9
+        "#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut by_source: BTreeMap<(&'static str, u32), Vec<RawReference>> = BTreeMap::new();
+    for row in rows {
+        let Some(source_class) = class::intern(&row.source_class) else {
+            continue;
+        };
+        by_source
+            .entry((source_class, row.source_oid.0))
+            .or_default()
+            .push(RawReference {
+                source_column: row.source_column,
+                ref_class: row.ref_class,
+                ref_oid: row.ref_oid,
+                relation_kind: row.relation_kind,
+                relation_namespace: row.relation_namespace,
+                relation_name: row.relation_name,
+                relation_column: row.relation_column,
+                routine_kind: row.routine_kind,
+                routine_namespace: row.routine_namespace,
+                routine_name: row.routine_name,
+                routine_args: row.routine_args,
+                operator_namespace: row.operator_namespace,
+                operator_name: row.operator_name,
+                operator_left_type: row.operator_left_type,
+                operator_right_type: row.operator_right_type,
+                collation_namespace: row.collation_namespace,
+                collation_name: row.collation_name,
+            });
+    }
+    Ok(References { by_source })
 }

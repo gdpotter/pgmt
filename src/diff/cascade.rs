@@ -7,7 +7,8 @@ use crate::diff::grants::{desired_acl_steps, grant_target_object};
 use crate::diff::operations::{
     ColumnAction, MigrationStep, OperationKind, PolicyOperation, SequenceOperation, TableOperation,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::diff::planning::taken_up_dependencies;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Given a base list of steps, adds drop/recreate steps for dependent objects that must cascade.
 /// Also filters out redundant steps (e.g., DROP SEQUENCE for owned sequences when the owning
@@ -39,16 +40,12 @@ pub fn expand(
     // `DROP COLUMN` are roots too.
     //
     // PostgreSQL refuses a column type change only for objects that depend on that
-    // column itself (`pg_depend.refobjsubid = attnum`): BEGIN ATOMIC routines,
-    // policies, triggers naming the column in `UPDATE OF` or WHEN, plus FK
-    // constraints on either side. An object that depends on the table as a whole
-    // does not block it. That covers routines that take, return or declare the
-    // table's row type (`%ROWTYPE`, `RETURNS ledger`), non-ATOMIC SQL bodies, and
-    // triggers that name no column. None of those are dropped here.
-    //
-    // Views record no column-level dependencies, so they are not roots here. A
-    // view that outputs a retyped column changes its own column types, and the
-    // regular view diff recreates it.
+    // column itself (`pg_depend.refobjsubid = attnum`): views, BEGIN ATOMIC
+    // routines, policies, triggers naming the column in `UPDATE OF` or WHEN, plus
+    // FK constraints on either side. An object that depends on the table as a
+    // whole does not block it. That covers routines that take, return or declare
+    // the table's row type (`%ROWTYPE`, `RETURNS ledger`), non-ATOMIC SQL bodies,
+    // and triggers that name no column. None of those are dropped here.
     roots.extend(fk_constraints_affected_by_type_changes(&steps, old_catalog));
     let affected_columns = columns_being_dropped(&steps)
         .into_iter()
@@ -104,32 +101,22 @@ pub fn expand(
     reapply_attached_state_for_recreated_objects(filtered, new_catalog)
 }
 
-/// Whether `dep`, one of a column's dependencies, is one its DEFAULT expression
-/// can hold: a routine the expression calls or a sequence it draws from. A
-/// column's other dependencies come from its type and collation.
-pub(crate) fn is_default_dependency(dep: &DbObjectId) -> bool {
-    matches!(
-        dep,
-        DbObjectId::Function { .. } | DbObjectId::Procedure { .. } | DbObjectId::Sequence { .. }
-    )
-}
-
 /// Lift the DEFAULT of every kept column across the drop of something it
 /// references: `DROP DEFAULT` before the plan's drops, `SET DEFAULT` after.
 ///
-/// PostgreSQL refuses to drop a routine or sequence while a column DEFAULT
-/// references it, and the plan can't recreate the table around it without
-/// losing the table's rows. Both statements only change the catalog, so they
-/// take an instant `ACCESS EXCLUSIVE` lock with no rewrite or scan, but the lock
-/// is held until the section commits.
+/// PostgreSQL refuses to drop an object while a column DEFAULT references it (a
+/// function it calls, a type it casts through), and the plan can't recreate the
+/// table around it without losing the table's rows. Both statements only change
+/// the catalog, so they take an instant `ACCESS EXCLUSIVE` lock with no rewrite
+/// or scan, but the lock is held until the section commits.
 ///
 /// The planner orders a `DROP DEFAULT` before the drops of what the default
 /// referenced, and a `SET DEFAULT` after the creates of what the new default
-/// references. A column whose diff already drops it or its default needs
-/// nothing more, and neither does one whose diff sets a new default that uses
-/// none of the dropped objects: that SET DEFAULT is ordered before the drops
-/// itself. A generated column is left alone: its expression can't be lifted,
-/// so PostgreSQL rejects the drop.
+/// references. A column whose diff already drops it or changes its default needs
+/// nothing more, unless the same `ALTER TABLE` also takes up one of the dropped
+/// objects: that step waits for the recreate, so the default is lifted ahead of
+/// it. A generated column is left alone: its expression can't be lifted, so
+/// PostgreSQL rejects the drop.
 fn release_column_defaults(
     steps: Vec<MigrationStep>,
     old_catalog: &Catalog,
@@ -144,10 +131,11 @@ fn release_column_defaults(
         return steps;
     }
 
-    // Columns whose default the plan already removes, and columns it already
-    // sets a default on, keyed by (schema, table, column).
-    let mut released: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
-    let mut restated: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    // Columns whose DEFAULT the diff already removes or replaces, keyed by
+    // (schema, table, column), and whether that happens before the drops. A step
+    // that also takes up a dropped object waits for its recreate, so it is too
+    // late to release anything.
+    let mut changed: BTreeMap<(&str, &str, &str), bool> = BTreeMap::new();
     for step in &steps {
         if let MigrationStep::Table(TableOperation::Alter {
             schema,
@@ -155,16 +143,13 @@ fn release_column_defaults(
             actions,
         }) = step
         {
+            let before_drops = taken_up_dependencies(step, new_catalog).is_disjoint(&dropped);
             for action in actions {
-                match action {
-                    ColumnAction::Drop { name: column }
-                    | ColumnAction::DropDefault { name: column } => {
-                        released.insert((schema, name, column));
-                    }
-                    ColumnAction::SetDefault { name: column, .. } => {
-                        restated.insert((schema, name, column));
-                    }
-                    _ => {}
+                if let ColumnAction::Drop { name: column }
+                | ColumnAction::DropDefault { name: column }
+                | ColumnAction::SetDefault { name: column, .. } = action
+                {
+                    changed.insert((schema, name, column), before_drops);
                 }
             }
         }
@@ -184,9 +169,9 @@ fn release_column_defaults(
         let mut set_actions = Vec::new();
         for column in &table.columns {
             let references_dropped = column
-                .depends_on
+                .expression_depends_on
                 .iter()
-                .any(|dep| is_default_dependency(dep) && dropped.contains(dep));
+                .any(|dep| dropped.contains(dep));
             if column.default.is_none() || !references_dropped {
                 continue;
             }
@@ -196,32 +181,19 @@ fn release_column_defaults(
                 table.name.as_str(),
                 column.name.as_str(),
             );
-            if released.contains(&key) {
-                continue;
-            }
-            let new_column = new_table.columns.iter().find(|c| c.name == column.name);
-
-            // A SET DEFAULT the diff already makes releases what the old default
-            // used, unless the new default uses a dropped object too (the same
-            // routine, recreated). Only then does it need lifting first.
-            if restated.contains(&key) {
-                let new_uses_dropped = new_column.is_some_and(|c| {
-                    c.depends_on
-                        .iter()
-                        .any(|dep| is_default_dependency(dep) && dropped.contains(dep))
-                });
-                if new_uses_dropped {
-                    drop_actions.push(ColumnAction::DropDefault {
-                        name: column.name.clone(),
-                    });
-                }
+            let already_changed = changed.get(&key);
+            if already_changed == Some(&true) {
                 continue;
             }
 
             drop_actions.push(ColumnAction::DropDefault {
                 name: column.name.clone(),
             });
-            if let Some(default) = new_column.and_then(|c| c.default.as_ref()) {
+            // A diff that changes the default states the new one itself.
+            let new_column = new_table.columns.iter().find(|c| c.name == column.name);
+            if already_changed.is_none()
+                && let Some(default) = new_column.and_then(|c| c.default.as_ref())
+            {
                 set_actions.push(ColumnAction::SetDefault {
                     name: column.name.clone(),
                     default: default.clone(),

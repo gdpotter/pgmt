@@ -795,7 +795,9 @@ impl Catalog {
             DbObjectId::Grant { id } => self.grants.iter().any(|g| &g.id() == id),
             DbObjectId::Comment { object_id } => self.contains_id(object_id),
             // Column resolves to its parent table for containment checks
-            DbObjectId::Column { schema, table, .. } => self.find_table(schema, table).is_some(),
+            DbObjectId::Column { schema, table, .. } => {
+                self.find_table(schema, table).is_some() || self.find_view(schema, table).is_some()
+            }
         }
     }
 
@@ -842,14 +844,17 @@ impl Catalog {
     ///
     /// The two MUST agree for every id — sub-object resolution is spelled out
     /// in both places (a comment is present iff its target is; a column iff its
-    /// table is), and `test_id_present_in_agrees_with_contains_id` pins that.
+    /// table or view is), and `test_id_present_in_agrees_with_contains_id` pins that.
     pub fn id_present_in(ids: &HashSet<DbObjectId>, id: &DbObjectId) -> bool {
         match id {
             DbObjectId::Comment { object_id } => Self::id_present_in(ids, object_id),
-            DbObjectId::Column { schema, table, .. } => ids.contains(&DbObjectId::Table {
-                schema: schema.clone(),
-                name: table.clone(),
-            }),
+            DbObjectId::Column { schema, table, .. } => {
+                let (schema, name) = (schema.clone(), table.clone());
+                ids.contains(&DbObjectId::Table {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                }) || ids.contains(&DbObjectId::View { schema, name })
+            }
             other => ids.contains(other),
         }
     }

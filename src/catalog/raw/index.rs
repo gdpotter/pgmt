@@ -3,9 +3,8 @@
 //! The fetches keep the OIDs the converter resolves with, plus the outputs of
 //! the server-side functions that cannot be computed in Rust: `pg_get_indexdef`
 //! per key column (the only faithful rendering of an expression index — no
-//! reconstruction from `pg_attribute` recovers one), `pg_get_expr` for a partial
-//! index's predicate, and `pg_get_function_identity_arguments` for the routines
-//! an index expression calls. Everything else — schema-name resolution,
+//! reconstruction from `pg_attribute` recovers one), and `pg_get_expr` for a
+//! partial index's predicate. Everything else — schema-name resolution,
 //! extension-ownership and system-schema exclusion, the constraint-backing
 //! check, dependency derivation, comment attachment — happens in the converter,
 //! where the OIDs die.
@@ -19,7 +18,6 @@ use tracing::info;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::reference::RawReference;
 use super::shared::{SharedCatalog, class};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::id::DbObjectId;
@@ -79,24 +77,17 @@ pub struct RawIndexColumn {
 pub struct RawIndexes {
     pub indexes: Vec<RawIndex>,
     pub columns: Vec<RawIndexColumn>,
-    pub dependencies: Vec<RawReference>,
 }
 
-/// Fetch every index, index column and index dependency edge in the database,
-/// unresolved and unfiltered.
+/// Fetch every index and index column in the database, unresolved and
+/// unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawIndexes> {
     info!("Fetching indexes...");
     let indexes = fetch_indexes(&mut *conn).await?;
     info!("Fetching index columns...");
     let columns = fetch_columns(&mut *conn).await?;
-    info!("Fetching index dependencies...");
-    let dependencies = fetch_dependencies(&mut *conn).await?;
 
-    Ok(RawIndexes {
-        indexes,
-        columns,
-        dependencies,
-    })
+    Ok(RawIndexes { indexes, columns })
 }
 
 /// Fetch indexes and convert them into the logical catalog, with each index's
@@ -144,10 +135,10 @@ pub async fn load_with_exclusions(
 /// Indexes in a system schema or on a system table, indexes belonging to an
 /// extension (through their own OID or their parent table's), and the indexes
 /// implementing a constraint are dropped here, each with its named reason,
-/// along with the columns and dependency edges belonging to them.
+/// along with the columns belonging to them.
 pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oid, Index)>> {
-    // The indexes that survive filtering, by OID, so every column and dependency
-    // row can be routed to its index (or dropped with it).
+    // The indexes that survive filtering, by OID, so every column row
+    // can be routed to its index (or dropped with it).
     let mut kept: BTreeMap<u32, usize> = BTreeMap::new();
     let mut converted: Converted<(Oid, Index)> = Converted::new();
 
@@ -279,16 +270,10 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
         });
     }
 
-    for row in &raw.dependencies {
-        let Some(&idx) = kept.get(&row.source_oid.0) else {
-            continue;
-        };
-        if let Some(dep) = row.dependency(shared) {
-            converted.objects[idx].1.depends_on.push(dep);
-        }
-    }
-
-    for (_, index) in &mut converted.objects {
+    for (oid, index) in &mut converted.objects {
+        index
+            .depends_on
+            .extend(shared.references(class::PG_CLASS, *oid));
         // Several referents can resolve to the same extension, and an index
         // references the same type once per column that has it.
         dedup_preserving_order(&mut index.depends_on);
@@ -470,45 +455,6 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawIndexColumn>> {
             ordering: row.ordering,
             nulls_ordering: row.nulls_ordering,
             is_included: row.is_included,
-        })
-        .collect())
-}
-
-async fn fetch_dependencies(conn: &mut PgConnection) -> Result<Vec<RawReference>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT
-            d.objid AS "index_oid!",
-            cl.relname AS "ref_class!",
-            d.refobjid AS "ref_oid!",
-            p.pronamespace AS "function_namespace?",
-            p.proname AS "function_name?",
-            pg_catalog.pg_get_function_identity_arguments(p.oid) AS "function_args?"
-        FROM pg_depend d
-        JOIN pg_index idx ON idx.indexrelid = d.objid
-        JOIN pg_class cl ON cl.oid = d.refclassid
-        LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND d.refobjid = p.oid
-        WHERE d.classid = 'pg_class'::regclass
-          AND d.refclassid IN ('pg_type'::regclass, 'pg_proc'::regclass, 'pg_opclass'::regclass)
-        ORDER BY d.objid, cl.relname, d.refobjid
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawReference {
-            source_oid: row.index_oid,
-            ref_class: row.ref_class,
-            ref_oid: row.ref_oid,
-            function_namespace: row.function_namespace,
-            function_name: row.function_name,
-            function_args: row.function_args,
-            operator_namespace: None,
-            operator_name: None,
-            operator_left_type: None,
-            operator_right_type: None,
         })
         .collect())
 }

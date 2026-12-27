@@ -21,7 +21,6 @@ use super::shared::{SharedCatalog, class};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::custom_type::{CompositeAttribute, CustomType, EnumValue, TypeKind};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::utils::resolve_type_dependency;
 
 /// One `pg_type` row of `typtype` enum, composite or range, before names are
 /// resolved and OIDs are discarded.
@@ -261,19 +260,9 @@ pub fn convert(
         let entry = &mut converted.objects[idx];
         let resolved = shared.resolve_type(row.attribute_type_oid);
 
-        // An attribute's type is depended on as a type: an extension-provided one
-        // through its extension, a user-defined one directly, and a relation's
-        // row type not distinguished from a standalone composite.
-        if let Some(dep) = resolved.as_ref().and_then(|attr| {
-            resolve_type_dependency(
-                attr.schema,
-                Some(attr.name),
-                Some(attr.typtype),
-                None,
-                attr.extension.is_some(),
-                attr.extension,
-            )
-        }) {
+        // An extension-provided type is depended on through its extension, and a
+        // relation's row type through the relation.
+        if let Some(dep) = resolved.as_ref().and_then(|attr| attr.dependency()) {
             entry.custom_type.depends_on.push(dep);
         }
 

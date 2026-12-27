@@ -244,8 +244,12 @@ async fn test_fetch_constraint_dependencies() -> Result<()> {
             .find(|c| matches!(c.constraint_type, ConstraintType::ForeignKey { .. }))
             .expect("Should have foreign key constraint");
 
-        // Should depend on both tables
-        assert_eq!(fk_constraint.depends_on().len(), 2);
+        // Should depend on both tables, and on the column it references
+        assert_eq!(fk_constraint.depends_on().len(), 3);
+        assert!(fk_constraint.depends_on().iter().any(|dep| {
+            matches!(dep, pgmt::catalog::id::DbObjectId::Column { table, column, .. }
+                if table == "users" && column == "id")
+        }));
         assert!(fk_constraint.depends_on().iter().any(|dep| {
             matches!(dep, pgmt::catalog::id::DbObjectId::Table { schema, name }
                 if schema == "public" && name == "orders")

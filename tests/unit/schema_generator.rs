@@ -27,6 +27,7 @@ fn test_schema_generator_basic() {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
             },
             Column {
                 name: "name".to_string(),
@@ -38,6 +39,7 @@ fn test_schema_generator_basic() {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
             },
         ],
         None,   // primary_key
@@ -87,6 +89,7 @@ fn test_file_organization_by_object_type() {
             collation: None,
             comment: None,
             depends_on: vec![],
+            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -168,6 +171,7 @@ fn test_config_filtering() {
             collation: None,
             comment: None,
             depends_on: vec![],
+            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -214,6 +218,7 @@ fn test_no_self_referential_dependencies() {
             collation: None,
             comment: None,
             depends_on: vec![],
+            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -308,6 +313,7 @@ fn test_gist_index_rendering() {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
             },
             Column {
                 name: "first_name".to_string(),
@@ -319,6 +325,7 @@ fn test_gist_index_rendering() {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
             },
             Column {
                 name: "last_name".to_string(),
@@ -330,6 +337,7 @@ fn test_gist_index_rendering() {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
             },
         ],
         None,
@@ -415,6 +423,7 @@ fn test_detailed_config_variations() {
             collation: None,
             comment: Some("Primary key".to_string()),
             depends_on: vec![],
+            expression_depends_on: vec![],
         }],
         None,
         Some("Test table comment".to_string()),

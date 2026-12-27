@@ -447,6 +447,7 @@ mod tests {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
                 not_null: false,
             })
             .collect();

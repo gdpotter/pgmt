@@ -14,16 +14,13 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::info;
 
-use super::constraint::RawConstraintDependency;
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::reference::RawReference;
 use super::shared::{SharedCatalog, class};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::domain::{Domain, DomainCheckConstraint};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::utils::resolve_type_dependency;
 
 /// One `pg_type` row of `typtype = 'd'`, before names are resolved and OIDs are
 /// discarded.
@@ -51,6 +48,7 @@ pub struct RawDomain {
 /// `pg_get_constraintdef`.
 #[derive(Debug, Clone)]
 pub struct RawDomainCheckConstraint {
+    pub oid: Oid,
     pub domain_oid: Oid,
     pub name: String,
     pub expression: String,
@@ -61,14 +59,6 @@ pub struct RawDomainCheckConstraint {
 pub struct RawDomains {
     pub domains: Vec<RawDomain>,
     pub check_constraints: Vec<RawDomainCheckConstraint>,
-    /// The `pg_depend` edges out of every constraint in the database; the
-    /// converter keeps the ones whose constraint is on a domain. Table and
-    /// domain constraints share `pg_constraint`, so they share one fetch
-    /// (`raw::constraint::fetch_dependencies`).
-    pub constraint_dependencies: Vec<RawConstraintDependency>,
-    /// The `pg_depend` edges the domain row itself carries — what its DEFAULT
-    /// expression names. `source_oid` is the domain's OID.
-    pub dependencies: Vec<RawReference>,
 }
 
 /// Fetch every domain and domain CHECK constraint in the database, unresolved
@@ -78,66 +68,11 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawDomains> {
     let domains = fetch_domains(&mut *conn).await?;
     info!("Fetching domain constraints...");
     let check_constraints = fetch_check_constraints(&mut *conn).await?;
-    let constraint_dependencies = super::constraint::fetch_dependencies(&mut *conn).await?;
-    info!("Fetching domain dependencies...");
-    let dependencies = fetch_dependencies(&mut *conn).await?;
 
     Ok(RawDomains {
         domains,
         check_constraints,
-        constraint_dependencies,
-        dependencies,
     })
-}
-
-/// The `pg_depend` edges a domain's own row carries: what its DEFAULT
-/// expression names.
-///
-/// Only `deptype = 'n'` rows are edges the definition created; a domain's
-/// automatic edges point at the things that own it.
-async fn fetch_dependencies(conn: &mut PgConnection) -> Result<Vec<RawReference>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT
-            d.objid AS "domain_oid!",
-            cl.relname AS "ref_class!",
-            d.refobjid AS "ref_oid!",
-            p.pronamespace AS "function_namespace?",
-            p.proname AS "function_name?",
-            pg_catalog.pg_get_function_identity_arguments(p.oid) AS "function_args?",
-            o.oprnamespace AS "operator_namespace?",
-            o.oprname AS "operator_name?",
-            NULLIF(pg_catalog.format_type(o.oprleft, NULL), '-') AS "operator_left_type?",
-            NULLIF(pg_catalog.format_type(o.oprright, NULL), '-') AS "operator_right_type?"
-        FROM pg_depend d
-        JOIN pg_type t ON t.oid = d.objid AND t.typtype = 'd'
-        JOIN pg_class cl ON cl.oid = d.refclassid
-        LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND d.refobjid = p.oid
-        LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND d.refobjid = o.oid
-        WHERE d.classid = 'pg_type'::regclass
-          AND d.deptype = 'n'
-          AND d.refclassid IN ('pg_type'::regclass, 'pg_proc'::regclass, 'pg_operator'::regclass)
-        ORDER BY d.objid, cl.relname, d.refobjid
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawReference {
-            source_oid: row.domain_oid,
-            ref_class: row.ref_class,
-            ref_oid: row.ref_oid,
-            function_namespace: row.function_namespace,
-            function_name: row.function_name,
-            function_args: row.function_args,
-            operator_namespace: row.operator_namespace,
-            operator_name: row.operator_name,
-            operator_left_type: row.operator_left_type,
-            operator_right_type: row.operator_right_type,
-        })
-        .collect())
 }
 
 /// Fetch domains and convert them into the logical catalog, with comments
@@ -224,18 +159,11 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
             name: schema.to_string(),
         }];
         // The base type: an extension-provided type is depended on through its
-        // extension, a user-defined one directly. A relation's row type is not
-        // distinguished here — a domain's base type is depended on as a type.
-        if let Some(dep) = shared.resolve_type(row.base_type_oid).and_then(|base| {
-            resolve_type_dependency(
-                base.schema,
-                Some(base.name),
-                Some(base.typtype),
-                None,
-                base.extension.is_some(),
-                base.extension,
-            )
-        }) {
+        // extension, a user-defined one directly.
+        if let Some(dep) = shared
+            .resolve_type(row.base_type_oid)
+            .and_then(|base| base.dependency())
+        {
             depends_on.push(dep);
         }
 
@@ -277,28 +205,23 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         ));
     }
 
-    // What a domain's DEFAULT and CHECK expressions name. Neither is an object
-    // of its own — both are rendered inside CREATE DOMAIN — so what either one
-    // calls is a dependency of the domain itself.
-    let own = raw.dependencies.iter();
-    let from_constraints = raw.constraint_dependencies.iter().map(|row| {
-        // A domain constraint's edges are keyed by the domain it constrains, not
-        // by the constraint, which is not an object of the catalog.
-        (&row.reference, row.domain_oid)
-    });
-    for (reference, domain_oid) in own.map(|row| (row, row.source_oid)).chain(from_constraints) {
-        let Some(&idx) = kept.get(&domain_oid.0) else {
-            continue;
-        };
-        let (_, domain) = &mut converted.objects[idx];
-        if let Some(dep) = reference.dependency(shared)
-            && dep != domain.id()
-        {
-            domain.depends_on.push(dep);
+    // What the DEFAULT and CHECK expressions name. Neither is an object of its
+    // own (both are rendered inside CREATE DOMAIN), so what either one names is a
+    // dependency of the domain itself.
+    for constraint in &raw.check_constraints {
+        if let Some(&idx) = kept.get(&constraint.domain_oid.0) {
+            converted.objects[idx]
+                .1
+                .depends_on
+                .extend(shared.references(class::PG_CONSTRAINT, constraint.oid));
         }
     }
-
-    for (_, domain) in &mut converted.objects {
+    for (oid, domain) in &mut converted.objects {
+        domain
+            .depends_on
+            .extend(shared.references(class::PG_TYPE, *oid));
+        let domain_id = domain.id();
+        domain.depends_on.retain(|dep| *dep != domain_id);
         // One constraint can name the same function or type more than once, and
         // several constraints can name the same one.
         dedup_preserving_order(&mut domain.depends_on);
@@ -370,6 +293,7 @@ async fn fetch_check_constraints(conn: &mut PgConnection) -> Result<Vec<RawDomai
     let rows = sqlx::query!(
         r#"
         SELECT
+            con.oid AS "oid!",
             con.contypid AS "domain_oid!",
             con.conname AS "name!",
             pg_catalog.pg_get_constraintdef(con.oid, true) AS "expression!"
@@ -385,6 +309,7 @@ async fn fetch_check_constraints(conn: &mut PgConnection) -> Result<Vec<RawDomai
     Ok(rows
         .into_iter()
         .map(|row| RawDomainCheckConstraint {
+            oid: row.oid,
             domain_oid: row.domain_oid,
             name: row.name,
             expression: row.expression,

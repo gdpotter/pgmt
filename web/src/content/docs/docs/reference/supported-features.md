@@ -62,9 +62,9 @@ file.
   `COLLATE` clauses inside a body); use `-- require:` (see above).
 - **Collation changes are drop + recreate** — PostgreSQL can't alter a
   collation's provider, locale, determinism, or rules, so any attribute change
-  recreates the collation and cascades to its dependents. When the cascade
-  reaches a table column, the table recreate is a destructive operation that
-  loses data — flagged for review like any other destructive recreate.
+  recreates the collation and the objects that use it. A table is never
+  recreated, since that would lose its data: while a column uses the collation,
+  PostgreSQL rejects the drop and the migration fails with the table intact.
 - **libc collations name OS locales** — the locale must also exist inside the
   [shadow database](/docs/concepts/shadow-database) image, or validation fails
   with `could not create locale`. Point `shadow` at an image (or connection)

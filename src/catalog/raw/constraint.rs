@@ -15,13 +15,11 @@
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
-use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
-use super::reference::RawReference;
 use super::shared::{SharedCatalog, class};
 use crate::catalog::constraint::{Constraint, ConstraintType};
 use crate::catalog::id::DbObjectId;
@@ -59,6 +57,9 @@ pub struct RawConstraint {
     pub deferrable: bool,
     pub initially_deferred: bool,
 
+    /// The index that implements an exclusion constraint.
+    pub exclusion_index_oid: Option<Oid>,
+
     /// `pg_get_constraintdef` of a CHECK constraint.
     pub check_clause: Option<String>,
 
@@ -70,91 +71,18 @@ pub struct RawConstraint {
     pub predicate: Option<String>,
 }
 
-/// One `pg_depend` edge out of a `pg_constraint` row: what the constraint's
-/// expression names beyond the columns it constrains.
-///
-/// Table constraints and domain constraints share `pg_constraint`, so one fetch
-/// serves both converters; `domain_oid` is what tells a domain's rows apart.
-#[derive(Debug, Clone)]
-pub struct RawConstraintDependency {
-    /// `pg_constraint.contypid`: the constrained domain, `0` for a table
-    /// constraint.
-    pub domain_oid: Oid,
-    /// The edge; its `source_oid` is the constraint's own OID.
-    pub reference: RawReference,
-}
-
 /// Everything the constraint converter reads out of `pg_catalog`.
 #[derive(Debug, Clone, Default)]
 pub struct RawConstraints {
     pub constraints: Vec<RawConstraint>,
-    pub dependencies: Vec<RawConstraintDependency>,
 }
 
-/// Fetch every non-primary-key table constraint in the database, and every
-/// dependency edge out of a constraint of any kind, unresolved and unfiltered.
+/// Fetch every non-primary-key table constraint in the database, unresolved and
+/// unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawConstraints> {
     Ok(RawConstraints {
         constraints: fetch_constraints(&mut *conn).await?,
-        dependencies: fetch_dependencies(&mut *conn).await?,
     })
-}
-
-/// The `pg_depend` edges out of every `pg_constraint` row, table and domain
-/// constraints alike.
-///
-/// Only `deptype = 'n'` rows are edges the expression created: a constraint's
-/// automatic (`'a'`) edge points back at the table or domain that owns it, which
-/// is a dependency in the opposite direction and would close a cycle if read as
-/// one.
-pub async fn fetch_dependencies(conn: &mut PgConnection) -> Result<Vec<RawConstraintDependency>> {
-    info!("Fetching constraint dependencies...");
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT
-            c.oid AS "constraint_oid!",
-            c.contypid AS "domain_oid!",
-            cl.relname AS "ref_class!",
-            d.refobjid AS "ref_oid!",
-            p.pronamespace AS "function_namespace?",
-            p.proname AS "function_name?",
-            pg_catalog.pg_get_function_identity_arguments(p.oid) AS "function_args?",
-            o.oprnamespace AS "operator_namespace?",
-            o.oprname AS "operator_name?",
-            NULLIF(pg_catalog.format_type(o.oprleft, NULL), '-') AS "operator_left_type?",
-            NULLIF(pg_catalog.format_type(o.oprright, NULL), '-') AS "operator_right_type?"
-        FROM pg_depend d
-        JOIN pg_constraint c ON c.oid = d.objid
-        JOIN pg_class cl ON cl.oid = d.refclassid
-        LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND d.refobjid = p.oid
-        LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND d.refobjid = o.oid
-        WHERE d.classid = 'pg_constraint'::regclass
-          AND d.deptype = 'n'
-          AND d.refclassid IN ('pg_type'::regclass, 'pg_proc'::regclass, 'pg_operator'::regclass)
-        ORDER BY c.oid, cl.relname, d.refobjid
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawConstraintDependency {
-            domain_oid: row.domain_oid,
-            reference: RawReference {
-                source_oid: row.constraint_oid,
-                ref_class: row.ref_class,
-                ref_oid: row.ref_oid,
-                function_namespace: row.function_namespace,
-                function_name: row.function_name,
-                function_args: row.function_args,
-                operator_namespace: row.operator_namespace,
-                operator_name: row.operator_name,
-                operator_left_type: row.operator_left_type,
-                operator_right_type: row.operator_right_type,
-            },
-        })
-        .collect())
 }
 
 async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>> {
@@ -202,6 +130,8 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             NULLIF(c.confupdtype, '')::text AS "on_update?",
             c.condeferrable AS "deferrable!",
             c.condeferred AS "initially_deferred!",
+
+            CASE WHEN c.contype = 'x' THEN c.conindid END AS "exclusion_index_oid?",
 
             CASE
                 WHEN c.contype = 'c' THEN pg_catalog.pg_get_constraintdef(c.oid, true)
@@ -299,6 +229,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             on_update: row.on_update,
             deferrable: row.deferrable,
             initially_deferred: row.initially_deferred,
+            exclusion_index_oid: row.exclusion_index_oid,
             check_clause: row.check_clause,
             exclusion_elements: row.exclusion_elements,
             exclusion_opcnames: row.exclusion_opcnames,
@@ -357,9 +288,6 @@ pub fn convert(
     shared: &SharedCatalog,
 ) -> Result<Converted<(Oid, Constraint)>> {
     let mut converted: Converted<(Oid, Constraint)> = Converted::new();
-    // Where each surviving constraint landed, so its dependency edges can be
-    // pushed onto it once the identities are resolved.
-    let mut kept: BTreeMap<u32, usize> = BTreeMap::new();
 
     for row in &raw.constraints {
         let schema = shared
@@ -480,7 +408,14 @@ pub fn convert(
             other => bail!("Unknown constraint type: {}", other),
         };
 
-        kept.insert(row.oid.0, converted.objects.len());
+        // What a CHECK expression names is recorded under the constraint. An
+        // exclusion constraint's expressions and predicate are recorded under
+        // the index that implements it.
+        depends_on.extend(shared.references(class::PG_CONSTRAINT, row.oid));
+        if let Some(index) = row.exclusion_index_oid {
+            depends_on.extend(shared.references(class::PG_CLASS, index));
+        }
+
         converted.objects.push((
             row.oid,
             Constraint {
@@ -492,18 +427,6 @@ pub fn convert(
                 depends_on,
             },
         ));
-    }
-
-    // What a CHECK expression calls: the function of `CHECK (is_valid(x))`, the
-    // type of a cast inside it. Nothing in the constraint row itself records
-    // these, and a constraint added before the function it calls fails to apply.
-    for row in &raw.dependencies {
-        let Some(&idx) = kept.get(&row.reference.source_oid.0) else {
-            continue;
-        };
-        if let Some(dep) = row.reference.dependency(shared) {
-            converted.objects[idx].1.depends_on.push(dep);
-        }
     }
 
     for (_, constraint) in &mut converted.objects {
@@ -564,6 +487,7 @@ mod tests {
             on_update: None,
             deferrable: false,
             initially_deferred: false,
+            exclusion_index_oid: None,
             check_clause: None,
             exclusion_elements: Vec::new(),
             exclusion_opcnames: Vec::new(),
@@ -573,11 +497,10 @@ mod tests {
         }
     }
 
-    /// The raw fetch of a single constraint and no dependency edges.
+    /// The raw fetch of a single constraint.
     fn only(constraint: RawConstraint) -> RawConstraints {
         RawConstraints {
             constraints: vec![constraint],
-            dependencies: Vec::new(),
         }
     }
 

@@ -111,14 +111,16 @@ These are separate concerns. A `Drop` operation can be `Safe`:
 
 ## Cascade Mechanism
 
-When a column type changes, PostgreSQL blocks `ALTER COLUMN TYPE` if dependent objects (views, functions) reference that column. pgmt handles this by synthesizing DROP and CREATE operations for affected objects.
+PostgreSQL won't drop an object while another uses it, or retype or drop a column that a view, policy, trigger, or `BEGIN ATOMIC` function reads. pgmt handles this by synthesizing DROP and CREATE operations for the affected objects.
 
 The `cascade::expand()` function in `src/diff/cascade.rs`:
 
-1. Detects column type changes that would fail
-2. Finds all dependent views/functions via the dependency graph
-3. Synthesizes DROP operations (before the ALTER)
-4. Synthesizes CREATE operations (after the ALTER)
-5. Re-applies grants since DROP implicitly revokes them
+1. Starts from the objects the plan drops and those that read a retyped or dropped column
+2. Finds everything built on them via the dependency graph
+3. Synthesizes DROP operations (before the change)
+4. Synthesizes CREATE operations (after the change)
+5. Re-applies grants and comments, since DROP discards them
+
+A table the plan keeps is never recreated, because that would lose its rows. If a column's `DEFAULT` uses a recreated object, the default is dropped before it and set again after.
 
 This is implemented via `Catalog::synthesize_drop_create()` which uses existing diff functions to generate the operations.

@@ -593,10 +593,10 @@ async fn test_fetch_index_inheriting_column_collation_records_none() {
             "a key that merely inherits its column's collation must not record one"
         );
         assert!(
-            !idx.depends_on()
+            idx.depends_on()
                 .iter()
                 .any(|d| matches!(d, pgmt::catalog::id::DbObjectId::Collation { .. })),
-            "inherited collation orders via the table dependency, not a direct edge"
+            "PostgreSQL won't drop a collation an index key uses, inherited or not"
         );
     })
     .await;

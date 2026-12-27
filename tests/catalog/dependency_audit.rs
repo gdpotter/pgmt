@@ -1,8 +1,7 @@
 //! The dependencies the catalog records must match the ones PostgreSQL does.
 //!
-//! Each converter reads the `pg_depend` rows it knows to look for, so a kind of
-//! reference it doesn't expect is dropped silently: the plan then orders a
-//! CREATE too early, or drops something still in use. Here one query over the
+//! A reference a converter doesn't record is lost silently: the plan then orders
+//! a CREATE too early, or drops something still in use. Here one query over the
 //! whole of `pg_depend` is compared with what a load records, for a schema that
 //! uses every kind of referent in every place an expression or a type can go.
 //!
@@ -83,92 +82,6 @@ const NOT_NEEDED: &[Known] = &[
 /// Edges the catalog should record and doesn't. A plan that relies on one can be
 /// rejected by PostgreSQL.
 const GAPS: &[Known] = &[
-    known("view *", &["column *"], "only the relation is recorded"),
-    known("view *", &["sequence *"], "the converter skips sequences"),
-    known(
-        "view *",
-        &["aggregate *"],
-        "recorded as a function, which nothing has the identity of",
-    ),
-    known(
-        "view misc.pk_group",
-        &["collation *"],
-        "an output column's own collation is recorded on the view, not its rule",
-    ),
-    known(
-        "table in_default.t",
-        &["type *", "domain *", "collation *", "operator *"],
-        "only functions and sequences are read from a DEFAULT",
-    ),
-    known(
-        "table in_generated.t",
-        &["type *", "domain *", "collation *", "operator *"],
-        "only functions are read from a generation expression",
-    ),
-    known(
-        "constraint in_check.*",
-        &["collation *", "sequence *"],
-        "only types, routines and operators are read",
-    ),
-    known(
-        "constraint in_exclude.*",
-        &[
-            "function *",
-            "type *",
-            "domain *",
-            "collation *",
-            "operator *",
-            "extension *",
-        ],
-        "PostgreSQL records these on the backing index, which nothing reads",
-    ),
-    known(
-        "index *",
-        &["collation *", "operator *"],
-        "only types, routines and operator classes are read",
-    ),
-    known(
-        "policy *",
-        &[
-            "type *",
-            "domain *",
-            "collation *",
-            "operator *",
-            "sequence *",
-        ],
-        "only relations, columns and functions are read",
-    ),
-    known(
-        "trigger in_when.*",
-        &["collation *", "sequence *"],
-        "only types, routines and operators are read",
-    ),
-    known(
-        "trigger misc.t.con",
-        &["table misc.child"],
-        "the FROM table of a constraint trigger isn't read",
-    ),
-    known(
-        "domain in_*",
-        &["collation *", "sequence *"],
-        "only types, routines and operators are read",
-    ),
-    known(
-        "function in_param.*",
-        &["collation *", "operator *", "extension pg_trgm"],
-        "operators and collations aren't read, and an extension's function is recorded as our own",
-    ),
-    known_since(
-        14,
-        "function in_atomic.*",
-        &["collation *", "operator *", "extension pg_trgm"],
-        "operators and collations aren't read, and an extension's function is recorded as our own",
-    ),
-    known(
-        "type as_attribute.*",
-        &["table *", "view *"],
-        "a relation's row type is recorded as a type of that name",
-    ),
     known(
         "type misc.rng*",
         &["type misc.sub", "collation *"],
@@ -185,27 +98,6 @@ const GAPS: &[Known] = &[
 /// Edges the catalog records that PostgreSQL doesn't: the wrong identity for
 /// one of the gaps above.
 const WRONG_IDENTITY: &[Known] = &[
-    known(
-        "function in_param.*",
-        &["function public.similarity(*"],
-        "an extension's function should be recorded as the extension",
-    ),
-    known_since(
-        14,
-        "function in_atomic.*",
-        &["function public.similarity(*"],
-        "an extension's function should be recorded as the extension",
-    ),
-    known(
-        "view misc.uses_agg",
-        &["function misc.agg(*"],
-        "an aggregate should be recorded as an aggregate",
-    ),
-    known(
-        "type as_attribute.*",
-        &["type as_attribute.row_*"],
-        "a relation's row type should be recorded as the relation",
-    ),
     known_since(
         14,
         "function *_multirange(*",

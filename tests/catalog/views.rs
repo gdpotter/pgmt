@@ -47,10 +47,26 @@ async fn test_fetch_basic_view() {
         assert_eq!(view.columns[2].name, "email");
         assert_eq!(view.columns[2].type_, Some("text".to_string()));
 
-        assert_eq!(view.depends_on().len(), 1);
+        // The table, and each column the view reads
+        assert_eq!(view.depends_on().len(), 4);
         assert!(view.depends_on().contains(&DbObjectId::Table {
             schema: "public".to_string(),
             name: "users".to_string()
+        }));
+        assert!(view.depends_on().contains(&DbObjectId::Column {
+            schema: "public".to_string(),
+            table: "users".to_string(),
+            column: "id".to_string()
+        }));
+        assert!(view.depends_on().contains(&DbObjectId::Column {
+            schema: "public".to_string(),
+            table: "users".to_string(),
+            column: "name".to_string()
+        }));
+        assert!(view.depends_on().contains(&DbObjectId::Column {
+            schema: "public".to_string(),
+            table: "users".to_string(),
+            column: "email".to_string()
         }));
     })
     .await;
@@ -335,9 +351,19 @@ async fn test_view_id_and_dependencies() {
 
         // Test view.depends_on method
         let deps = view.depends_on();
-        assert_eq!(deps.len(), 2);
+        assert_eq!(deps.len(), 4);
 
-        // Should depend on both the table and the schema
+        // Should depend on the schema, the table and the columns it reads
+        assert!(deps.contains(&DbObjectId::Column {
+            schema: "test_schema".to_string(),
+            table: "test_table".to_string(),
+            column: "id".to_string()
+        }));
+        assert!(deps.contains(&DbObjectId::Column {
+            schema: "test_schema".to_string(),
+            table: "test_table".to_string(),
+            column: "name".to_string()
+        }));
         assert!(deps.contains(&DbObjectId::Table {
             schema: "test_schema".to_string(),
             name: "test_table".to_string()

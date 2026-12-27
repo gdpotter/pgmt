@@ -24,8 +24,12 @@ pub struct Column {
     /// and rendered but add no managed dependency.
     pub collation: Option<CollationRef>,
     pub comment: Option<String>,
-    /// Dependencies for this column (e.g., functions used in generated expression)
+    /// What the column's type and collation depend on.
     pub depends_on: Vec<DbObjectId>,
+    /// What the DEFAULT or generation expression depends on. Kept apart because
+    /// a DEFAULT can be dropped and set again around a change to something it
+    /// uses, and a type can't.
+    pub expression_depends_on: Vec<DbObjectId>,
 }
 
 /// Which identity flavor a column uses (`pg_attribute.attidentity`)
@@ -93,7 +97,11 @@ impl Table {
         let mut all_deps = self.table_dependencies.clone();
 
         for column in &self.columns {
-            for col_dep in &column.depends_on {
+            for col_dep in column
+                .depends_on
+                .iter()
+                .chain(&column.expression_depends_on)
+            {
                 if !all_deps.contains(col_dep) {
                     all_deps.push(col_dep.clone());
                 }
@@ -166,6 +174,7 @@ mod tests {
                 collation: None,
                 comment: None,
                 depends_on: vec![],
+                expression_depends_on: vec![],
                 not_null,
             })
             .collect();

@@ -16,6 +16,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::info;
 
+use super::reference::References;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::resolve_type_dependency;
 
@@ -37,10 +38,12 @@ pub mod class {
     pub const PG_POLICY: &str = "pg_policy";
     pub const PG_EXTENSION: &str = "pg_extension";
     pub const PG_COLLATION: &str = "pg_collation";
+    pub const PG_REWRITE: &str = "pg_rewrite";
+    pub const PG_ATTRDEF: &str = "pg_attrdef";
 
     /// The catalog tables above, the only ones anything here is addressed
     /// through.
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 14] = [
         PG_CLASS,
         PG_PROC,
         PG_TYPE,
@@ -53,6 +56,8 @@ pub mod class {
         PG_POLICY,
         PG_EXTENSION,
         PG_COLLATION,
+        PG_REWRITE,
+        PG_ATTRDEF,
     ];
 
     /// The constant naming this catalog table, for a name that arrives as a
@@ -266,6 +271,7 @@ pub struct SharedCatalog {
     pub extensions: ExtensionOwnership,
     pub descriptions: Descriptions,
     pub types: TypeMap,
+    pub references: References,
 }
 
 impl SharedCatalog {
@@ -295,12 +301,14 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<SharedCatalog> {
     let extensions = fetch_extension_ownership(&mut *conn).await?;
     let descriptions = fetch_descriptions(&mut *conn).await?;
     let types = fetch_types(&mut *conn).await?;
+    let references = super::reference::fetch(&mut *conn).await?;
 
     Ok(SharedCatalog {
         namespaces,
         extensions,
         descriptions,
         types,
+        references,
     })
 }
 

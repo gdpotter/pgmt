@@ -345,11 +345,15 @@ async fn test_fetch_table_with_function_dependency() {
             .iter()
             .find(|c| c.name == "content_hash")
             .unwrap();
-        assert!(hash_col.depends_on.contains(&DbObjectId::Function {
-            schema: "public".to_string(),
-            name: "calculate_hash".to_string(),
-            arguments: "input text".to_string(),
-        }));
+        assert!(
+            hash_col
+                .expression_depends_on
+                .contains(&DbObjectId::Function {
+                    schema: "public".to_string(),
+                    name: "calculate_hash".to_string(),
+                    arguments: "input text".to_string(),
+                })
+        );
     })
     .await;
 }
@@ -421,7 +425,7 @@ async fn test_fetch_table_with_serial_columns() {
         assert!(table.columns[0].default.is_some());
 
         // Verify SERIAL column depends on its underlying sequence
-        let has_sequence_dep = table.columns[0].depends_on.iter().any(|dep| {
+        let has_sequence_dep = table.columns[0].expression_depends_on.iter().any(|dep| {
             matches!(dep, DbObjectId::Sequence { schema, name }
                 if schema == "public" && name == "products_id_seq")
         });
