@@ -100,27 +100,7 @@ pub fn display_baseline_summary(result: &BaselineCreationResult) {
         // Count different types of objects
         let mut object_counts = std::collections::BTreeMap::new();
         for step in &result.steps {
-            let step_type = match step {
-                MigrationStep::Schema(_) => "Schema",
-                MigrationStep::Table(_) => "Table",
-                MigrationStep::View(_) => "View",
-                MigrationStep::Type(_) => "Type",
-                MigrationStep::Domain(_) => "Domain",
-                MigrationStep::Collation(_) => "Collation",
-                MigrationStep::Sequence(_) => "Sequence",
-                MigrationStep::Function(_) => "Function",
-                MigrationStep::Aggregate(_) => "Aggregate",
-                MigrationStep::Operator(_) => "Operator",
-                MigrationStep::Cast(_) => "Cast",
-                MigrationStep::Index(_) => "Index",
-                MigrationStep::Constraint(_) => "Constraint",
-                MigrationStep::Trigger(_) => "Trigger",
-                MigrationStep::Policy(_) => "Policy",
-                MigrationStep::Extension(_) => "Extension",
-                MigrationStep::Grant(_) => "Grant",
-                MigrationStep::Comment(_) => "Comment",
-            };
-            *object_counts.entry(step_type).or_insert(0) += 1;
+            *object_counts.entry(step.id().kind_title()).or_insert(0) += 1;
         }
 
         println!("   Objects captured:");

@@ -1,48 +1,23 @@
 //! SQL rendering for comment operations
 
 use crate::catalog::id::DbObjectId;
-use crate::catalog::target::{AttrTarget, SubObject};
+use crate::catalog::target::AttrTarget;
 use crate::diff::operations::CommentOperation;
-use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, escape_string, quote_ident};
-
-/// Render a `COMMENT ON <keyword> <reference> IS …` statement (or `IS NULL` to
-/// drop the comment).
-fn render_comment_sql(object_type: &str, identifier: &str, comment: Option<&str>) -> RenderedSql {
-    let sql = match comment {
-        Some(comment_text) => format!(
-            "COMMENT ON {} {} IS {};",
-            object_type,
-            identifier,
-            escape_string(comment_text)
-        ),
-        None => format!("COMMENT ON {} {} IS NULL;", object_type, identifier),
-    };
-
-    RenderedSql {
-        sql,
-        safety: Safety::Safe,
-        tx: TxRequirement::Transactional,
-    }
-}
+use crate::render::{
+    RenderedSql, Safety, SqlRenderer, TxRequirement, escape_string, object_reference, quote_ident,
+};
 
 impl SqlRenderer for CommentOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
-        match self {
-            CommentOperation::Set { target, comment } => {
-                vec![render_comment_sql(
-                    comment_keyword(target),
-                    &comment_reference(target),
-                    Some(comment),
-                )]
-            }
-            CommentOperation::Drop { target } => {
-                vec![render_comment_sql(
-                    comment_keyword(target),
-                    &comment_reference(target),
-                    None,
-                )]
-            }
-        }
+        let (target, text) = match self {
+            CommentOperation::Set { target, comment } => (target, escape_string(comment)),
+            CommentOperation::Drop { target } => (target, "NULL".to_string()),
+        };
+        vec![RenderedSql {
+            sql: format!("COMMENT ON {} IS {text};", comment_target(target)),
+            safety: Safety::Safe,
+            tx: TxRequirement::Transactional,
+        }]
     }
 
     fn db_object_id(&self) -> DbObjectId {
@@ -56,124 +31,12 @@ impl SqlRenderer for CommentOperation {
     }
 }
 
-/// The `COMMENT ON <keyword>` keyword for a target. A column sub-object is always
-/// `COLUMN`; otherwise it derives from the object kind.
-fn comment_keyword(target: &AttrTarget) -> &'static str {
-    if target.sub.is_some() {
-        return "COLUMN";
-    }
-    match &target.object {
-        DbObjectId::Schema { .. } => "SCHEMA",
-        DbObjectId::Table { .. } => "TABLE",
-        DbObjectId::View { .. } => "VIEW",
-        DbObjectId::Type { .. } => "TYPE",
-        DbObjectId::Domain { .. } => "DOMAIN",
-        DbObjectId::Collation { .. } => "COLLATION",
-        DbObjectId::Function { .. } => "FUNCTION",
-        DbObjectId::Procedure { .. } => "PROCEDURE",
-        DbObjectId::Aggregate { .. } => "AGGREGATE",
-        DbObjectId::Operator { .. } => "OPERATOR",
-        DbObjectId::Cast { .. } => "CAST",
-        DbObjectId::Sequence { .. } => "SEQUENCE",
-        DbObjectId::Index { .. } => "INDEX",
-        DbObjectId::Constraint { .. } => "CONSTRAINT",
-        DbObjectId::Trigger { .. } => "TRIGGER",
-        DbObjectId::Policy { .. } => "POLICY",
-        DbObjectId::Extension { .. } => "EXTENSION",
-        // Not used as comment targets; fall back to a neutral keyword.
-        DbObjectId::Grant { .. } | DbObjectId::Comment { .. } | DbObjectId::Column { .. } => "",
-    }
-}
-
-/// The object reference that follows the keyword, e.g. `"s"."t"`,
-/// `"s"."t"."col"`, `"name" ON "s"."t"`, or `"s"."f"(args)`.
-fn comment_reference(target: &AttrTarget) -> String {
-    if let Some(SubObject::Column { name }) = &target.sub {
-        // COLUMN relation.column — the parent is a table, view, or composite type.
-        if let Some((schema, relation)) = relation_parts(&target.object) {
-            return format!(
-                "{}.{}.{}",
-                quote_ident(schema),
-                quote_ident(relation),
-                quote_ident(name)
-            );
-        }
-    }
-
-    match &target.object {
-        DbObjectId::Schema { name } | DbObjectId::Extension { name } => quote_ident(name),
-        DbObjectId::Table { schema, name }
-        | DbObjectId::View { schema, name }
-        | DbObjectId::Type { schema, name }
-        | DbObjectId::Domain { schema, name }
-        | DbObjectId::Collation { schema, name }
-        | DbObjectId::Sequence { schema, name }
-        | DbObjectId::Index { schema, name } => {
-            format!("{}.{}", quote_ident(schema), quote_ident(name))
-        }
-        DbObjectId::Function {
-            schema,
-            name,
-            arguments,
-        }
-        | DbObjectId::Procedure {
-            schema,
-            name,
-            arguments,
-        }
-        | DbObjectId::Aggregate {
-            schema,
-            name,
-            arguments,
-        } => format!(
-            "{}.{}({})",
-            quote_ident(schema),
-            quote_ident(name),
-            arguments
-        ),
-        // Operators: the symbol (e.g. `===`) is NOT a quotable identifier, so it is
-        // emitted bare. Renders e.g. `"app".=== (app.money, app.money)`.
-        DbObjectId::Operator {
-            schema,
-            name,
-            arguments,
-        } => format!("{}.{} ({})", quote_ident(schema), name, arguments),
-        // Casts: `(source AS target)`. The type names come from format_type and are
-        // not quotable identifiers (e.g. `character varying`), so they're emitted bare.
-        DbObjectId::Cast { source, target } => format!("({source} AS {target})"),
-        DbObjectId::Constraint {
-            schema,
-            table,
-            name,
-        }
-        | DbObjectId::Trigger {
-            schema,
-            table,
-            name,
-        }
-        | DbObjectId::Policy {
-            schema,
-            table,
-            name,
-        } => format!(
-            "{} ON {}.{}",
-            quote_ident(name),
-            quote_ident(schema),
-            quote_ident(table)
-        ),
-        DbObjectId::Grant { .. } | DbObjectId::Comment { .. } | DbObjectId::Column { .. } => {
-            String::new()
-        }
-    }
-}
-
-/// Extract (schema, relation_name) from an object that can own columns.
-fn relation_parts(object: &DbObjectId) -> Option<(&str, &str)> {
-    match object {
-        DbObjectId::Table { schema, name }
-        | DbObjectId::View { schema, name }
-        | DbObjectId::Type { schema, name } => Some((schema, name)),
-        _ => None,
+/// What is commented on, such as `TABLE "s"."t"` or `COLUMN "s"."t"."col"`.
+fn comment_target(target: &AttrTarget) -> String {
+    let object = object_reference(&target.object);
+    match target.column_name() {
+        Some(column) => format!("COLUMN {object}.{}", quote_ident(column)),
+        None => format!("{} {object}", target.object.kind().to_uppercase()),
     }
 }
 
@@ -308,5 +171,121 @@ mod tests {
                 })
             }
         );
+    }
+
+    /// The statement for each kind of object that can have a comment.
+    #[test]
+    fn test_comment_on_each_kind() {
+        let s = str::to_string;
+        let in_schema = |build: fn(String, String) -> DbObjectId| build(s("a b"), s("n"));
+        let cases = [
+            (DbObjectId::Schema { name: s("a b") }, r#"SCHEMA "a b""#),
+            (
+                DbObjectId::Extension {
+                    name: s("uuid-ossp"),
+                },
+                r#"EXTENSION "uuid-ossp""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Table { schema, name }),
+                r#"TABLE "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::View { schema, name }),
+                r#"VIEW "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Type { schema, name }),
+                r#"TYPE "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Domain { schema, name }),
+                r#"DOMAIN "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Collation { schema, name }),
+                r#"COLLATION "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Sequence { schema, name }),
+                r#"SEQUENCE "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Index { schema, name }),
+                r#"INDEX "a b"."n""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Function {
+                    schema,
+                    name,
+                    arguments: "x integer".to_string(),
+                }),
+                r#"FUNCTION "a b"."n"(x integer)"#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Procedure {
+                    schema,
+                    name,
+                    arguments: String::new(),
+                }),
+                r#"PROCEDURE "a b"."n"()"#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Aggregate {
+                    schema,
+                    name,
+                    arguments: "integer".to_string(),
+                }),
+                r#"AGGREGATE "a b"."n"(integer)"#,
+            ),
+            (
+                DbObjectId::Operator {
+                    schema: s("a b"),
+                    name: s("==="),
+                    arguments: s("integer, integer"),
+                },
+                r#"OPERATOR "a b".=== (integer, integer)"#,
+            ),
+            (
+                DbObjectId::Cast {
+                    source: s("text"),
+                    target: s("app.ty"),
+                },
+                "CAST (text AS app.ty)",
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Constraint {
+                    schema,
+                    table: "t".to_string(),
+                    name,
+                }),
+                r#"CONSTRAINT "n" ON "a b"."t""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Trigger {
+                    schema,
+                    table: "t".to_string(),
+                    name,
+                }),
+                r#"TRIGGER "n" ON "a b"."t""#,
+            ),
+            (
+                in_schema(|schema, name| DbObjectId::Policy {
+                    schema,
+                    table: "t".to_string(),
+                    name,
+                }),
+                r#"POLICY "n" ON "a b"."t""#,
+            ),
+        ];
+        for (object, expected) in cases {
+            let op = CommentOperation::Drop {
+                target: AttrTarget::object(object),
+            };
+            assert_eq!(
+                op.to_sql()[0].sql,
+                format!("COMMENT ON {expected} IS NULL;")
+            );
+        }
     }
 }

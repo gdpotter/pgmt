@@ -105,37 +105,167 @@ pub enum DbObjectId {
     },
 }
 
-impl DbObjectId {
-    /// Get the schema name for this object, if applicable.
-    /// Returns None for schema-less objects like Schema (where name IS the schema),
-    /// Extension (database-wide), Grant (uses composite ID), and Comment (delegates to inner).
-    pub fn schema(&self) -> Option<&str> {
+/// The shape of an object's name: which parts PostgreSQL needs to find it.
+///
+/// Code that only needs a name, such as `COMMENT ON` and `GRANT`, handles these
+/// few shapes rather than every kind of object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectName<'a> {
+    /// `name`, not in any schema.
+    Global { name: &'a str },
+    /// `schema.name`
+    InSchema { schema: &'a str, name: &'a str },
+    /// `schema.name(arguments)`
+    Routine {
+        schema: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    /// `schema.symbol(left, right)`. The symbol is not an identifier, so it is
+    /// never quoted.
+    Operator {
+        schema: &'a str,
+        symbol: &'a str,
+        arguments: &'a str,
+    },
+    /// `name` on the table `schema.table`
+    OnTable {
+        schema: &'a str,
+        table: &'a str,
+        name: &'a str,
+    },
+    /// `(source AS target)`
+    Cast { source: &'a str, target: &'a str },
+}
+
+impl fmt::Display for ObjectName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DbObjectId::Schema { name } => Some(name.as_str()),
-            DbObjectId::Table { schema, .. }
-            | DbObjectId::View { schema, .. }
-            | DbObjectId::Type { schema, .. }
-            | DbObjectId::Domain { schema, .. }
-            | DbObjectId::Collation { schema, .. }
-            | DbObjectId::Function { schema, .. }
-            | DbObjectId::Procedure { schema, .. }
-            | DbObjectId::Sequence { schema, .. }
-            | DbObjectId::Index { schema, .. }
-            | DbObjectId::Constraint { schema, .. }
-            | DbObjectId::Trigger { schema, .. }
-            | DbObjectId::Policy { schema, .. }
-            | DbObjectId::Aggregate { schema, .. }
-            | DbObjectId::Operator { schema, .. }
-            | DbObjectId::Column { schema, .. } => Some(schema.as_str()),
-            DbObjectId::Grant { .. } | DbObjectId::Extension { .. } | DbObjectId::Cast { .. } => {
-                None
+            Self::Global { name } => write!(f, "{name}"),
+            Self::InSchema { schema, name } => write!(f, "{schema}.{name}"),
+            Self::Routine {
+                schema,
+                name,
+                arguments,
             }
-            DbObjectId::Comment { object_id } => object_id.schema(),
+            | Self::Operator {
+                schema,
+                symbol: name,
+                arguments,
+            } => write!(f, "{schema}.{name}({arguments})"),
+            Self::OnTable {
+                schema,
+                table,
+                name,
+            } => write!(f, "{schema}.{table}.{name}"),
+            Self::Cast { source, target } => write!(f, "({source} AS {target})"),
+        }
+    }
+}
+
+impl DbObjectId {
+    /// The object's name. A comment has the name of the object it is on.
+    pub fn object_name(&self) -> ObjectName<'_> {
+        match self {
+            Self::Schema { name } | Self::Extension { name } | Self::Grant { id: name } => {
+                ObjectName::Global { name }
+            }
+            Self::Table { schema, name }
+            | Self::View { schema, name }
+            | Self::Type { schema, name }
+            | Self::Domain { schema, name }
+            | Self::Collation { schema, name }
+            | Self::Sequence { schema, name }
+            | Self::Index { schema, name } => ObjectName::InSchema { schema, name },
+            Self::Function {
+                schema,
+                name,
+                arguments,
+            }
+            | Self::Procedure {
+                schema,
+                name,
+                arguments,
+            }
+            | Self::Aggregate {
+                schema,
+                name,
+                arguments,
+            } => ObjectName::Routine {
+                schema,
+                name,
+                arguments,
+            },
+            Self::Operator {
+                schema,
+                name,
+                arguments,
+            } => ObjectName::Operator {
+                schema,
+                symbol: name,
+                arguments,
+            },
+            Self::Constraint {
+                schema,
+                table,
+                name,
+            }
+            | Self::Trigger {
+                schema,
+                table,
+                name,
+            }
+            | Self::Policy {
+                schema,
+                table,
+                name,
+            }
+            | Self::Column {
+                schema,
+                table,
+                column: name,
+            } => ObjectName::OnTable {
+                schema,
+                table,
+                name,
+            },
+            Self::Cast { source, target } => ObjectName::Cast { source, target },
+            Self::Comment { object_id } => object_id.object_name(),
+        }
+    }
+
+    /// The object's schema. A schema is its own; extensions, casts and grants
+    /// have none.
+    pub fn schema(&self) -> Option<&str> {
+        if let Self::Schema { name } = self {
+            return Some(name);
+        }
+        if let Self::Comment { object_id } = self {
+            return object_id.schema();
+        }
+        match self.object_name() {
+            ObjectName::InSchema { schema, .. }
+            | ObjectName::Routine { schema, .. }
+            | ObjectName::Operator { schema, .. }
+            | ObjectName::OnTable { schema, .. } => Some(schema),
+            ObjectName::Global { .. } | ObjectName::Cast { .. } => None,
+        }
+    }
+
+    /// The object's own name, without its schema, table or arguments.
+    pub fn name(&self) -> String {
+        match self.object_name() {
+            ObjectName::Global { name }
+            | ObjectName::InSchema { name, .. }
+            | ObjectName::Routine { name, .. }
+            | ObjectName::Operator { symbol: name, .. }
+            | ObjectName::OnTable { name, .. } => name.to_string(),
+            cast @ ObjectName::Cast { .. } => cast.to_string(),
         }
     }
 
     /// The object kind as a lowercase word, matching the leading word of the
-    /// `Display` form.
+    /// `Display` form. In capitals it is the kind's SQL keyword.
     ///
     /// This is a machine-readable name that consumers key on (`--format json`
     /// emits it), so a variant's word is part of the output contract: renaming
@@ -166,92 +296,18 @@ impl DbObjectId {
         }
     }
 
-    /// The object's own name, without its schema: what `Display` prints after
-    /// the schema qualifier. A function or aggregate reports the bare name, not
-    /// the signature — [`Display`] is the fully qualified form.
-    ///
-    /// [`Display`]: fmt::Display
-    pub fn name(&self) -> String {
-        match self {
-            DbObjectId::Schema { name }
-            | DbObjectId::Table { name, .. }
-            | DbObjectId::View { name, .. }
-            | DbObjectId::Type { name, .. }
-            | DbObjectId::Domain { name, .. }
-            | DbObjectId::Collation { name, .. }
-            | DbObjectId::Function { name, .. }
-            | DbObjectId::Procedure { name, .. }
-            | DbObjectId::Sequence { name, .. }
-            | DbObjectId::Index { name, .. }
-            | DbObjectId::Constraint { name, .. }
-            | DbObjectId::Trigger { name, .. }
-            | DbObjectId::Policy { name, .. }
-            | DbObjectId::Extension { name }
-            | DbObjectId::Aggregate { name, .. }
-            | DbObjectId::Operator { name, .. } => name.clone(),
-            DbObjectId::Column { column, .. } => column.clone(),
-            DbObjectId::Grant { id } => id.clone(),
-            DbObjectId::Cast { source, target } => format!("({source} AS {target})"),
-            DbObjectId::Comment { object_id } => object_id.name(),
-        }
+    /// [`Self::kind`] with a leading capital, for headings in reports.
+    pub fn kind_title(&self) -> String {
+        let (initial, rest) = self.kind().split_at(1);
+        format!("{}{rest}", initial.to_uppercase())
     }
 }
 
 impl fmt::Display for DbObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Schema { name } => write!(f, "schema {name}"),
-            Self::Table { schema, name } => write!(f, "table {schema}.{name}"),
-            Self::View { schema, name } => write!(f, "view {schema}.{name}"),
-            Self::Type { schema, name } => write!(f, "type {schema}.{name}"),
-            Self::Domain { schema, name } => write!(f, "domain {schema}.{name}"),
-            Self::Collation { schema, name } => write!(f, "collation {schema}.{name}"),
-            Self::Function {
-                schema,
-                name,
-                arguments,
-            } => write!(f, "function {schema}.{name}({arguments})"),
-            Self::Procedure {
-                schema,
-                name,
-                arguments,
-            } => write!(f, "procedure {schema}.{name}({arguments})"),
-            Self::Sequence { schema, name } => write!(f, "sequence {schema}.{name}"),
-            Self::Index { schema, name } => write!(f, "index {schema}.{name}"),
-            Self::Constraint {
-                schema,
-                table,
-                name,
-            } => write!(f, "constraint {schema}.{table}.{name}"),
-            Self::Grant { id } => write!(f, "grant {id}"),
-            Self::Trigger {
-                schema,
-                table,
-                name,
-            } => write!(f, "trigger {schema}.{table}.{name}"),
-            Self::Policy {
-                schema,
-                table,
-                name,
-            } => write!(f, "policy {schema}.{table}.{name}"),
             Self::Comment { object_id } => write!(f, "comment on {object_id}"),
-            Self::Extension { name } => write!(f, "extension {name}"),
-            Self::Aggregate {
-                schema,
-                name,
-                arguments,
-            } => write!(f, "aggregate {schema}.{name}({arguments})"),
-            Self::Operator {
-                schema,
-                name,
-                arguments,
-            } => write!(f, "operator {schema}.{name}({arguments})"),
-            Self::Cast { source, target } => write!(f, "cast ({source} AS {target})"),
-            Self::Column {
-                schema,
-                table,
-                column,
-            } => write!(f, "column {schema}.{table}.{column}"),
+            _ => write!(f, "{} {}", self.kind(), self.object_name()),
         }
     }
 }

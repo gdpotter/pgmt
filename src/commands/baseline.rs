@@ -141,42 +141,20 @@ pub async fn cmd_migrate_baseline(
             debug!("Migration step dependencies:");
             for (idx, step) in result.steps.iter().enumerate() {
                 let step_id = step.db_object_id();
-                let step_type = match step {
-                    crate::diff::operations::MigrationStep::Schema(_) => "Schema",
-                    crate::diff::operations::MigrationStep::Table(_) => "Table",
-                    crate::diff::operations::MigrationStep::View(_) => "View",
-                    crate::diff::operations::MigrationStep::Type(_) => "Type",
-                    crate::diff::operations::MigrationStep::Domain(_) => "Domain",
-                    crate::diff::operations::MigrationStep::Collation(_) => "Collation",
-                    crate::diff::operations::MigrationStep::Sequence(_) => "Sequence",
-                    crate::diff::operations::MigrationStep::Function(_) => "Function",
-                    crate::diff::operations::MigrationStep::Aggregate(_) => "Aggregate",
-                    crate::diff::operations::MigrationStep::Operator(_) => "Operator",
-                    crate::diff::operations::MigrationStep::Cast(_) => "Cast",
-                    crate::diff::operations::MigrationStep::Index(_) => "Index",
-                    crate::diff::operations::MigrationStep::Constraint(_) => "Constraint",
-                    crate::diff::operations::MigrationStep::Trigger(_) => "Trigger",
-                    crate::diff::operations::MigrationStep::Policy(_) => "Policy",
-                    crate::diff::operations::MigrationStep::Extension(_) => "Extension",
-                    crate::diff::operations::MigrationStep::Grant(_) => "Grant",
-                    crate::diff::operations::MigrationStep::Comment(_) => "Comment",
-                };
-
                 let dependencies = replayed
                     .forward_deps
                     .get(&step_id)
                     .map(|deps| {
                         deps.iter()
-                            .map(|d| format!("{:?}", d))
+                            .map(|d| d.to_string())
                             .collect::<Vec<_>>()
                             .join(", ")
                     })
                     .unwrap_or_else(|| "none".to_string());
 
                 debug!(
-                    "  Step {}: {} {:?} -> depends on: [{}]",
+                    "  Step {}: {} -> depends on: [{}]",
                     idx + 1,
-                    step_type,
                     step_id,
                     dependencies
                 );

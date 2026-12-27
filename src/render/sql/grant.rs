@@ -6,7 +6,7 @@
 use crate::catalog::grant::{Grant, GranteeType};
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::ColumnGrants;
-use crate::render::quote_ident;
+use crate::render::{object_reference, quote_ident};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Render a grantee for the `TO`/`FROM` clause: a quoted role name, or `PUBLIC`.
@@ -124,74 +124,23 @@ fn render_privileges_and_object(grant: &Grant) -> (String, String) {
     )
 }
 
-/// Render the object clause for GRANT/REVOKE statements.
-///
-/// PostgreSQL GRANT syntax rules:
-/// - Tables and views: No object type keyword (just schema.name)
-/// - Other objects: Require object type keyword (e.g., SCHEMA name, FUNCTION schema.name)
+/// What a GRANT or REVOKE is on, such as `SCHEMA "s"` or `"s"."t"`.
 pub fn render_grant_object_clause(object: &DbObjectId) -> String {
+    let reference = object_reference(object);
     match object {
-        // Tables and views don't require a keyword.
-        DbObjectId::Table { schema, name } | DbObjectId::View { schema, name } => {
-            format!("{}.{}", quote_ident(schema), quote_ident(name))
+        // A relation is written without a keyword.
+        DbObjectId::Table { .. } | DbObjectId::View { .. } => reference,
+        // PostgreSQL has no `GRANT ... ON AGGREGATE`.
+        DbObjectId::Aggregate { .. } => format!("FUNCTION {reference}"),
+        DbObjectId::Schema { .. }
+        | DbObjectId::Function { .. }
+        | DbObjectId::Procedure { .. }
+        | DbObjectId::Sequence { .. }
+        | DbObjectId::Type { .. }
+        | DbObjectId::Domain { .. } => {
+            format!("{} {reference}", object.kind().to_uppercase())
         }
-        DbObjectId::Schema { name } => format!("SCHEMA {}", quote_ident(name)),
-        DbObjectId::Function {
-            schema,
-            name,
-            arguments,
-        } => format!(
-            "FUNCTION {}.{}({})",
-            quote_ident(schema),
-            quote_ident(name),
-            arguments
-        ),
-        DbObjectId::Procedure {
-            schema,
-            name,
-            arguments,
-        } => format!(
-            "PROCEDURE {}.{}({})",
-            quote_ident(schema),
-            quote_ident(name),
-            arguments
-        ),
-        // PostgreSQL grants on aggregates use the FUNCTION keyword, not AGGREGATE.
-        DbObjectId::Aggregate {
-            schema,
-            name,
-            arguments,
-        } => format!(
-            "FUNCTION {}.{}({})",
-            quote_ident(schema),
-            quote_ident(name),
-            arguments
-        ),
-        DbObjectId::Sequence { schema, name } => {
-            format!("SEQUENCE {}.{}", quote_ident(schema), quote_ident(name))
-        }
-        DbObjectId::Type { schema, name } => {
-            format!("TYPE {}.{}", quote_ident(schema), quote_ident(name))
-        }
-        DbObjectId::Domain { schema, name } => {
-            format!("DOMAIN {}.{}", quote_ident(schema), quote_ident(name))
-        }
-        // Columns are handled by render_privileges_and_object; the rest are not
-        // grantable object kinds.
-        DbObjectId::Index { .. }
-        | DbObjectId::Constraint { .. }
-        | DbObjectId::Trigger { .. }
-        | DbObjectId::Policy { .. }
-        | DbObjectId::Extension { .. }
-        | DbObjectId::Operator { .. }
-        | DbObjectId::Cast { .. }
-        // Collations have no privileges in PostgreSQL (no GRANT ON COLLATION).
-        | DbObjectId::Collation { .. }
-        | DbObjectId::Grant { .. }
-        | DbObjectId::Comment { .. }
-        | DbObjectId::Column { .. } => {
-            unreachable!("not a grantable object kind: {object}")
-        }
+        _ => unreachable!("not a grantable object kind: {object}"),
     }
 }
 

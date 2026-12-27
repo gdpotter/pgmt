@@ -18,7 +18,7 @@ pub mod trigger;
 pub mod types;
 pub mod view;
 
-use crate::catalog::id::DbObjectId;
+use crate::catalog::id::{DbObjectId, ObjectName};
 use crate::diff::operations::MigrationStep;
 
 /// Trait for rendering SQL from operations
@@ -69,6 +69,40 @@ pub fn quote_ident(ident: &str) -> String {
 
 pub fn escape_string(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
+}
+
+/// An object as it is written after its keyword in a statement about it, such as
+/// `"app"."users"`, `"app"."f"(integer)` or `"name" ON "app"."users"`.
+///
+/// Arguments and a cast's types come from PostgreSQL already formatted.
+pub fn object_reference(id: &DbObjectId) -> String {
+    match id.object_name() {
+        ObjectName::Global { name } => quote_ident(name),
+        ObjectName::InSchema { schema, name } => {
+            format!("{}.{}", quote_ident(schema), quote_ident(name))
+        }
+        ObjectName::Routine {
+            schema,
+            name,
+            arguments,
+        } => format!("{}.{}({arguments})", quote_ident(schema), quote_ident(name)),
+        ObjectName::Operator {
+            schema,
+            symbol,
+            arguments,
+        } => format!("{}.{symbol} ({arguments})", quote_ident(schema)),
+        ObjectName::OnTable {
+            schema,
+            table,
+            name,
+        } => format!(
+            "{} ON {}.{}",
+            quote_ident(name),
+            quote_ident(schema),
+            quote_ident(table)
+        ),
+        cast @ ObjectName::Cast { .. } => cast.to_string(),
+    }
 }
 
 impl SqlRenderer for MigrationStep {

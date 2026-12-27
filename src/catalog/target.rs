@@ -7,7 +7,7 @@
 //! `render::sql::grant`), since the same object renders differently in a COMMENT
 //! vs a GRANT.
 
-use super::id::DbObjectId;
+use super::id::{DbObjectId, ObjectName};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SubObject {
@@ -73,45 +73,19 @@ impl AttrTarget {
         }
     }
 
-    /// The owning table, for objects that live on a table (constraint, trigger,
-    /// policy) or for a column target.
+    /// The table the object is on, if it is a constraint, trigger or policy.
     #[allow(dead_code)]
     pub fn table(&self) -> Option<&str> {
-        match &self.object {
-            DbObjectId::Constraint { table, .. }
-            | DbObjectId::Trigger { table, .. }
-            | DbObjectId::Policy { table, .. }
-            | DbObjectId::Column { table, .. } => Some(table.as_str()),
+        match self.object.object_name() {
+            ObjectName::OnTable { table, .. } => Some(table),
             _ => None,
         }
     }
 
-    /// The (schema, name) of the owning object, for routing/grouping. Column
-    /// targets report their parent relation. Objects without a schema (extensions)
-    /// report an empty schema.
+    /// The (schema, name) of the owning object. A column target reports its
+    /// relation. The schema is empty for an object that isn't in one.
     pub fn schema_and_name(&self) -> (String, String) {
-        match &self.object {
-            DbObjectId::Schema { name } => (name.clone(), name.clone()),
-            DbObjectId::Table { schema, name }
-            | DbObjectId::View { schema, name }
-            | DbObjectId::Type { schema, name }
-            | DbObjectId::Domain { schema, name }
-            | DbObjectId::Collation { schema, name }
-            | DbObjectId::Sequence { schema, name }
-            | DbObjectId::Index { schema, name } => (schema.clone(), name.clone()),
-            DbObjectId::Function { schema, name, .. }
-            | DbObjectId::Procedure { schema, name, .. }
-            | DbObjectId::Aggregate { schema, name, .. }
-            | DbObjectId::Operator { schema, name, .. } => (schema.clone(), name.clone()),
-            DbObjectId::Constraint { schema, name, .. }
-            | DbObjectId::Trigger { schema, name, .. }
-            | DbObjectId::Policy { schema, name, .. } => (schema.clone(), name.clone()),
-            DbObjectId::Extension { name } => (String::new(), name.clone()),
-            // Casts have no schema; report the source→target pair as the name.
-            DbObjectId::Cast { source, target } => (String::new(), format!("{source} AS {target}")),
-            DbObjectId::Grant { .. } | DbObjectId::Comment { .. } | DbObjectId::Column { .. } => {
-                (String::new(), String::new())
-            }
-        }
+        let schema = self.object.schema().unwrap_or_default();
+        (schema.to_string(), self.object.name())
     }
 }

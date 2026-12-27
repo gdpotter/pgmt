@@ -236,13 +236,12 @@ fn print_text_report(report: &DependencyReport) {
 
 /// An object as the text report shows it, such as `Table: app.users`.
 fn format_object_id(id: &DbObjectId) -> String {
-    if let DbObjectId::Comment { object_id } = id {
-        return format!("Comment on {}", format_object_id(object_id));
+    match id {
+        DbObjectId::Comment { object_id } => {
+            format!("Comment on {}", format_object_id(object_id))
+        }
+        _ => format!("{}: {}", id.kind_title(), id.object_name()),
     }
-    let text = id.to_string();
-    let (kind, rest) = text.split_at(id.kind().len());
-    let (initial, letters) = kind.split_at(1);
-    format!("{}{letters}:{rest}", initial.to_uppercase())
 }
 
 #[cfg(test)]

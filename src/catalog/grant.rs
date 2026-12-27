@@ -35,31 +35,7 @@ pub fn target_key(target: &AttrTarget) -> String {
         let (schema, relation) = target.schema_and_name();
         return format!("column:{}.{}.{}", schema, relation, column);
     }
-    match &target.object {
-        DbObjectId::Table { schema, name } => format!("table:{}.{}", schema, name),
-        DbObjectId::View { schema, name } => format!("view:{}.{}", schema, name),
-        DbObjectId::Schema { name } => format!("schema:{}", name),
-        DbObjectId::Function {
-            schema,
-            name,
-            arguments,
-        } => format!("function:{}.{}({})", schema, name, arguments),
-        DbObjectId::Procedure {
-            schema,
-            name,
-            arguments,
-        } => format!("procedure:{}.{}({})", schema, name, arguments),
-        DbObjectId::Aggregate {
-            schema,
-            name,
-            arguments,
-        } => format!("aggregate:{}.{}({})", schema, name, arguments),
-        DbObjectId::Sequence { schema, name } => format!("sequence:{}.{}", schema, name),
-        DbObjectId::Type { schema, name } => format!("type:{}.{}", schema, name),
-        DbObjectId::Domain { schema, name } => format!("domain:{}.{}", schema, name),
-        // Not grantable object kinds.
-        other => other.to_string(),
-    }
+    format!("{}:{}", target.object.kind(), target.object.object_name())
 }
 
 impl Grant {
