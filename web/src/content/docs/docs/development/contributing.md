@@ -58,16 +58,16 @@ Then add a variant to `DbObjectId` and `MigrationStep`, and a field to
 `Catalog`. The compiler points out the rest, each of which is a question about
 the new type:
 
-| Where                           | Question                                                 |
-| ------------------------------- | -------------------------------------------------------- |
-| `src/catalog/id.rs`             | What is it called, and which parts make up its name?     |
-| `src/catalog/mod.rs`            | Where is it loaded? Add it to `objects()`                |
-| `src/catalog/object.rs`         | Can parts of it have comments of their own?              |
-| `src/config/filter.rs`          | Which schema or table decides whether it is managed?     |
-| `src/diff/mod.rs`               | Which function diffs it?                                 |
-| `src/diff/cascade.rs`           | Can it be dropped and created again without losing data? |
-| `src/diff/namespace.rs`         | Which other types can't share a name with it?            |
-| `src/schema_generator.rs`       | Which file does `pgmt init` write it to?                 |
+| Where                     | Question                                                 |
+| ------------------------- | -------------------------------------------------------- |
+| `src/catalog/id.rs`       | What is it called, and which parts make up its name?     |
+| `src/catalog/mod.rs`      | Where is it loaded? Add it to `objects()`                |
+| `src/catalog/object.rs`   | Can parts of it have comments of their own?              |
+| `src/config/filter.rs`    | Which schema or table decides whether it is managed?     |
+| `src/diff/mod.rs`         | Which function diffs it?                                 |
+| `src/diff/cascade.rs`     | Can it be dropped and created again without losing data? |
+| `src/diff/namespace.rs`   | Which other types can't share a name with it?            |
+| `src/schema_generator.rs` | Which file does `pgmt init` write it to?                 |
 
 One place the compiler can't check: `src/catalog/raw/snapshot.rs` and
 `src/catalog/identity.rs` have to report the same objects as the full catalog,
