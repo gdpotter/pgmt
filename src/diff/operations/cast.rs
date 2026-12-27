@@ -20,20 +20,12 @@ impl CastIdentifier {
 
 /// Operations that can be performed on casts.
 ///
-/// PostgreSQL has no `ALTER CAST`, so any structural change is a DROP + CREATE
-/// (`Replace`). Only the comment can be altered without a recreate.
+/// PostgreSQL has no `ALTER CAST`, so any structural change is a `Drop` and a
+/// `Create`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastOperation {
-    Create {
-        cast: Box<Cast>,
-    },
-    Drop {
-        identifier: CastIdentifier,
-    },
-    Replace {
-        old_cast: Box<Cast>,
-        new_cast: Box<Cast>,
-    },
+    Create { cast: Box<Cast> },
+    Drop { identifier: CastIdentifier },
 }
 
 impl CastOperation {
@@ -41,7 +33,6 @@ impl CastOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Replace { .. } => OperationKind::Alter,
         }
     }
 }

@@ -201,11 +201,14 @@ async fn test_replace_operator_migration() -> Result<()> {
             &["CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = my_eq2)"],
             |steps, final_catalog| {
                 assert!(
-                    steps.iter().any(|s| matches!(
-                        s,
-                        MigrationStep::Operator(OperatorOperation::Replace { .. })
-                    )),
-                    "a function change should produce an operator Replace step"
+                    matches!(
+                        steps,
+                        [
+                            MigrationStep::Operator(OperatorOperation::Drop { .. }),
+                            MigrationStep::Operator(OperatorOperation::Create { .. })
+                        ]
+                    ),
+                    "expected a drop and a create, got: {steps:#?}"
                 );
 
                 // Round-trip: the operator now points at the new function.
@@ -363,6 +366,43 @@ async fn test_operator_cascades_on_type_change() -> Result<()> {
                 // Round-trip leaves exactly one operator backed by the new type.
                 assert_eq!(final_catalog.operators.len(), 1);
                 assert_eq!(final_catalog.types.len(), 1);
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Changing an operator drops and creates it, so what uses it is dropped before
+/// and recreated after, and its own comment is set again.
+#[tokio::test]
+async fn test_replaced_operator_recreates_dependents_and_keeps_comment() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    helper
+        .run_migration_test(
+            &[
+                "CREATE FUNCTION my_eq(integer, integer) RETURNS boolean \
+                 AS $$ SELECT $1 = $2 $$ LANGUAGE sql IMMUTABLE",
+                "CREATE FUNCTION my_eq2(integer, integer) RETURNS boolean \
+                 AS $$ SELECT $1 = $2 $$ LANGUAGE sql IMMUTABLE",
+                "CREATE TABLE t (id integer)",
+            ],
+            &[
+                "CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = my_eq)",
+                "COMMENT ON OPERATOR === (integer, integer) IS 'same'",
+                "CREATE VIEW v AS SELECT id FROM t WHERE id === 1",
+                "ALTER TABLE t ADD CONSTRAINT chk CHECK (id === id)",
+            ],
+            &[
+                "CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = my_eq2)",
+                "COMMENT ON OPERATOR === (integer, integer) IS 'same'",
+                "CREATE VIEW v AS SELECT id FROM t WHERE id === 1",
+                "ALTER TABLE t ADD CONSTRAINT chk CHECK (id === id)",
+            ],
+            |_, final_catalog| {
+                assert_eq!(final_catalog.views.len(), 1);
+                assert_eq!(final_catalog.constraints.len(), 1);
+                assert_eq!(final_catalog.operators[0].comment.as_deref(), Some("same"));
                 Ok(())
             },
         )

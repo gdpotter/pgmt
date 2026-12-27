@@ -195,10 +195,14 @@ async fn test_replace_cast_migration() -> Result<()> {
             &["CREATE CAST (celsius AS fahrenheit) WITH FUNCTION c_to_f(celsius) AS ASSIGNMENT"],
             |steps, final_catalog| {
                 assert!(
-                    steps
-                        .iter()
-                        .any(|s| matches!(s, MigrationStep::Cast(CastOperation::Replace { .. }))),
-                    "a context change should produce a cast Replace step"
+                    matches!(
+                        steps,
+                        [
+                            MigrationStep::Cast(CastOperation::Drop { .. }),
+                            MigrationStep::Cast(CastOperation::Create { .. })
+                        ]
+                    ),
+                    "expected a drop and a create, got: {steps:#?}"
                 );
                 assert_eq!(final_catalog.casts.len(), 1);
                 assert!(

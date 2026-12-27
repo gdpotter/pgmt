@@ -2,6 +2,8 @@ use crate::helpers::harness::with_test_db;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
+use pgmt::catalog::grant::GranteeType;
+use pgmt::catalog::id::DbObjectId;
 use pgmt::diff::operations::{AggregateOperation, MigrationStep};
 use pgmt::diff::plan;
 
@@ -153,27 +155,18 @@ async fn test_replace_aggregate_migration() -> Result<()> {
                     INITCOND = 'N/A'
                 )"],
             |steps, final_catalog| -> Result<()> {
-                // Should have a Replace step (since definition changed)
-                let replace_step = steps
-                    .iter()
-                    .find(|s| {
-                        matches!(
-                            s,
-                            MigrationStep::Aggregate(AggregateOperation::Replace { .. })
-                        )
-                    })
-                    .expect("Should have Replace Aggregate step");
-
-                match replace_step {
-                    MigrationStep::Aggregate(AggregateOperation::Replace {
-                        old_aggregate,
-                        new_aggregate,
-                    }) => {
-                        assert_eq!(old_aggregate.initial_value, Some("".to_string()));
-                        assert_eq!(new_aggregate.initial_value, Some("N/A".to_string()));
-                    }
-                    _ => panic!("Expected Replace Aggregate step"),
-                }
+                assert!(
+                    matches!(
+                        steps,
+                        [
+                            MigrationStep::Aggregate(AggregateOperation::Drop { .. }),
+                            MigrationStep::Aggregate(AggregateOperation::Create { .. }),
+                            // The drop discards the privileges, so they are stated again.
+                            MigrationStep::Grant(_),
+                        ]
+                    ),
+                    "expected a drop and a create, got: {steps:#?}"
+                );
 
                 // Verify final state
                 assert_eq!(final_catalog.aggregates.len(), 1);
@@ -444,4 +437,41 @@ async fn test_aggregate_cascade_on_function_drop() -> Result<()> {
         .await
     })
     .await
+}
+
+/// Changing an aggregate drops and creates it. The drop discards its
+/// privileges, so the plan restores them.
+#[tokio::test]
+async fn test_replaced_aggregate_keeps_its_grants() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let sfunc = create_sfunc_sql("test_schema", "concat_sfunc");
+    let aggregate = |initcond: &str| {
+        format!(
+            "CREATE AGGREGATE test_schema.group_concat(text) (
+                SFUNC = test_schema.concat_sfunc, STYPE = text, INITCOND = '{initcond}')"
+        )
+    };
+    let revoke = "REVOKE ALL ON FUNCTION test_schema.group_concat(text) FROM PUBLIC";
+    let grant = "GRANT EXECUTE ON FUNCTION test_schema.group_concat(text) TO test_app_user";
+
+    // The helper checks that the migrated catalog matches the target.
+    helper
+        .run_migration_test(
+            &["CREATE SCHEMA test_schema", &sfunc],
+            &[&aggregate(""), revoke, grant],
+            &[&aggregate("N/A"), revoke, grant],
+            |_, final_catalog| {
+                let grantees: Vec<_> = final_catalog
+                    .grants
+                    .iter()
+                    .filter(|g| matches!(g.target.object, DbObjectId::Aggregate { .. }))
+                    .map(|g| g.grantee.clone())
+                    .collect();
+                assert!(grantees.contains(&GranteeType::Role("test_app_user".to_string())));
+                assert!(!grantees.contains(&GranteeType::Public));
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
 }

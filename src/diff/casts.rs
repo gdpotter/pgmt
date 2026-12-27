@@ -18,18 +18,15 @@ pub fn diff(old: Option<&Cast>, new: Option<&Cast>) -> Vec<MigrationStep> {
             })]
         }
 
-        // REPLACE or comment-only changes
+        // PostgreSQL has no ALTER CAST, so a structural change is a drop and a
+        // create. They are separate steps so that the cascade recreates
+        // whatever uses the cast around them. Comments are diffed centrally.
         (Some(old_cast), Some(new_cast)) => {
-            let mut steps = Vec::new();
-
             if casts_differ_structurally(old_cast, new_cast) {
-                steps.push(MigrationStep::Cast(CastOperation::Replace {
-                    old_cast: Box::new(old_cast.clone()),
-                    new_cast: Box::new(new_cast.clone()),
-                }));
+                [diff(Some(old_cast), None), diff(None, Some(new_cast))].concat()
+            } else {
+                Vec::new()
             }
-
-            steps
         }
 
         // No change
@@ -96,15 +93,17 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_replace_on_structural_change() {
+    fn test_diff_structural_change_drops_and_creates() {
         let old = test_cast("fahrenheit");
         let mut new = test_cast("fahrenheit");
         new.definition.push_str(" AS ASSIGNMENT");
         let steps = diff(Some(&old), Some(&new));
-        assert_eq!(steps.len(), 1);
         assert!(matches!(
-            &steps[0],
-            MigrationStep::Cast(CastOperation::Replace { .. })
+            steps.as_slice(),
+            [
+                MigrationStep::Cast(CastOperation::Drop { .. }),
+                MigrationStep::Cast(CastOperation::Create { .. })
+            ]
         ));
     }
 }

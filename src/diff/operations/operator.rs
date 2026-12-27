@@ -22,20 +22,11 @@ impl OperatorIdentifier {
 /// Operations that can be performed on user-defined operators.
 ///
 /// Operators cannot change their argument types or implementing function in
-/// place, so any structural change is a DROP + CREATE (`Replace`). Only the
-/// comment can be altered without a recreate.
+/// place, so any structural change is a `Drop` and a `Create`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperatorOperation {
-    Create {
-        operator: Box<Operator>,
-    },
-    Drop {
-        identifier: OperatorIdentifier,
-    },
-    Replace {
-        old_operator: Box<Operator>,
-        new_operator: Box<Operator>,
-    },
+    Create { operator: Box<Operator> },
+    Drop { identifier: OperatorIdentifier },
 }
 
 impl OperatorOperation {
@@ -43,7 +34,6 @@ impl OperatorOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Replace { .. } => OperationKind::Alter,
         }
     }
 }

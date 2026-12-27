@@ -18,18 +18,20 @@ pub fn diff(old: Option<&Operator>, new: Option<&Operator>) -> Vec<MigrationStep
             })]
         }
 
-        // REPLACE or comment-only changes
+        // PostgreSQL has no ALTER for an operator's function or arguments, so a
+        // structural change is a drop and a create. They are separate steps so
+        // that the cascade recreates whatever uses the operator around them.
+        // Comments are diffed centrally.
         (Some(old_operator), Some(new_operator)) => {
-            let mut steps = Vec::new();
-
             if operators_differ_structurally(old_operator, new_operator) {
-                steps.push(MigrationStep::Operator(OperatorOperation::Replace {
-                    old_operator: Box::new(old_operator.clone()),
-                    new_operator: Box::new(new_operator.clone()),
-                }));
+                [
+                    diff(Some(old_operator), None),
+                    diff(None, Some(new_operator)),
+                ]
+                .concat()
+            } else {
+                Vec::new()
             }
-
-            steps
         }
 
         // No change
@@ -103,15 +105,17 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_replace_on_structural_change() {
+    fn test_diff_structural_change_drops_and_creates() {
         let old = test_operator("===");
         let mut new = test_operator("===");
         new.definition.push_str(",\n    HASHES");
         let steps = diff(Some(&old), Some(&new));
-        assert_eq!(steps.len(), 1);
         assert!(matches!(
-            &steps[0],
-            MigrationStep::Operator(OperatorOperation::Replace { .. })
+            steps.as_slice(),
+            [
+                MigrationStep::Operator(OperatorOperation::Drop { .. }),
+                MigrationStep::Operator(OperatorOperation::Create { .. })
+            ]
         ));
     }
 }

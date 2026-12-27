@@ -10,10 +10,6 @@ impl SqlRenderer for OperatorOperation {
         match self {
             OperatorOperation::Create { operator } => vec![render_create_operator(operator)],
             OperatorOperation::Drop { identifier } => vec![render_drop_operator(identifier)],
-            OperatorOperation::Replace { new_operator, .. } => vec![
-                render_drop_operator(&OperatorIdentifier::from_operator(new_operator)),
-                render_create_operator(new_operator),
-            ],
         }
     }
 
@@ -25,7 +21,6 @@ impl SqlRenderer for OperatorOperation {
                 name: identifier.name.clone(),
                 arguments: identifier.arguments.clone(),
             },
-            OperatorOperation::Replace { new_operator, .. } => new_operator.id(),
         }
     }
 }
@@ -88,18 +83,5 @@ mod tests {
         };
         let rendered = render_drop_operator(&identifier);
         assert_eq!(rendered.sql, "DROP OPERATOR \"public\".@@ (NONE, integer);");
-    }
-
-    #[test]
-    fn test_render_replace_drops_then_creates() {
-        let op = test_operator();
-        let operation = OperatorOperation::Replace {
-            old_operator: Box::new(op.clone()),
-            new_operator: Box::new(op),
-        };
-        let rendered = operation.to_sql();
-        assert_eq!(rendered.len(), 2);
-        assert!(rendered[0].sql.contains("DROP OPERATOR"));
-        assert!(rendered[1].sql.contains("CREATE OPERATOR"));
     }
 }

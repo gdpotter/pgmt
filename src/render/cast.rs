@@ -10,10 +10,6 @@ impl SqlRenderer for CastOperation {
         match self {
             CastOperation::Create { cast } => vec![render_create_cast(cast)],
             CastOperation::Drop { identifier } => vec![render_drop_cast(identifier)],
-            CastOperation::Replace { new_cast, .. } => vec![
-                render_drop_cast(&CastIdentifier::from_cast(new_cast)),
-                render_create_cast(new_cast),
-            ],
         }
     }
 
@@ -24,7 +20,6 @@ impl SqlRenderer for CastOperation {
                 source: identifier.source.clone(),
                 target: identifier.target.clone(),
             },
-            CastOperation::Replace { new_cast, .. } => new_cast.id(),
         }
     }
 }
@@ -74,18 +69,5 @@ mod tests {
         let identifier = CastIdentifier::from_cast(&test_cast());
         let rendered = render_drop_cast(&identifier);
         assert_eq!(rendered.sql, "DROP CAST (celsius AS fahrenheit);");
-    }
-
-    #[test]
-    fn test_render_replace_drops_then_creates() {
-        let c = test_cast();
-        let operation = CastOperation::Replace {
-            old_cast: Box::new(c.clone()),
-            new_cast: Box::new(c),
-        };
-        let rendered = operation.to_sql();
-        assert_eq!(rendered.len(), 2);
-        assert!(rendered[0].sql.contains("DROP CAST"));
-        assert!(rendered[1].sql.contains("CREATE CAST"));
     }
 }

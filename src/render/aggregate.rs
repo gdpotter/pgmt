@@ -14,13 +14,6 @@ impl SqlRenderer for AggregateOperation {
             AggregateOperation::Drop { identifier } => {
                 vec![render_drop_aggregate(identifier)]
             }
-            AggregateOperation::Replace { new_aggregate, .. } => {
-                // For replace, we drop and recreate
-                vec![
-                    render_drop_aggregate(&AggregateIdentifier::from_aggregate(new_aggregate)),
-                    render_create_aggregate(new_aggregate),
-                ]
-            }
         }
     }
 
@@ -35,11 +28,6 @@ impl SqlRenderer for AggregateOperation {
                 schema: identifier.schema.clone(),
                 name: identifier.name.clone(),
                 arguments: identifier.arguments.clone(),
-            },
-            AggregateOperation::Replace { new_aggregate, .. } => DbObjectId::Aggregate {
-                schema: new_aggregate.schema.clone(),
-                name: new_aggregate.name.clone(),
-                arguments: new_aggregate.arguments.clone(),
             },
         }
     }
@@ -149,23 +137,5 @@ mod tests {
         let rendered_list = operation.to_sql();
         assert_eq!(rendered_list.len(), 1);
         assert!(rendered_list[0].sql.contains("DROP AGGREGATE"));
-    }
-
-    #[test]
-    fn test_render_replace_operation() {
-        let old_aggregate = create_test_aggregate();
-        let mut new_aggregate = create_test_aggregate();
-        new_aggregate.initial_value = Some("N/A".to_string());
-        new_aggregate.definition = "CREATE AGGREGATE public.group_concat(text) (\n    SFUNC = public.group_concat_state,\n    STYPE = text,\n    INITCOND = 'N/A'\n)".to_string();
-
-        let operation = AggregateOperation::Replace {
-            old_aggregate: Box::new(old_aggregate),
-            new_aggregate: Box::new(new_aggregate),
-        };
-
-        let rendered_list = operation.to_sql();
-        assert_eq!(rendered_list.len(), 2);
-        assert!(rendered_list[0].sql.contains("DROP AGGREGATE"));
-        assert!(rendered_list[1].sql.contains("CREATE AGGREGATE"));
     }
 }

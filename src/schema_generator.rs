@@ -525,9 +525,6 @@ impl SchemaGenerator {
             AggregateOperation::Drop { identifier, .. } => {
                 (identifier.schema.clone(), identifier.name.clone())
             }
-            AggregateOperation::Replace { new_aggregate, .. } => {
-                (new_aggregate.schema.clone(), new_aggregate.name.clone())
-            }
         }
     }
 

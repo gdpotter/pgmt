@@ -23,19 +23,20 @@ pub fn diff(old: Option<&Aggregate>, new: Option<&Aggregate>) -> Vec<MigrationSt
             })]
         }
 
-        // REPLACE or comment-only changes
+        // PostgreSQL has no ALTER for an aggregate's definition, so a
+        // structural change is a drop and a create. They are separate steps so
+        // that the cascade recreates whatever uses the aggregate around them.
+        // Comments are diffed centrally.
         (Some(old_aggregate), Some(new_aggregate)) => {
-            let mut steps = Vec::new();
-
             if aggregates_differ_structurally(old_aggregate, new_aggregate) {
-                // Structural changes require replacement
-                steps.push(MigrationStep::Aggregate(AggregateOperation::Replace {
-                    old_aggregate: Box::new(old_aggregate.clone()),
-                    new_aggregate: Box::new(new_aggregate.clone()),
-                }));
+                [
+                    diff(Some(old_aggregate), None),
+                    diff(None, Some(new_aggregate)),
+                ]
+                .concat()
+            } else {
+                Vec::new()
             }
-
-            steps
         }
 
         // No change
@@ -126,25 +127,20 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_replace_aggregate() {
+    fn test_diff_structural_change_drops_and_creates() {
         let old_aggregate = create_test_aggregate("test_agg");
         let mut new_aggregate = create_test_aggregate("test_agg");
         new_aggregate.initial_value = Some("N/A".to_string());
         new_aggregate.definition = "CREATE AGGREGATE public.test_agg(text) (\n    SFUNC = public.group_concat_state,\n    STYPE = text,\n    INITCOND = 'N/A'\n)".to_string();
 
         let steps = diff(Some(&old_aggregate), Some(&new_aggregate));
-        assert_eq!(steps.len(), 1);
-
-        match &steps[0] {
-            MigrationStep::Aggregate(AggregateOperation::Replace {
-                old_aggregate,
-                new_aggregate,
-            }) => {
-                // Verify definitions are different (that's what triggers the replace)
-                assert_ne!(old_aggregate.definition, new_aggregate.definition);
-            }
-            _ => panic!("Expected AggregateOperation::Replace"),
-        }
+        assert!(matches!(
+            steps.as_slice(),
+            [
+                MigrationStep::Aggregate(AggregateOperation::Drop { .. }),
+                MigrationStep::Aggregate(AggregateOperation::Create { .. })
+            ]
+        ));
     }
 
     #[test]

@@ -17,29 +17,13 @@ impl AggregateIdentifier {
             arguments,
         }
     }
-
-    pub fn from_aggregate(aggregate: &Aggregate) -> Self {
-        Self {
-            schema: aggregate.schema.clone(),
-            name: aggregate.name.clone(),
-            arguments: aggregate.arguments.clone(),
-        }
-    }
 }
 
 /// Operations that can be performed on aggregate functions
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AggregateOperation {
-    Create {
-        aggregate: Box<Aggregate>,
-    },
-    Drop {
-        identifier: AggregateIdentifier,
-    },
-    Replace {
-        old_aggregate: Box<Aggregate>,
-        new_aggregate: Box<Aggregate>,
-    },
+    Create { aggregate: Box<Aggregate> },
+    Drop { identifier: AggregateIdentifier },
 }
 
 impl AggregateOperation {
@@ -47,7 +31,6 @@ impl AggregateOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Replace { .. } => OperationKind::Alter,
         }
     }
 }
