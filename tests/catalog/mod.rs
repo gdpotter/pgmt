@@ -6,6 +6,7 @@ pub mod casts;
 pub mod collations;
 pub mod constraints;
 pub mod custom_types;
+pub mod dependency_audit;
 pub mod domains;
 pub mod extension_filtering;
 pub mod extensions;
