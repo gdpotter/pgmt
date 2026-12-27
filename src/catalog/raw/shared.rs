@@ -196,6 +196,8 @@ pub struct TypeEntry {
     /// distinguishes a table's row type from a view's from a standalone
     /// `CREATE TYPE ... AS`.
     pub relkind: Option<String>,
+    /// The range a multirange type was created with.
+    pub range: Option<Oid>,
 }
 
 /// Every type in the database, by OID.
@@ -208,11 +210,20 @@ pub struct TypeEntry {
 #[derive(Debug, Clone, Default)]
 pub struct TypeMap {
     by_oid: BTreeMap<u32, TypeEntry>,
+    /// The functions and casts PostgreSQL created along with a range or
+    /// multirange type, by catalog table and OID, and the type's OID.
+    parts: BTreeMap<(&'static str, u32), Oid>,
 }
 
 impl TypeMap {
     pub fn get(&self, oid: Oid) -> Option<&TypeEntry> {
         self.by_oid.get(&oid.0)
+    }
+
+    /// The type a function or cast was created with, for the constructors and the
+    /// cast to its multirange that come with a range.
+    pub fn owner_of(&self, class: &'static str, oid: Oid) -> Option<Oid> {
+        self.parts.get(&(class, oid.0)).copied()
     }
 
     /// The type a reference actually depends on: for an array, its element
@@ -246,16 +257,22 @@ pub struct ResolvedType<'a> {
     pub extension: Option<&'a str>,
     /// The reference was to an array of this type.
     pub is_array: bool,
+    /// Schema and name of the range this multirange type was created with.
+    range: Option<(&'a str, &'a str)>,
 }
 
 impl ResolvedType<'_> {
     /// The dependency a reference to this type creates: the extension for an
     /// extension-provided type, the domain/table/view/type otherwise, and
-    /// nothing for a built-in.
+    /// nothing for a built-in. A multirange type is part of its range.
     pub fn dependency(&self) -> Option<DbObjectId> {
+        let (schema, name) = match self.range {
+            Some((schema, name)) => (Some(schema), name),
+            None => (self.schema, self.name),
+        };
         resolve_type_dependency(
-            self.schema,
-            Some(self.name),
+            schema,
+            Some(name),
             Some(self.typtype),
             self.relkind,
             self.extension.is_some(),
@@ -287,6 +304,10 @@ impl SharedCatalog {
             relkind: entry.relkind.as_deref(),
             extension: self.extensions.owner(class::PG_TYPE, entry.oid),
             is_array: entry.oid != oid,
+            range: entry.range.and_then(|range| {
+                let range = self.types.get(range)?;
+                Some((self.namespaces.name(range.namespace)?, range.name.as_str()))
+            }),
         })
     }
 }
@@ -406,16 +427,41 @@ pub async fn fetch_types(conn: &mut PgConnection) -> Result<TypeMap> {
             t.typname AS "name!",
             t.typtype::text AS "typtype!",
             t.typelem AS "typelem!",
-            rel.relkind::text AS "relkind?"
+            rel.relkind::text AS "relkind?",
+            r.rngtypid AS "range?"
         FROM pg_type t
         LEFT JOIN pg_class rel ON rel.oid = t.typrelid AND t.typrelid != 0
+        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.
+        LEFT JOIN pg_range r ON (to_jsonb(r)->>'rngmultitypid')::oid = t.oid
         ORDER BY t.oid
         "#
     )
     .fetch_all(&mut *conn)
     .await?;
 
+    let parts = sqlx::query!(
+        r#"
+        SELECT
+            cl.relname::text AS "class!",
+            dep.objid AS "oid!",
+            t.oid AS "type_oid!"
+        FROM pg_depend dep
+        JOIN pg_class cl ON cl.oid = dep.classid
+        JOIN pg_type t ON t.oid = dep.refobjid
+        WHERE dep.deptype = 'i'
+          AND dep.refclassid = 'pg_type'::regclass
+          AND dep.classid IN ('pg_proc'::regclass, 'pg_cast'::regclass)
+        ORDER BY 1, 2, 3
+        "#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
     Ok(TypeMap {
+        parts: parts
+            .into_iter()
+            .filter_map(|row| Some(((class::intern(&row.class)?, row.oid.0), row.type_oid)))
+            .collect(),
         by_oid: rows
             .into_iter()
             .map(|row| {
@@ -428,6 +474,7 @@ pub async fn fetch_types(conn: &mut PgConnection) -> Result<TypeMap> {
                         typtype: row.typtype,
                         typelem: row.typelem,
                         relkind: row.relkind,
+                        range: row.range,
                     },
                 )
             })

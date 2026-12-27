@@ -94,6 +94,11 @@ pub enum ExclusionReason {
     /// own. A `SERIAL` column's sequence is *not* this — it is a standalone
     /// sequence the column merely defaults from, and it stays in the catalog.
     IdentityOwnedSequence { table: String, column: String },
+    /// The function or cast was created with a range type (`pg_depend`
+    /// `deptype = 'i'`): its constructors, and from PostgreSQL 14 on those of its
+    /// multirange type and the cast between the two. `CREATE TYPE` and
+    /// `DROP TYPE` take care of them.
+    PartOfType,
 }
 
 impl ExclusionReason {
@@ -107,6 +112,7 @@ impl ExclusionReason {
             ExclusionReason::InternalTrigger => "InternalTrigger",
             ExclusionReason::BuiltInExtension => "BuiltInExtension",
             ExclusionReason::IdentityOwnedSequence { .. } => "IdentityOwnedSequence",
+            ExclusionReason::PartOfType => "PartOfType",
         }
     }
 }
@@ -340,6 +346,20 @@ pub mod sql {
             "NOT EXISTS (\n    SELECT 1 FROM pg_depend dep\n    \
              WHERE dep.objid = {sequence_oid_expr}\n      \
              AND dep.classid = 'pg_class'::regclass\n      \
+             AND dep.deptype = 'i'\n)"
+        )
+    }
+
+    /// The function or cast addressed by `(class, oid_expr)` was not created with
+    /// a range type.
+    ///
+    /// Mirrors [`super::ExclusionReason::PartOfType`].
+    pub fn not_part_of_a_type(class: &str, oid_expr: &str) -> String {
+        format!(
+            "NOT EXISTS (\n    SELECT 1 FROM pg_depend dep\n    \
+             WHERE dep.objid = {oid_expr}\n      \
+             AND dep.classid = '{class}'::regclass\n      \
+             AND dep.refclassid = 'pg_type'::regclass\n      \
              AND dep.deptype = 'i'\n)"
         )
     }

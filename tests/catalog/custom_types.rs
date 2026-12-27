@@ -3,7 +3,7 @@ use crate::helpers::raw::load_converted;
 
 use anyhow::Result;
 use pgmt::catalog::collation::CollationRef;
-use pgmt::catalog::custom_type::{CustomType, TypeKind};
+use pgmt::catalog::custom_type::{CustomType, RangeDefinition, TypeKind};
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::identity::CatalogIdentity;
 use pgmt::catalog::raw::custom_type as raw_custom_type;
@@ -341,7 +341,17 @@ async fn test_fetch_range_type() {
 
         assert_eq!(type_.schema, "public");
         assert_eq!(type_.name, "float_range");
-        assert_eq!(type_.kind, TypeKind::Range);
+        assert_eq!(
+            type_.kind,
+            TypeKind::Range(RangeDefinition {
+                subtype: "double precision".to_string(),
+                operator_class: None,
+                collation: None,
+                canonical: None,
+                difference: Some(r#""pg_catalog"."float8mi""#.to_string()),
+                multirange_name: None,
+            })
+        );
         assert!(type_.enum_values.is_empty());
         assert!(type_.composite_attributes.is_empty());
 

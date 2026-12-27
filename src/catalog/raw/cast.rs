@@ -167,6 +167,17 @@ pub fn convert(raw: &[RawCast], shared: &SharedCatalog) -> Result<Converted<(Oid
             continue;
         }
 
+        if shared.types.owner_of(class::PG_CAST, row.oid).is_some() {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "cast",
+                user_side.schema.unwrap_or_default(),
+                &cast_name(row),
+                ExclusionReason::PartOfType,
+            ));
+            continue;
+        }
+
         // Dependencies: the source and target types and (for a function cast) the
         // implementing function. A cast has no schema dependency of its own — the
         // types carry their schemas.

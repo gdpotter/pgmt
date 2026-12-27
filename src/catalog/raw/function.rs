@@ -178,6 +178,17 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             continue;
         }
 
+        if shared.types.owner_of(class::PG_PROC, row.oid).is_some() {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "function",
+                schema,
+                &row.name,
+                ExclusionReason::PartOfType,
+            ));
+            continue;
+        }
+
         // Only a row the fetch skipped rendering — that is, one excluded above —
         // may lack a definition or a signature; a routine that converts without a
         // definition would be rendered as an empty `CREATE`, and one without a

@@ -8,7 +8,7 @@
 //! attribute-type classification, dependency derivation, comment attachment —
 //! happens in the converter, where the OIDs die.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
@@ -19,8 +19,11 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{SharedCatalog, class};
 use crate::catalog::collation::CollationRef;
-use crate::catalog::custom_type::{CompositeAttribute, CustomType, EnumValue, TypeKind};
+use crate::catalog::custom_type::{
+    CompositeAttribute, CustomType, EnumValue, RangeDefinition, TypeKind,
+};
 use crate::catalog::id::DbObjectId;
+use crate::render::quote_ident;
 
 /// One `pg_type` row of `typtype` enum, composite or range, before names are
 /// resolved and OIDs are discarded.
@@ -35,6 +38,25 @@ pub struct RawCustomType {
     /// every other kind. Attribute comments are addressed under this OID, not
     /// under the type's.
     pub relation_oid: Option<Oid>,
+    /// The `pg_range` row of a range type.
+    pub range: Option<RawRange>,
+}
+
+/// An object as its namespace and name, unresolved.
+pub type RawName = (Oid, String);
+
+/// One `pg_range` row.
+#[derive(Debug, Clone)]
+pub struct RawRange {
+    /// `format_type(rngsubtype, NULL)`.
+    pub subtype: String,
+    /// The operator class, unless it is a default one.
+    pub operator_class: Option<RawName>,
+    /// The collation, unless it is the subtype's own.
+    pub collation: Option<RawName>,
+    pub canonical: Option<RawName>,
+    pub difference: Option<RawName>,
+    pub multirange: Option<RawName>,
 }
 
 /// One `pg_enum` label of an enum type.
@@ -210,6 +232,21 @@ pub fn convert(
             continue;
         }
 
+        let mut depends_on = vec![DbObjectId::Schema {
+            name: schema.to_string(),
+        }];
+        let kind = match (row.typtype.as_str(), &row.range) {
+            ("e", _) => TypeKind::Enum,
+            ("c", _) => TypeKind::Composite,
+            ("r", Some(range)) => {
+                // The subtype, collation and functions, and the extension an
+                // operator class comes from.
+                depends_on.extend(shared.references(class::PG_TYPE, row.oid));
+                TypeKind::Range(convert_range(range, row, shared)?)
+            }
+            (other, _) => bail!("type {schema}.{} has unexpected kind {other}", row.name),
+        };
+
         kept.insert(row.oid.0, converted.objects.len());
         converted.objects.push(ConvertedCustomType {
             oid: row.oid,
@@ -217,13 +254,11 @@ pub fn convert(
             custom_type: CustomType {
                 schema: schema.to_string(),
                 name: row.name.clone(),
-                kind: TypeKind::from_typtype(&row.typtype),
+                kind,
                 enum_values: Vec::new(),
                 composite_attributes: Vec::new(),
                 comment: None,
-                depends_on: vec![DbObjectId::Schema {
-                    name: schema.to_string(),
-                }],
+                depends_on,
             },
             attribute_attnums: Vec::new(),
         });
@@ -303,7 +338,7 @@ pub fn convert(
 
     for entry in &mut converted.objects {
         // A composite carries one edge per attribute, so two attributes of one
-        // type name it twice.
+        // type name it twice, and a range can be built on one thing twice.
         dedup_preserving_order(&mut entry.custom_type.depends_on);
     }
 
@@ -314,6 +349,62 @@ pub fn convert(
     });
 
     Ok(converted)
+}
+
+fn convert_range(
+    range: &RawRange,
+    row: &RawCustomType,
+    shared: &SharedCatalog,
+) -> Result<RangeDefinition> {
+    let schema_of = |(namespace, name): &RawName| {
+        let schema = shared.namespaces.name(*namespace);
+        schema.with_context(|| format!("{name} has no namespace entry"))
+    };
+    let qualified = |raw: &Option<RawName>| -> Result<Option<String>> {
+        let Some(raw) = raw else { return Ok(None) };
+        let schema = quote_ident(schema_of(raw)?);
+        Ok(Some(format!("{schema}.{}", quote_ident(&raw.1))))
+    };
+    let collation = match &range.collation {
+        Some(raw) => Some(CollationRef {
+            schema: schema_of(raw)?.to_string(),
+            name: raw.1.clone(),
+        }),
+        None => None,
+    };
+    let default_multirange = (row.namespace, default_multirange_name(&row.name));
+    Ok(RangeDefinition {
+        subtype: range.subtype.clone(),
+        operator_class: qualified(&range.operator_class)?,
+        collation,
+        canonical: qualified(&range.canonical)?,
+        difference: qualified(&range.difference)?,
+        multirange_name: qualified(
+            &range
+                .multirange
+                .clone()
+                .filter(|name| *name != default_multirange),
+        )?,
+    })
+}
+
+/// The name PostgreSQL gives a range's multirange type unless told otherwise:
+/// `dayrange` gets `daymultirange`, and `span` gets `span_multirange`.
+fn default_multirange_name(range: &str) -> String {
+    /// `NAMEDATALEN - 1`, the most bytes a name can have.
+    const MAX_LENGTH: usize = 63;
+    fn clip(name: &str, length: usize) -> &str {
+        &name[..name.floor_char_boundary(length)]
+    }
+
+    let name = match range.find("range") {
+        Some(at) => format!("{}multi{}", &range[..at], &range[at..]),
+        None => {
+            let suffix = "_multirange";
+            format!("{}{suffix}", clip(range, MAX_LENGTH - suffix.len()))
+        }
+    };
+    clip(&name, MAX_LENGTH).to_string()
 }
 
 async fn fetch_types(conn: &mut PgConnection) -> Result<Vec<RawCustomType>> {
@@ -333,8 +424,29 @@ async fn fetch_types(conn: &mut PgConnection) -> Result<Vec<RawCustomType>> {
             t.typnamespace AS "namespace!",
             t.typname AS "name!",
             t.typtype::text AS "typtype!",
-            NULLIF(t.typrelid, 0::oid) AS "relation_oid?"
+            NULLIF(t.typrelid, 0::oid) AS "relation_oid?",
+            pg_catalog.format_type(r.rngsubtype, NULL) AS "range_subtype?",
+            opc.opcnamespace AS "opclass_namespace?",
+            opc.opcname AS "opclass_name?",
+            coll.collnamespace AS "collation_namespace?",
+            coll.collname AS "collation_name?",
+            canonical.pronamespace AS "canonical_namespace?",
+            canonical.proname AS "canonical_name?",
+            difference.pronamespace AS "difference_namespace?",
+            difference.proname AS "difference_name?",
+            multirange.typnamespace AS "multirange_namespace?",
+            multirange.typname AS "multirange_name?"
         FROM pg_type t
+        LEFT JOIN pg_range r ON r.rngtypid = t.oid
+        LEFT JOIN pg_type subtype ON subtype.oid = r.rngsubtype
+        LEFT JOIN pg_opclass opc ON opc.oid = r.rngsubopc AND NOT opc.opcdefault
+        LEFT JOIN pg_collation coll
+          ON coll.oid = r.rngcollation AND r.rngcollation != subtype.typcollation
+        LEFT JOIN pg_proc canonical ON canonical.oid = r.rngcanonical
+        LEFT JOIN pg_proc difference ON difference.oid = r.rngsubdiff
+        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.
+        LEFT JOIN pg_type multirange
+          ON multirange.oid = (to_jsonb(r)->>'rngmultitypid')::oid
         WHERE t.typtype IN ('e', 'c', 'r')
           AND NOT EXISTS (
             SELECT 1 FROM pg_class c
@@ -355,6 +467,14 @@ async fn fetch_types(conn: &mut PgConnection) -> Result<Vec<RawCustomType>> {
             name: row.name,
             typtype: row.typtype,
             relation_oid: row.relation_oid,
+            range: row.range_subtype.map(|subtype| RawRange {
+                subtype,
+                operator_class: row.opclass_namespace.zip(row.opclass_name),
+                collation: row.collation_namespace.zip(row.collation_name),
+                canonical: row.canonical_namespace.zip(row.canonical_name),
+                difference: row.difference_namespace.zip(row.difference_name),
+                multirange: row.multirange_namespace.zip(row.multirange_name),
+            }),
         })
         .collect())
 }
@@ -424,4 +544,25 @@ async fn fetch_composite_attributes(conn: &mut PgConnection) -> Result<Vec<RawCo
             collation_name: row.collation_name,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_multirange_name;
+
+    #[test]
+    fn test_default_multirange_name() {
+        assert_eq!(default_multirange_name("span"), "span_multirange");
+        assert_eq!(default_multirange_name("dayrange"), "daymultirange");
+        assert_eq!(
+            default_multirange_name("range_of_days"),
+            "multirange_of_days"
+        );
+        // Clipped to the length PostgreSQL allows, without splitting a character.
+        let long = "é".repeat(31);
+        assert_eq!(
+            default_multirange_name(&long),
+            format!("{}_multirange", "é".repeat(26))
+        );
+    }
 }

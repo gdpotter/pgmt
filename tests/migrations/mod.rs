@@ -28,6 +28,7 @@ pub mod indexes;
 pub mod namespace_ordering;
 pub mod operators;
 pub mod policies;
+pub mod range_types;
 pub mod schemas;
 pub mod sections;
 pub mod sequences;

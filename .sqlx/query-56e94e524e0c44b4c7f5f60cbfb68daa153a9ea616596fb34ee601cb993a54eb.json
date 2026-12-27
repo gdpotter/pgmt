@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            t.typtype::text AS \"typtype!\",\n            t.typelem AS \"typelem!\",\n            rel.relkind::text AS \"relkind?\"\n        FROM pg_type t\n        LEFT JOIN pg_class rel ON rel.oid = t.typrelid AND t.typrelid != 0\n        ORDER BY t.oid\n        ",
+  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            t.typtype::text AS \"typtype!\",\n            t.typelem AS \"typelem!\",\n            rel.relkind::text AS \"relkind?\",\n            r.rngtypid AS \"range?\"\n        FROM pg_type t\n        LEFT JOIN pg_class rel ON rel.oid = t.typrelid AND t.typrelid != 0\n        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.\n        LEFT JOIN pg_range r ON (to_jsonb(r)->>'rngmultitypid')::oid = t.oid\n        ORDER BY t.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -58,6 +58,17 @@
         "name": "relkind?",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "range?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_range",
+            "name": "rngtypid"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +80,9 @@
       false,
       null,
       false,
-      null
+      null,
+      false
     ]
   },
-  "hash": "d467a6f3644e060df8aa90274ca2abc434506ec52a5e0bffd798dccad5b8e051"
+  "hash": "56e94e524e0c44b4c7f5f60cbfb68daa153a9ea616596fb34ee601cb993a54eb"
 }

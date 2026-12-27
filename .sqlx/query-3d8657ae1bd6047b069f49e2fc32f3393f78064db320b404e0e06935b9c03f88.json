@@ -1,0 +1,191 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            t.typtype::text AS \"typtype!\",\n            NULLIF(t.typrelid, 0::oid) AS \"relation_oid?\",\n            pg_catalog.format_type(r.rngsubtype, NULL) AS \"range_subtype?\",\n            opc.opcnamespace AS \"opclass_namespace?\",\n            opc.opcname AS \"opclass_name?\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\",\n            canonical.pronamespace AS \"canonical_namespace?\",\n            canonical.proname AS \"canonical_name?\",\n            difference.pronamespace AS \"difference_namespace?\",\n            difference.proname AS \"difference_name?\",\n            multirange.typnamespace AS \"multirange_namespace?\",\n            multirange.typname AS \"multirange_name?\"\n        FROM pg_type t\n        LEFT JOIN pg_range r ON r.rngtypid = t.oid\n        LEFT JOIN pg_type subtype ON subtype.oid = r.rngsubtype\n        LEFT JOIN pg_opclass opc ON opc.oid = r.rngsubopc AND NOT opc.opcdefault\n        LEFT JOIN pg_collation coll\n          ON coll.oid = r.rngcollation AND r.rngcollation != subtype.typcollation\n        LEFT JOIN pg_proc canonical ON canonical.oid = r.rngcanonical\n        LEFT JOIN pg_proc difference ON difference.oid = r.rngsubdiff\n        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.\n        LEFT JOIN pg_type multirange\n          ON multirange.oid = (to_jsonb(r)->>'rngmultitypid')::oid\n        WHERE t.typtype IN ('e', 'c', 'r')\n          AND NOT EXISTS (\n            SELECT 1 FROM pg_class c\n            WHERE c.reltype = t.oid\n              AND c.relkind != 'c'\n          )\n        ORDER BY t.oid\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "oid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "namespace!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "typnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "typname"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "typtype!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "relation_oid?",
+        "type_info": "Oid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "range_subtype?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "opclass_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_opclass",
+            "name": "opcnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "opclass_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_opclass",
+            "name": "opcname"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "collation_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_collation",
+            "name": "collnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "collation_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_collation",
+            "name": "collname"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "canonical_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_proc",
+            "name": "pronamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "canonical_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_proc",
+            "name": "proname"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "difference_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_proc",
+            "name": "pronamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "difference_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_proc",
+            "name": "proname"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "multirange_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "typnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "multirange_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "typname"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3d8657ae1bd6047b069f49e2fc32f3393f78064db320b404e0e06935b9c03f88"
+}

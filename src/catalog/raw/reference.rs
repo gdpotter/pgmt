@@ -120,16 +120,18 @@ impl RawReference {
             }];
         }
 
+        // A range's constructor is the range as far as a user of it goes.
+        if let Some(owner) = ref_class.and_then(|class| shared.types.owner_of(class, self.ref_oid))
+        {
+            return type_dependency(shared, owner);
+        }
+
         match self.ref_class.as_str() {
             class::PG_CLASS => self.relation(shared),
             // The shared type map is what classifies a type reference: a
             // reference to an array resolves to its element type, and a domain
             // is a domain rather than a type.
-            class::PG_TYPE => shared
-                .resolve_type(self.ref_oid)
-                .and_then(|referent| referent.dependency())
-                .into_iter()
-                .collect(),
+            class::PG_TYPE => type_dependency(shared, self.ref_oid),
             class::PG_PROC => self.routine(shared).into_iter().collect(),
             class::PG_OPERATOR => self.operator(shared).into_iter().collect(),
             class::PG_COLLATION => self.collation(shared).into_iter().collect(),
@@ -214,6 +216,11 @@ impl RawReference {
             name: self.collation_name.clone()?,
         })
     }
+}
+
+fn type_dependency(shared: &SharedCatalog, oid: Oid) -> Vec<DbObjectId> {
+    let referent = shared.resolve_type(oid);
+    referent.and_then(|t| t.dependency()).into_iter().collect()
 }
 
 /// The name of a schema whose objects pgmt manages, or `None` for a system one.

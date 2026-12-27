@@ -1,7 +1,7 @@
-use crate::catalog::custom_type::{CustomType, TypeKind};
+use crate::catalog::custom_type::{CustomType, RangeDefinition, TypeKind};
 use crate::diff::operations::{MigrationStep, TypeOperation};
 use crate::render::collation::collate_clause;
-use crate::render::escape_string;
+use crate::render::{escape_string, quote_ident};
 
 /// Build the `CREATE TYPE` step for a custom type. Comments (on the type and its
 /// composite attributes) are handled centrally by [`crate::diff::comments`].
@@ -33,9 +33,7 @@ fn create_step(n: &CustomType) -> MigrationStep {
                 format!("({})", attributes.join(", ")),
             )
         }
-        // Range types would need more info from the catalog.
-        TypeKind::Range => ("RANGE".to_string(), String::new()),
-        TypeKind::Other(t) => (format!("TYPE ({})", t), String::new()),
+        TypeKind::Range(range) => ("RANGE".to_string(), range_definition(range)),
     };
 
     MigrationStep::Type(TypeOperation::Create {
@@ -44,6 +42,26 @@ fn create_step(n: &CustomType) -> MigrationStep {
         kind,
         definition,
     })
+}
+
+fn range_definition(range: &RangeDefinition) -> String {
+    let collation = range
+        .collation
+        .as_ref()
+        .map(|c| format!("{}.{}", quote_ident(&c.schema), quote_ident(&c.name)));
+    let options = [
+        ("SUBTYPE", Some(&range.subtype)),
+        ("SUBTYPE_OPCLASS", range.operator_class.as_ref()),
+        ("COLLATION", collation.as_ref()),
+        ("CANONICAL", range.canonical.as_ref()),
+        ("SUBTYPE_DIFF", range.difference.as_ref()),
+        ("MULTIRANGE_TYPE_NAME", range.multirange_name.as_ref()),
+    ];
+    let options: Vec<String> = options
+        .into_iter()
+        .filter_map(|(option, value)| Some(format!("{option} = {}", value?)))
+        .collect();
+    format!("({})", options.join(", "))
 }
 
 fn drop_step(o: &CustomType) -> MigrationStep {
@@ -59,7 +77,7 @@ pub fn diff(old: Option<&CustomType>, new: Option<&CustomType>) -> Vec<Migration
         (None, Some(n)) => vec![create_step(n)],
         (Some(o), None) => vec![drop_step(o)],
         (Some(o), Some(n)) => {
-            // A change of kind (very unusual) requires drop + recreate.
+            // A change of kind or to a range requires drop + recreate.
             if o.kind != n.kind {
                 return vec![drop_step(o), create_step(n)];
             }
@@ -134,8 +152,8 @@ pub fn diff(old: Option<&CustomType>, new: Option<&CustomType>) -> Vec<Migration
                         Vec::new()
                     }
                 }
-                // Other type kinds: nothing structural to do in place.
-                _ => Vec::new(),
+                // The same range, or its kind would differ.
+                TypeKind::Range(_) => Vec::new(),
             }
         }
         (None, None) => Vec::new(),

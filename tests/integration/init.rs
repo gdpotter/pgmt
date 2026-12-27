@@ -1205,6 +1205,7 @@ async fn test_generated_files_keep_each_object_together() -> Result<()> {
         for sql in [
             "CREATE SCHEMA app",
             "CREATE TYPE app.status AS ENUM ('on', 'off')",
+            "CREATE TYPE app.span AS RANGE (subtype = int)",
             "CREATE DOMAIN app.amount AS int CHECK (VALUE > 0)",
             "CREATE TABLE app.t (id serial PRIMARY KEY, s app.status, a app.amount)",
             "CREATE INDEX t_s ON app.t (s)",
@@ -1239,6 +1240,7 @@ async fn test_generated_files_keep_each_object_together() -> Result<()> {
                 "app/types/status.sql",
                 vec!["GRANT USAGE ON TYPE", "COMMENT ON TYPE"],
             ),
+            ("app/types/span.sql", vec!["AS RANGE"]),
             ("app/domains/amount.sql", vec!["GRANT USAGE ON DOMAIN"]),
             ("app/views/v.sql", vec!["GRANT SELECT", "COMMENT ON COLUMN"]),
             ("app/functions/f.sql", vec!["GRANT EXECUTE"]),

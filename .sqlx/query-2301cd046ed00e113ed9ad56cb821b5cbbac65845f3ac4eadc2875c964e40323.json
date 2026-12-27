@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            cl.relname::text AS \"class!\",\n            dep.objid AS \"oid!\",\n            t.oid AS \"type_oid!\"\n        FROM pg_depend dep\n        JOIN pg_class cl ON cl.oid = dep.classid\n        JOIN pg_type t ON t.oid = dep.refobjid\n        WHERE dep.deptype = 'i'\n          AND dep.refclassid = 'pg_type'::regclass\n          AND dep.classid IN ('pg_proc'::regclass, 'pg_cast'::regclass)\n        ORDER BY 1, 2, 3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "class!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_depend",
+            "name": "objid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "type_oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_type",
+            "name": "oid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "2301cd046ed00e113ed9ad56cb821b5cbbac65845f3ac4eadc2875c964e40323"
+}

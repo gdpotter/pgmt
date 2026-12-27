@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing a function, type, or other object that a domain's default or `CHECK` uses no longer fails while a table uses the domain. The migration tried to drop and recreate the domain, which Postgres rejected with `cannot drop type ... because other objects depend on it`. It now drops only the default or constraint and adds it again afterwards. Adding a constraint to a domain makes Postgres check the existing rows of every table that uses it.
 - Turning a column that has a default into a generated column now works. The migration dropped and re-added the column, then tried to drop its old default, and Postgres rejected that with `column "..." of relation "..." is a generated column`.
 - A migration no longer drops and recreates a sequence, losing its position, because a file its `-- require:` header names holds a function that is recreated.
+- Range types now work. pgmt generated `CREATE TYPE ... AS RANGE ;` without the definition, which is a syntax error, and ignored changes to an existing range. It also treated the constructor functions Postgres creates with a range as functions of yours.
 - `pgmt init` counts every kind of object when it lists the schemas to import. A schema holding only domains, aggregates, or operators was shown as empty and left unselected.
 - `pgmt init` writes a grant to the file of the type, domain or view it is on. Grants on types and domains went to separate `types.sql` and `domains.sql` files, and column grants on a view went under `tables/`.
 

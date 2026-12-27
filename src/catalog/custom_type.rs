@@ -9,23 +9,28 @@ use super::id::{DbObjectId, DependsOn};
 
 /* ---------- Data structures ---------- */
 
-#[derive(Hash, PartialEq, Debug, Clone)]
+#[derive(PartialEq, Debug, Clone)]
 pub enum TypeKind {
     Enum,
     Composite,
-    Range,
-    Other(String),
+    Range(RangeDefinition),
 }
 
-impl TypeKind {
-    pub(crate) fn from_typtype(typtype: &str) -> Self {
-        match typtype {
-            "e" => TypeKind::Enum,
-            "c" => TypeKind::Composite,
-            "r" => TypeKind::Range,
-            other => TypeKind::Other(other.to_string()),
-        }
-    }
+/// What a range type is made of. PostgreSQL can't alter any of it.
+///
+/// Functions and operator classes are quoted and schema-qualified. An option
+/// left at PostgreSQL's default is `None`.
+#[derive(PartialEq, Debug, Clone)]
+pub struct RangeDefinition {
+    /// The type the range is over, as the server renders it.
+    pub subtype: String,
+    pub operator_class: Option<String>,
+    pub collation: Option<CollationRef>,
+    pub canonical: Option<String>,
+    pub difference: Option<String>,
+    /// The name of the multirange type that comes with the range, from
+    /// PostgreSQL 14 on.
+    pub multirange_name: Option<String>,
 }
 
 /// One label of an enum type. The labels' order is the `Vec`'s order; the

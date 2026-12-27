@@ -291,7 +291,8 @@ pub fn branches() -> Vec<Branch> {
         .args("pg_catalog.pg_get_function_identity_arguments(p.oid)")
         .filter("p.prokind NOT IN ('a', 'p')")
         .filter(sql::not_a_system_namespace("n.nspname"))
-        .filter(sql::not_extension_owned("pg_proc", "p.oid")),
+        .filter(sql::not_extension_owned("pg_proc", "p.oid"))
+        .filter(sql::not_part_of_a_type("pg_proc", "p.oid")),
         // raw::function, procedure half.
         Branch::new(
             "procedure",
@@ -456,7 +457,8 @@ pub fn branches() -> Vec<Branch> {
             sql::not_a_system_namespace("stn.nspname"),
             sql::not_a_system_namespace("ttn.nspname")
         ))
-        .filter(sql::not_extension_owned("pg_cast", "ca.oid")),
+        .filter(sql::not_extension_owned("pg_cast", "ca.oid"))
+        .filter(sql::not_part_of_a_type("pg_cast", "ca.oid")),
         // raw::extension
         Branch::new("extension", "pg_extension e", "pg_extension", "e.oid")
             .name("e.extname")
