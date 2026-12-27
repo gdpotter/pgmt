@@ -5,8 +5,8 @@ use crate::diff::{
     aggregates as aggregates_diff, casts as casts_diff, collations as collations_diff,
     constraints as constraints_diff, custom_types as custom_types_diff, domains as domains_diff,
     functions as functions_diff, indexes as indexes_diff, operators as operators_diff,
-    policies as policies_diff, sequences as sequences_diff, tables as tables_diff,
-    triggers as triggers_diff, views as views_diff,
+    policies as policies_diff, sequences as sequences_diff, triggers as triggers_diff,
+    views as views_diff,
 };
 use sqlx::{Acquire, PgPool};
 use std::collections::{BTreeMap, HashSet};
@@ -582,14 +582,6 @@ impl Catalog {
                 steps.extend(views_diff::diff(None, Some(new_view)));
             }
 
-            DbObjectId::Table { schema, name } => {
-                let old_table = self.find_table(schema, name)?;
-                let new_table = new_catalog.find_table(schema, name)?;
-
-                steps.extend(tables_diff::diff(Some(old_table), None));
-                steps.extend(tables_diff::diff(None, Some(new_table)));
-            }
-
             DbObjectId::Policy {
                 schema,
                 table,
@@ -711,7 +703,10 @@ impl Catalog {
                 steps.extend(collations_diff::diff(None, Some(new)));
             }
 
-            DbObjectId::Schema { .. }
+            // Recreating a table would discard its rows, so the cascade changes
+            // the column that holds the dependency instead.
+            DbObjectId::Table { .. }
+            | DbObjectId::Schema { .. }
             | DbObjectId::Extension { .. }
             | DbObjectId::Grant { .. }
             | DbObjectId::Comment { .. }
