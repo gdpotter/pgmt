@@ -9,12 +9,7 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
             let mut steps = vec![MigrationStep::Sequence(SequenceOperation::Create {
                 schema: new_seq.schema.clone(),
                 name: new_seq.name.clone(),
-                data_type: new_seq.data_type.clone(),
-                start_value: new_seq.start_value,
-                min_value: new_seq.min_value,
-                max_value: new_seq.max_value,
-                increment: new_seq.increment,
-                cycle: new_seq.cycle,
+                settings: new_seq.settings.clone(),
             })];
 
             // A step of its own, since the owning column's DEFAULT can need the
@@ -40,6 +35,15 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
         (Some(old_seq), Some(new_seq)) => {
             let mut steps = Vec::new();
 
+            if old_seq.settings != new_seq.settings {
+                steps.push(MigrationStep::Sequence(SequenceOperation::Alter {
+                    schema: new_seq.schema.clone(),
+                    name: new_seq.name.clone(),
+                    old: old_seq.settings.clone(),
+                    new: new_seq.settings.clone(),
+                }));
+            }
+
             if old_seq.owned_by != new_seq.owned_by {
                 steps.push(MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                     schema: new_seq.schema.clone(),
@@ -48,7 +52,6 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
                 }));
             }
 
-            // A change to any other setting, such as INCREMENT, isn't migrated.
             steps
         }
 

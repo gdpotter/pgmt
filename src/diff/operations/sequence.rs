@@ -1,6 +1,7 @@
 //! Sequence operations for schema migrations
 
 use super::OperationKind;
+use crate::catalog::sequence::SequenceSettings;
 use crate::catalog::target::AttrTarget;
 
 #[derive(Debug, Clone)]
@@ -8,12 +9,14 @@ pub enum SequenceOperation {
     Create {
         schema: String,
         name: String,
-        data_type: String,
-        start_value: i64,
-        min_value: i64,
-        max_value: i64,
-        increment: i64,
-        cycle: bool,
+        settings: SequenceSettings,
+    },
+    /// Changes the settings that differ. The sequence keeps its position.
+    Alter {
+        schema: String,
+        name: String,
+        old: SequenceSettings,
+        new: SequenceSettings,
     },
     Drop {
         schema: String,
@@ -32,7 +35,7 @@ impl SequenceOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::AlterOwnership { .. } => OperationKind::Alter,
+            Self::Alter { .. } | Self::AlterOwnership { .. } => OperationKind::Alter,
         }
     }
 }

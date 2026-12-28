@@ -2,7 +2,7 @@
 source: tests/migrations/sql_snapshots.rs
 expression: sql
 ---
-CREATE SEQUENCE "app"."orders_id_seq" AS integer START 1 MINVALUE 1 MAXVALUE 2147483647 INCREMENT 1 NO CYCLE;
+CREATE SEQUENCE "app"."orders_id_seq" AS integer START 1 MINVALUE 1 MAXVALUE 2147483647 INCREMENT 1 CACHE 1 NO CYCLE;
 
 CREATE TABLE "app"."orders" (
     "id" integer DEFAULT nextval('app.orders_id_seq'::regclass) NOT NULL,

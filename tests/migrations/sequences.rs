@@ -1,6 +1,6 @@
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
-use pgmt::diff::operations::{CommentOperation, MigrationStep, SequenceOperation};
+use pgmt::diff::operations::{CommentOperation, MigrationStep, SequenceOperation, SqlRenderer};
 
 #[tokio::test]
 async fn test_create_sequence_migration() -> Result<()> {
@@ -294,5 +294,72 @@ async fn test_serial_sequence_default_grants_no_drift() -> Result<()> {
         )
         .await?;
 
+    Ok(())
+}
+
+/// The statements a change from one definition of `app.counter` to another plans.
+async fn alter_counter(from: &str, to: &str) -> Result<Vec<String>> {
+    let from = format!("CREATE SEQUENCE app.counter {from}");
+    let to = format!("CREATE SEQUENCE app.counter {to}");
+    let steps = MigrationTestHelper::new()
+        .await
+        .run_migration_test(&["CREATE SCHEMA app"], &[&from], &[&to], |_, _| Ok(()))
+        .await?;
+    Ok(steps
+        .iter()
+        .flat_map(|step| step.to_sql())
+        .map(|rendered| rendered.sql)
+        .collect())
+}
+
+#[tokio::test]
+async fn test_each_sequence_setting_is_altered() -> Result<()> {
+    for (setting, clause) in [
+        ("START 5", "START 5"),
+        ("MINVALUE -5 START 1", "MINVALUE -5"),
+        ("MAXVALUE 500", "MAXVALUE 500"),
+        ("INCREMENT 10", "INCREMENT 10"),
+        ("CACHE 20", "CACHE 20"),
+        ("CYCLE", "CYCLE"),
+    ] {
+        let expected = format!("ALTER SEQUENCE \"app\".\"counter\" {clause};");
+        assert_eq!(alter_counter("", setting).await?, [expected]);
+    }
+    assert_eq!(
+        alter_counter("CYCLE", "").await?,
+        ["ALTER SEQUENCE \"app\".\"counter\" NO CYCLE;"]
+    );
+    Ok(())
+}
+
+/// PostgreSQL moves a bound that is the old type's limit along with the type.
+#[tokio::test]
+async fn test_a_new_type_keeps_the_stated_bounds() -> Result<()> {
+    let steps = alter_counter("AS integer", "AS bigint MAXVALUE 2147483647").await?;
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    Ok(())
+}
+
+/// Changing a column's type leaves the type of its sequence, which would run out
+/// at the limit of the old one.
+#[tokio::test]
+async fn test_serial_to_bigserial_widens_the_sequence() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &[],
+            &[
+                "CREATE TABLE users (id serial)",
+                "SELECT nextval('users_id_seq')",
+            ],
+            &["CREATE TABLE users (id bigserial)"],
+            |_, catalog| {
+                let settings = &catalog.sequences[0].settings;
+                assert_eq!(settings.data_type, "bigint");
+                assert_eq!(settings.max_value, i64::MAX);
+                Ok(())
+            },
+        )
+        .await?;
     Ok(())
 }

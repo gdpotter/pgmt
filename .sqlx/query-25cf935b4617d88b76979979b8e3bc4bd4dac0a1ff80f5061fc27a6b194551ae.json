@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            s.seqtypid AS \"type_oid?\",\n            s.seqstart AS \"start_value?\",\n            s.seqmin AS \"min_value?\",\n            s.seqmax AS \"max_value?\",\n            s.seqincrement AS \"increment?\",\n            s.seqcycle AS \"cycle?\"\n        FROM pg_class c\n        LEFT JOIN pg_sequence s ON s.seqrelid = c.oid\n        WHERE c.relkind = 'S'\n        ORDER BY c.oid\n        ",
+  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            s.seqtypid AS \"type_oid?\",\n            s.seqstart AS \"start_value?\",\n            s.seqmin AS \"min_value?\",\n            s.seqmax AS \"max_value?\",\n            s.seqincrement AS \"increment?\",\n            s.seqcache AS \"cache?\",\n            s.seqcycle AS \"cycle?\"\n        FROM pg_class c\n        LEFT JOIN pg_sequence s ON s.seqrelid = c.oid\n        WHERE c.relkind = 'S'\n        ORDER BY c.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -93,6 +93,17 @@
       },
       {
         "ordinal": 8,
+        "name": "cache?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqcache"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "cycle?",
         "type_info": "Bool",
         "origin": {
@@ -115,8 +126,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "16180b108f9a2dd115d5ef7512ea85b029fc4e2d706dba08c33eb221df58ffcc"
+  "hash": "25cf935b4617d88b76979979b8e3bc4bd4dac0a1ff80f5061fc27a6b194551ae"
 }

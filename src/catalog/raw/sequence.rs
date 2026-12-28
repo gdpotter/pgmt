@@ -13,7 +13,7 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::sequence::Sequence;
+use crate::catalog::sequence::{Sequence, SequenceSettings};
 use crate::catalog::target::AttrTarget;
 
 /// One `pg_class` row of `relkind = 'S'` with its `pg_sequence` parameters,
@@ -30,6 +30,7 @@ pub struct RawSequence {
     pub min_value: Option<i64>,
     pub max_value: Option<i64>,
     pub increment: Option<i64>,
+    pub cache: Option<i64>,
     pub cycle: Option<bool>,
 }
 
@@ -188,12 +189,15 @@ pub fn convert(raw: &RawSequences, shared: &SharedCatalog) -> Result<Converted<(
             Sequence {
                 schema: schema.to_string(),
                 name: row.name.clone(),
-                data_type: data_type_name(row.type_oid, shared),
-                start_value: row.start_value.unwrap_or(1),
-                min_value: row.min_value.unwrap_or(1),
-                max_value: row.max_value.unwrap_or(i64::MAX),
-                increment: row.increment.unwrap_or(1),
-                cycle: row.cycle.unwrap_or(false),
+                settings: SequenceSettings {
+                    data_type: data_type_name(row.type_oid, shared),
+                    start_value: row.start_value.unwrap_or(1),
+                    min_value: row.min_value.unwrap_or(1),
+                    max_value: row.max_value.unwrap_or(i64::MAX),
+                    increment: row.increment.unwrap_or(1),
+                    cache: row.cache.unwrap_or(1),
+                    cycle: row.cycle.unwrap_or(false),
+                },
                 owned_by,
                 comment: None,
                 depends_on,
@@ -238,6 +242,7 @@ async fn fetch_sequences(conn: &mut PgConnection) -> Result<Vec<RawSequence>> {
             s.seqmin AS "min_value?",
             s.seqmax AS "max_value?",
             s.seqincrement AS "increment?",
+            s.seqcache AS "cache?",
             s.seqcycle AS "cycle?"
         FROM pg_class c
         LEFT JOIN pg_sequence s ON s.seqrelid = c.oid
@@ -259,6 +264,7 @@ async fn fetch_sequences(conn: &mut PgConnection) -> Result<Vec<RawSequence>> {
             min_value: row.min_value,
             max_value: row.max_value,
             increment: row.increment,
+            cache: row.cache,
             cycle: row.cycle,
         })
         .collect())

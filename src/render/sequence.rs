@@ -1,8 +1,44 @@
 //! SQL rendering for sequence operations
 
 use crate::catalog::id::DbObjectId;
+use crate::catalog::sequence::SequenceSettings;
 use crate::diff::operations::SequenceOperation;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
+
+/// Every setting, as `CREATE SEQUENCE` and `ALTER SEQUENCE` take it.
+fn clauses(settings: &SequenceSettings) -> [String; 7] {
+    let SequenceSettings {
+        data_type,
+        start_value,
+        min_value,
+        max_value,
+        increment,
+        cache,
+        cycle,
+    } = settings;
+    [
+        format!("AS {data_type}"),
+        format!("START {start_value}"),
+        format!("MINVALUE {min_value}"),
+        format!("MAXVALUE {max_value}"),
+        format!("INCREMENT {increment}"),
+        format!("CACHE {cache}"),
+        if *cycle { "CYCLE" } else { "NO CYCLE" }.to_string(),
+    ]
+}
+
+/// The settings to state in an `ALTER SEQUENCE`.
+fn changed_clauses(old: &SequenceSettings, new: &SequenceSettings) -> Vec<String> {
+    // A new type makes PostgreSQL move a bound that was the old type's limit, so
+    // one that stays the same has to be stated too.
+    let retyped = old.data_type != new.data_type;
+    clauses(old)
+        .into_iter()
+        .zip(clauses(new))
+        .filter(|(before, after)| retyped || before != after)
+        .map(|(_, after)| after)
+        .collect()
+}
 
 impl SqlRenderer for SequenceOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -10,27 +46,24 @@ impl SqlRenderer for SequenceOperation {
             SequenceOperation::Create {
                 schema,
                 name,
-                data_type,
-                start_value,
-                min_value,
-                max_value,
-                increment,
-                cycle,
-            } => vec![RenderedSql {
-                sql: format!(
-                    "CREATE SEQUENCE {}.{} AS {} START {} MINVALUE {} MAXVALUE {} INCREMENT {}{};",
-                    quote_ident(schema),
-                    quote_ident(name),
-                    data_type,
-                    start_value,
-                    min_value,
-                    max_value,
-                    increment,
-                    if *cycle { " CYCLE" } else { " NO CYCLE" }
-                ),
-                safety: Safety::Safe,
-                tx: TxRequirement::Transactional,
-            }],
+                settings,
+            } => vec![RenderedSql::new(format!(
+                "CREATE SEQUENCE {}.{} {};",
+                quote_ident(schema),
+                quote_ident(name),
+                clauses(settings).join(" ")
+            ))],
+            SequenceOperation::Alter {
+                schema,
+                name,
+                old,
+                new,
+            } => vec![RenderedSql::new(format!(
+                "ALTER SEQUENCE {}.{} {};",
+                quote_ident(schema),
+                quote_ident(name),
+                changed_clauses(old, new).join(" ")
+            ))],
             SequenceOperation::Drop { schema, name } => vec![RenderedSql {
                 sql: format!(
                     "DROP SEQUENCE {}.{};",
@@ -68,6 +101,7 @@ impl SqlRenderer for SequenceOperation {
         match self {
             SequenceOperation::Create { schema, name, .. }
             | SequenceOperation::Drop { schema, name }
+            | SequenceOperation::Alter { schema, name, .. }
             | SequenceOperation::AlterOwnership { schema, name, .. } => DbObjectId::Sequence {
                 schema: schema.clone(),
                 name: name.clone(),
@@ -86,18 +120,21 @@ mod tests {
         let op = SequenceOperation::Create {
             schema: "public".to_string(),
             name: "user_id_seq".to_string(),
-            data_type: "bigint".to_string(),
-            start_value: 1,
-            min_value: 1,
-            max_value: 9223372036854775807,
-            increment: 1,
-            cycle: false,
+            settings: SequenceSettings {
+                data_type: "bigint".to_string(),
+                start_value: 1,
+                min_value: 1,
+                max_value: 9223372036854775807,
+                increment: 1,
+                cache: 1,
+                cycle: false,
+            },
         };
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
         assert_eq!(
             rendered[0].sql,
-            "CREATE SEQUENCE \"public\".\"user_id_seq\" AS bigint START 1 MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 NO CYCLE;"
+            "CREATE SEQUENCE \"public\".\"user_id_seq\" AS bigint START 1 MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 CACHE 1 NO CYCLE;"
         );
         assert_eq!(rendered[0].safety, Safety::Safe);
     }
@@ -107,12 +144,15 @@ mod tests {
         let op = SequenceOperation::Create {
             schema: "app".to_string(),
             name: "counter_seq".to_string(),
-            data_type: "integer".to_string(),
-            start_value: 100,
-            min_value: 1,
-            max_value: 1000,
-            increment: 10,
-            cycle: true,
+            settings: SequenceSettings {
+                data_type: "integer".to_string(),
+                start_value: 100,
+                min_value: 1,
+                max_value: 1000,
+                increment: 10,
+                cache: 1,
+                cycle: true,
+            },
         };
         let rendered = op.to_sql();
         assert!(rendered[0].sql.ends_with(" CYCLE;"));
@@ -170,12 +210,15 @@ mod tests {
         let create = SequenceOperation::Create {
             schema: "s".to_string(),
             name: "seq".to_string(),
-            data_type: "integer".to_string(),
-            start_value: 1,
-            min_value: 1,
-            max_value: 2147483647,
-            increment: 1,
-            cycle: false,
+            settings: SequenceSettings {
+                data_type: "integer".to_string(),
+                start_value: 1,
+                min_value: 1,
+                max_value: 2147483647,
+                increment: 1,
+                cache: 1,
+                cycle: false,
+            },
         };
         let drop = SequenceOperation::Drop {
             schema: "s".to_string(),
@@ -212,12 +255,15 @@ mod tests {
         let op = SequenceOperation::Create {
             schema: "app".to_string(),
             name: "myseq".to_string(),
-            data_type: "bigint".to_string(),
-            start_value: 1,
-            min_value: 1,
-            max_value: 9223372036854775807,
-            increment: 1,
-            cycle: false,
+            settings: SequenceSettings {
+                data_type: "bigint".to_string(),
+                start_value: 1,
+                min_value: 1,
+                max_value: 9223372036854775807,
+                increment: 1,
+                cache: 1,
+                cycle: false,
+            },
         };
         assert_eq!(
             op.db_object_id(),

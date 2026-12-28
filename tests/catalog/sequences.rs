@@ -27,11 +27,11 @@ async fn test_fetch_basic_sequence() -> Result<()> {
 
         assert_eq!(seq.schema, "test_schema");
         assert_eq!(seq.name, "my_sequence");
-        assert_eq!(seq.start_value, 100);
-        assert_eq!(seq.increment, 5);
-        assert_eq!(seq.min_value, 1);
-        assert_eq!(seq.max_value, 10000);
-        assert!(!seq.cycle);
+        assert_eq!(seq.settings.start_value, 100);
+        assert_eq!(seq.settings.increment, 5);
+        assert_eq!(seq.settings.min_value, 1);
+        assert_eq!(seq.settings.max_value, 10000);
+        assert!(!seq.settings.cycle);
 
         assert_eq!(seq.depends_on().len(), 1);
         assert_eq!(
@@ -58,13 +58,13 @@ async fn test_fetch_sequence_defaults() -> Result<()> {
 
         assert_eq!(seq.schema, "public");
         assert_eq!(seq.name, "simple_seq");
-        assert_eq!(seq.start_value, 1);
-        assert_eq!(seq.increment, 1);
-        assert!(!seq.cycle);
+        assert_eq!(seq.settings.start_value, 1);
+        assert_eq!(seq.settings.increment, 1);
+        assert!(!seq.settings.cycle);
 
         // min/max values are set to PostgreSQL defaults for bigint sequences
-        assert!(seq.min_value > 0);
-        assert!(seq.max_value > 0);
+        assert!(seq.settings.min_value > 0);
+        assert!(seq.settings.max_value > 0);
 
         Ok(())
     })
@@ -83,9 +83,9 @@ async fn test_fetch_cycling_sequence() -> Result<()> {
         let seq = &sequences[0];
 
         assert_eq!(seq.name, "cycling_seq");
-        assert!(seq.cycle);
-        assert_eq!(seq.min_value, 1);
-        assert_eq!(seq.max_value, 10);
+        assert!(seq.settings.cycle);
+        assert_eq!(seq.settings.min_value, 1);
+        assert_eq!(seq.settings.max_value, 10);
 
         Ok(())
     })
@@ -107,12 +107,12 @@ async fn test_fetch_serial_sequence() -> Result<()> {
 
         assert_eq!(seq.schema, "app");
         assert_eq!(seq.name, "users_id_seq");
-        assert_eq!(seq.data_type, "integer");
+        assert_eq!(seq.settings.data_type, "integer");
 
         // SERIAL sequences have standard defaults
-        assert_eq!(seq.start_value, 1);
-        assert_eq!(seq.increment, 1);
-        assert!(!seq.cycle);
+        assert_eq!(seq.settings.start_value, 1);
+        assert_eq!(seq.settings.increment, 1);
+        assert!(!seq.settings.cycle);
 
         Ok(())
     })
@@ -133,7 +133,7 @@ async fn test_fetch_bigserial_sequence() -> Result<()> {
 
         assert_eq!(seq.schema, "public");
         assert_eq!(seq.name, "products_id_seq");
-        assert_eq!(seq.data_type, "bigint");
+        assert_eq!(seq.settings.data_type, "bigint");
 
         Ok(())
     })

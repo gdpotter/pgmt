@@ -6,7 +6,7 @@ CREATE SCHEMA IF NOT EXISTS "app";
 
 CREATE TYPE "app"."priority" AS ENUM ('low', 'medium', 'high');
 
-CREATE SEQUENCE "app"."tasks_id_seq" AS integer START 1 MINVALUE 1 MAXVALUE 2147483647 INCREMENT 1 NO CYCLE;
+CREATE SEQUENCE "app"."tasks_id_seq" AS integer START 1 MINVALUE 1 MAXVALUE 2147483647 INCREMENT 1 CACHE 1 NO CYCLE;
 
 CREATE TABLE "app"."tasks" (
     "id" integer DEFAULT nextval('app.tasks_id_seq'::regclass) NOT NULL,
