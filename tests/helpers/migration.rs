@@ -30,7 +30,7 @@ pub fn assert_converged(applied: &Catalog, desired: &Catalog) -> Result<()> {
     Ok(())
 }
 
-/// Constraints and indexes as PostgreSQL prints them, without the casts and
+/// Constraints, indexes and view options as PostgreSQL prints them, without the casts and
 /// parentheses, which move when an expression is printed and parsed again.
 ///
 /// `assert_converged` can't notice a setting that pgmt doesn't look at, since it
@@ -46,6 +46,12 @@ async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
               SELECT pg_get_indexdef(i.indexrelid)
                 FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
                WHERE t.oid >= 16384 AND t.relkind <> 't'
+              UNION ALL
+              SELECT format('%s: %s = %s', v.relname, o.option_name,
+                            CASE WHEN o.option_name = 'check_option' THEN o.option_value
+                                 ELSE o.option_value::boolean::text END)
+                FROM pg_class v, pg_options_to_table(v.reloptions) o
+               WHERE v.oid >= 16384 AND v.relkind = 'v'
             ) AS printed (definition)
            ORDER BY 1",
     )

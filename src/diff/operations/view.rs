@@ -1,18 +1,45 @@
 //! View operations for schema migrations
 
 use super::OperationKind;
+use crate::catalog::view::{CheckOption, ViewOptions};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One option of a view, with its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewOption {
-    SecurityInvoker,
-    SecurityBarrier,
+    SecurityInvoker(bool),
+    SecurityBarrier(bool),
+    CheckOption(Option<CheckOption>),
 }
 
 impl ViewOption {
-    pub fn as_str(&self) -> &'static str {
+    pub fn all(options: &ViewOptions) -> [Self; 3] {
+        let ViewOptions {
+            security_invoker,
+            security_barrier,
+            check_option,
+        } = *options;
+        [
+            Self::SecurityInvoker(security_invoker),
+            Self::SecurityBarrier(security_barrier),
+            Self::CheckOption(check_option),
+        ]
+    }
+
+    pub fn name(&self) -> &'static str {
         match self {
-            ViewOption::SecurityInvoker => "security_invoker",
-            ViewOption::SecurityBarrier => "security_barrier",
+            Self::SecurityInvoker(_) => "security_invoker",
+            Self::SecurityBarrier(_) => "security_barrier",
+            Self::CheckOption(_) => "check_option",
+        }
+    }
+
+    /// `None` for the default, which is not to have the option.
+    pub fn value(&self) -> Option<&'static str> {
+        match self {
+            Self::SecurityInvoker(on) | Self::SecurityBarrier(on) => on.then_some("true"),
+            Self::CheckOption(None) => None,
+            Self::CheckOption(Some(CheckOption::Local)) => Some("local"),
+            Self::CheckOption(Some(CheckOption::Cascaded)) => Some("cascaded"),
         }
     }
 }
@@ -23,8 +50,7 @@ pub enum ViewOperation {
         schema: String,
         name: String,
         definition: String,
-        security_invoker: bool,
-        security_barrier: bool,
+        options: ViewOptions,
     },
     Drop {
         schema: String,
@@ -34,14 +60,12 @@ pub enum ViewOperation {
         schema: String,
         name: String,
         definition: String,
-        security_invoker: bool,
-        security_barrier: bool,
+        options: ViewOptions,
     },
     SetOption {
         schema: String,
         name: String,
         option: ViewOption,
-        enabled: bool,
     },
 }
 

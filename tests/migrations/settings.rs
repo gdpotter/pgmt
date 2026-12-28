@@ -155,6 +155,21 @@ async fn test_index_settings() -> Result<()> {
     migrate_through(TABLES, &alternatives).await
 }
 
+#[tokio::test]
+async fn test_view_options() -> Result<()> {
+    let mut alternatives = vec![
+        "CREATE VIEW v AS SELECT a, b FROM child WHERE a > 0",
+        "CREATE VIEW v AS SELECT a, b FROM child WHERE a > 0 WITH LOCAL CHECK OPTION",
+        "CREATE VIEW v AS SELECT a, b FROM child WHERE a > 0 WITH CHECK OPTION",
+        "CREATE VIEW v AS SELECT a, b FROM child WHERE a > 1 WITH CHECK OPTION",
+        "CREATE VIEW v WITH (security_barrier = yes) AS SELECT a, b FROM child WHERE a > 1",
+    ];
+    if MigrationTestHelper::new().await.pg_major_version().await >= 15 {
+        alternatives.push("CREATE VIEW v WITH (security_invoker) AS SELECT a, b FROM child");
+    }
+    migrate_through(TABLES, &alternatives).await
+}
+
 /// PostgreSQL 18 can keep the periods of a key from overlapping.
 #[tokio::test]
 async fn test_keys_with_periods() -> Result<()> {

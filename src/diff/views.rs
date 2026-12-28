@@ -10,8 +10,7 @@ pub fn diff(old: Option<&View>, new: Option<&View>) -> Vec<MigrationStep> {
             schema: n.schema.clone(),
             name: n.name.clone(),
             definition: n.definition.clone(),
-            security_invoker: n.security_invoker,
-            security_barrier: n.security_barrier,
+            options: n.options,
         })],
         // DROP removed view
         (Some(o), None) => vec![MigrationStep::View(ViewOperation::Drop {
@@ -38,8 +37,7 @@ pub fn diff(old: Option<&View>, new: Option<&View>) -> Vec<MigrationStep> {
                         schema: n.schema.clone(),
                         name: n.name.clone(),
                         definition: n.definition.clone(),
-                        security_invoker: n.security_invoker,
-                        security_barrier: n.security_barrier,
+                        options: n.options,
                     }),
                 ]
             } else if o.definition != n.definition {
@@ -47,29 +45,21 @@ pub fn diff(old: Option<&View>, new: Option<&View>) -> Vec<MigrationStep> {
                     schema: n.schema.clone(),
                     name: n.name.clone(),
                     definition: n.definition.clone(),
-                    security_invoker: n.security_invoker,
-                    security_barrier: n.security_barrier,
+                    options: n.options,
                 })]
             } else {
-                // Definition unchanged — only security options can differ.
-                let mut steps = Vec::new();
-                if o.security_invoker != n.security_invoker {
-                    steps.push(MigrationStep::View(ViewOperation::SetOption {
-                        schema: n.schema.clone(),
-                        name: n.name.clone(),
-                        option: ViewOption::SecurityInvoker,
-                        enabled: n.security_invoker,
-                    }));
-                }
-                if o.security_barrier != n.security_barrier {
-                    steps.push(MigrationStep::View(ViewOperation::SetOption {
-                        schema: n.schema.clone(),
-                        name: n.name.clone(),
-                        option: ViewOption::SecurityBarrier,
-                        enabled: n.security_barrier,
-                    }));
-                }
-                steps
+                ViewOption::all(&o.options)
+                    .into_iter()
+                    .zip(ViewOption::all(&n.options))
+                    .filter(|(old, new)| old != new)
+                    .map(|(_, option)| {
+                        MigrationStep::View(ViewOperation::SetOption {
+                            schema: n.schema.clone(),
+                            name: n.name.clone(),
+                            option,
+                        })
+                    })
+                    .collect()
             }
         }
         (None, None) => Vec::new(),

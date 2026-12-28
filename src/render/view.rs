@@ -1,8 +1,21 @@
 //! SQL rendering for view operations
 
 use crate::catalog::id::DbObjectId;
-use crate::diff::operations::ViewOperation;
+use crate::catalog::view::ViewOptions;
+use crate::diff::operations::{ViewOperation, ViewOption};
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
+
+fn with_clause(options: &ViewOptions) -> String {
+    let set: Vec<String> = ViewOption::all(options)
+        .iter()
+        .filter_map(|option| Some(format!("{} = {}", option.name(), option.value()?)))
+        .collect();
+    if set.is_empty() {
+        String::new()
+    } else {
+        format!(" WITH ({})", set.join(", "))
+    }
+}
 
 impl SqlRenderer for ViewOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -11,29 +24,14 @@ impl SqlRenderer for ViewOperation {
                 schema,
                 name,
                 definition,
-                security_invoker,
-                security_barrier,
+                options,
             } => {
-                let mut with_options = Vec::new();
-                if *security_invoker {
-                    with_options.push("security_invoker = true");
-                }
-                if *security_barrier {
-                    with_options.push("security_barrier = true");
-                }
-
-                let with_clause = if !with_options.is_empty() {
-                    format!(" WITH ({})", with_options.join(", "))
-                } else {
-                    String::new()
-                };
-
                 vec![RenderedSql {
                     sql: format!(
                         "CREATE VIEW {}.{}{} AS\n{};",
                         quote_ident(schema),
                         quote_ident(name),
-                        with_clause,
+                        with_clause(options),
                         definition.trim_end_matches(';'),
                     ),
                     safety: Safety::Safe,
@@ -49,29 +47,14 @@ impl SqlRenderer for ViewOperation {
                 schema,
                 name,
                 definition,
-                security_invoker,
-                security_barrier,
+                options,
             } => {
-                let mut with_options = Vec::new();
-                if *security_invoker {
-                    with_options.push("security_invoker = true");
-                }
-                if *security_barrier {
-                    with_options.push("security_barrier = true");
-                }
-
-                let with_clause = if !with_options.is_empty() {
-                    format!(" WITH ({})", with_options.join(", "))
-                } else {
-                    String::new()
-                };
-
                 vec![RenderedSql {
                     sql: format!(
                         "CREATE OR REPLACE VIEW {}.{}{} AS\n{};",
                         quote_ident(schema),
                         quote_ident(name),
-                        with_clause,
+                        with_clause(options),
                         definition.trim_end_matches(';'),
                     ),
                     safety: Safety::Safe,
@@ -82,23 +65,16 @@ impl SqlRenderer for ViewOperation {
                 schema,
                 name,
                 option,
-                enabled,
             } => {
-                let sql = if *enabled {
-                    format!(
-                        "ALTER VIEW {}.{} SET ({} = on);",
-                        quote_ident(schema),
-                        quote_ident(name),
-                        option.as_str()
-                    )
-                } else {
-                    format!(
-                        "ALTER VIEW {}.{} RESET ({});",
-                        quote_ident(schema),
-                        quote_ident(name),
-                        option.as_str()
-                    )
+                let change = match option.value() {
+                    Some(value) => format!("SET ({} = {value})", option.name()),
+                    None => format!("RESET ({})", option.name()),
                 };
+                let sql = format!(
+                    "ALTER VIEW {}.{} {change};",
+                    quote_ident(schema),
+                    quote_ident(name)
+                );
                 vec![RenderedSql {
                     sql,
                     safety: Safety::Safe,
@@ -131,8 +107,7 @@ mod tests {
             schema: "public".to_string(),
             name: "active_users".to_string(),
             definition: "SELECT * FROM users WHERE active = true".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
@@ -149,8 +124,7 @@ mod tests {
             schema: "app".to_string(),
             name: "v".to_string(),
             definition: "SELECT 1;".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
         let rendered = op.to_sql();
         assert_eq!(rendered[0].sql, "CREATE VIEW \"app\".\"v\" AS\nSELECT 1;");
@@ -174,8 +148,7 @@ mod tests {
             schema: "public".to_string(),
             name: "user_summary".to_string(),
             definition: "SELECT id, name FROM users".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
@@ -192,8 +165,11 @@ mod tests {
             schema: "public".to_string(),
             name: "user_summary".to_string(),
             definition: "SELECT id, name FROM users".to_string(),
-            security_invoker: true,
-            security_barrier: true,
+            options: ViewOptions {
+                security_invoker: true,
+                security_barrier: true,
+                check_option: None,
+            },
         };
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
@@ -209,8 +185,7 @@ mod tests {
             schema: "s".to_string(),
             name: "v".to_string(),
             definition: "SELECT 1".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
         let drop = ViewOperation::Drop {
             schema: "s".to_string(),
@@ -220,8 +195,7 @@ mod tests {
             schema: "s".to_string(),
             name: "v".to_string(),
             definition: "SELECT 2".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
 
         // Views can be recreated from schema, so DROP VIEW is not destructive
@@ -251,8 +225,7 @@ mod tests {
             schema: "app".to_string(),
             name: "myview".to_string(),
             definition: "SELECT 1".to_string(),
-            security_invoker: false,
-            security_barrier: false,
+            options: ViewOptions::default(),
         };
         assert_eq!(
             op.db_object_id(),

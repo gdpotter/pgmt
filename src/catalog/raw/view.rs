@@ -5,7 +5,7 @@
 //! `pg_get_viewdef` for the view body and `format_type` for a column's rendered
 //! type.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, ResolvedType, SharedCatalog};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::view::{View, ViewColumn};
+use crate::catalog::view::{CheckOption, View, ViewColumn, ViewOptions};
 use crate::render::quote_ident;
 
 /// One `pg_class` row of `relkind = 'v'`, before names are resolved and OIDs are
@@ -175,8 +175,6 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
             )
         })?;
 
-        let (security_invoker, security_barrier) = parse_view_options(&row.reloptions);
-
         kept.insert(row.oid.0, converted.objects.len());
         converted.objects.push(ConvertedView {
             oid: row.oid,
@@ -186,8 +184,8 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
                 definition,
                 columns: Vec::new(),
                 comment: None,
-                security_invoker,
-                security_barrier,
+                options: view_options(row.reloptions.as_deref().unwrap_or_default())
+                    .with_context(|| format!("view {}.{}", schema, row.name))?,
                 depends_on: Vec::new(),
             },
             column_attnums: Vec::new(),
@@ -275,22 +273,28 @@ fn build_column_type(
     )
 }
 
-/// Read `security_invoker` and `security_barrier` out of a view's reloptions.
-fn parse_view_options(reloptions: &Option<Vec<String>>) -> (bool, bool) {
-    let mut security_invoker = false;
-    let mut security_barrier = false;
-
-    if let Some(opts) = reloptions {
-        for opt in opts {
-            if opt == "security_invoker=true" || opt == "security_invoker=on" {
-                security_invoker = true;
-            } else if opt == "security_barrier=true" || opt == "security_barrier=on" {
-                security_barrier = true;
+/// The options of a view, from its `reloptions`.
+fn view_options(reloptions: &[String]) -> Result<ViewOptions> {
+    let mut options = ViewOptions::default();
+    for option in reloptions {
+        match option.split_once('=') {
+            Some(("security_invoker", value)) => options.security_invoker = is_on(value),
+            Some(("security_barrier", value)) => options.security_barrier = is_on(value),
+            Some(("check_option", "local")) => options.check_option = Some(CheckOption::Local),
+            Some(("check_option", "cascaded")) => {
+                options.check_option = Some(CheckOption::Cascaded)
             }
+            _ => bail!("Unknown view option: {option}"),
         }
     }
+    Ok(options)
+}
 
-    (security_invoker, security_barrier)
+/// PostgreSQL stores a boolean option as it was written, and accepts any
+/// beginning of these words that is not ambiguous.
+fn is_on(value: &str) -> bool {
+    let value = value.to_lowercase();
+    value == "1" || value == "on" || "true".starts_with(&value) || "yes".starts_with(&value)
 }
 
 async fn fetch_views(conn: &mut PgConnection) -> Result<Vec<RawView>> {

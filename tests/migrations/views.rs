@@ -701,28 +701,31 @@ async fn test_enable_security_invoker() -> Result<()> {
         return Ok(());
     }
 
-    helper.run_migration_test(
-        &[
-            "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT)",
-        ],
-        &["CREATE VIEW user_view AS SELECT id, name FROM users"],
-        &["CREATE VIEW user_view WITH (security_invoker = true) AS SELECT id, name FROM users"],
-        |steps, _final_catalog| {
-            assert!(!steps.is_empty());
+    helper
+        .run_migration_test(
+            &["CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT)"],
+            &["CREATE VIEW user_view AS SELECT id, name FROM users"],
+            &["CREATE VIEW user_view WITH (security_invoker = true) AS SELECT id, name FROM users"],
+            |steps, _final_catalog| {
+                assert!(!steps.is_empty());
 
-            // Should have a SetOption step for security_invoker
-            let set_option_step = steps.iter().find(|s| {
-                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, enabled, .. })
-                    if matches!(option, pgmt::diff::operations::ViewOption::SecurityInvoker) && *enabled)
-            }).expect("Should have SetOption step for security_invoker");
+                // Should have a SetOption step for security_invoker
+                let set_option_step = steps
+                    .iter()
+                    .find(|s| {
+                        matches!(s, MigrationStep::View(ViewOperation::SetOption { option, .. })
+                    if *option == pgmt::diff::operations::ViewOption::SecurityInvoker(true))
+                    })
+                    .expect("Should have SetOption step for security_invoker");
 
-            let sql = set_option_step.to_sql();
-            assert!(sql[0].sql.contains("ALTER VIEW"));
-            assert!(sql[0].sql.contains("SET (security_invoker = on)"));
+                let sql = set_option_step.to_sql();
+                assert!(sql[0].sql.contains("ALTER VIEW"));
+                assert!(sql[0].sql.contains("SET (security_invoker = true)"));
 
-            Ok(())
-        }
-    ).await?;
+                Ok(())
+            },
+        )
+        .await?;
 
     Ok(())
 }
@@ -736,28 +739,31 @@ async fn test_disable_security_invoker() -> Result<()> {
         return Ok(());
     }
 
-    helper.run_migration_test(
-        &[
-            "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT)",
-        ],
-        &["CREATE VIEW user_view WITH (security_invoker = true) AS SELECT id, name FROM users"],
-        &["CREATE VIEW user_view AS SELECT id, name FROM users"],
-        |steps, _final_catalog| {
-            assert!(!steps.is_empty());
+    helper
+        .run_migration_test(
+            &["CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT)"],
+            &["CREATE VIEW user_view WITH (security_invoker = true) AS SELECT id, name FROM users"],
+            &["CREATE VIEW user_view AS SELECT id, name FROM users"],
+            |steps, _final_catalog| {
+                assert!(!steps.is_empty());
 
-            // Should have a SetOption step to disable security_invoker
-            let set_option_step = steps.iter().find(|s| {
-                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, enabled, .. })
-                    if matches!(option, pgmt::diff::operations::ViewOption::SecurityInvoker) && !*enabled)
-            }).expect("Should have SetOption step to disable security_invoker");
+                // Should have a SetOption step to disable security_invoker
+                let set_option_step = steps
+                    .iter()
+                    .find(|s| {
+                        matches!(s, MigrationStep::View(ViewOperation::SetOption { option, .. })
+                    if *option == pgmt::diff::operations::ViewOption::SecurityInvoker(false))
+                    })
+                    .expect("Should have SetOption step to disable security_invoker");
 
-            let sql = set_option_step.to_sql();
-            assert!(sql[0].sql.contains("ALTER VIEW"));
-            assert!(sql[0].sql.contains("RESET (security_invoker)"));
+                let sql = set_option_step.to_sql();
+                assert!(sql[0].sql.contains("ALTER VIEW"));
+                assert!(sql[0].sql.contains("RESET (security_invoker)"));
 
-            Ok(())
-        }
-    ).await?;
+                Ok(())
+            },
+        )
+        .await?;
 
     Ok(())
 }
@@ -777,13 +783,13 @@ async fn test_enable_security_barrier() -> Result<()> {
 
             // Should have a SetOption step for security_barrier
             let set_option_step = steps.iter().find(|s| {
-                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, enabled, .. })
-                    if matches!(option, pgmt::diff::operations::ViewOption::SecurityBarrier) && *enabled)
+                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, .. })
+                    if *option == pgmt::diff::operations::ViewOption::SecurityBarrier(true))
             }).expect("Should have SetOption step for security_barrier");
 
             let sql = set_option_step.to_sql();
             assert!(sql[0].sql.contains("ALTER VIEW"));
-            assert!(sql[0].sql.contains("SET (security_barrier = on)"));
+            assert!(sql[0].sql.contains("SET (security_barrier = true)"));
 
             Ok(())
         }
@@ -847,8 +853,8 @@ async fn test_disable_security_barrier() -> Result<()> {
 
             // Should have a SetOption step to disable security_barrier
             let set_option_step = steps.iter().find(|s| {
-                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, enabled, .. })
-                    if matches!(option, pgmt::diff::operations::ViewOption::SecurityBarrier) && !*enabled)
+                matches!(s, MigrationStep::View(ViewOperation::SetOption { option, .. })
+                    if *option == pgmt::diff::operations::ViewOption::SecurityBarrier(false))
             }).expect("Should have SetOption step to disable security_barrier");
 
             let sql = set_option_step.to_sql();

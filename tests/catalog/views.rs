@@ -574,8 +574,8 @@ async fn test_fetch_view_with_security_invoker() {
 
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "secure_users");
-        assert!(view.security_invoker);
-        assert!(!view.security_barrier);
+        assert!(view.options.security_invoker);
+        assert!(!view.options.security_barrier);
     })
     .await;
 }
@@ -605,8 +605,8 @@ async fn test_fetch_view_with_security_barrier() {
 
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "user_data");
-        assert!(!view.security_invoker);
-        assert!(view.security_barrier);
+        assert!(!view.options.security_invoker);
+        assert!(view.options.security_barrier);
     })
     .await;
 }

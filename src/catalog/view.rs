@@ -11,15 +11,30 @@ pub struct ViewColumn {
     pub comment: Option<String>,
 }
 
+/// `WITH [LOCAL | CASCADED] CHECK OPTION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOption {
+    Local,
+    Cascaded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewOptions {
+    /// Run with the privileges of the user, not the owner. PostgreSQL 15 added it.
+    pub security_invoker: bool,
+    /// Keep a condition from running on rows that the view leaves out.
+    pub security_barrier: bool,
+    pub check_option: Option<CheckOption>,
+}
+
 #[derive(Debug, Clone)]
 pub struct View {
     pub schema: String,
     pub name: String,
     pub definition: String, // raw `SELECT …`
     pub columns: Vec<ViewColumn>,
-    pub comment: Option<String>,     // comment on the view
-    pub security_invoker: bool,      // PG 15+: execute with invoker's permissions (default: false)
-    pub security_barrier: bool,      // prevent predicate pushdown for security (default: false)
+    pub comment: Option<String>,
+    pub options: ViewOptions,
     pub depends_on: Vec<DbObjectId>, // populated from pg_depend
 }
 
