@@ -2,9 +2,7 @@
 //!
 //! The fetch keeps the OIDs the converter classifies with, plus the locale
 //! columns read through `to_jsonb` because their names move between server
-//! versions. Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, dependency derivation, comment attachment — happens
-//! in the converter, where the OIDs die.
+//! versions.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

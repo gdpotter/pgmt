@@ -3,10 +3,7 @@
 //! The fetches keep the OIDs the converter resolves with, plus the outputs of
 //! the server-side functions that cannot be computed in Rust: `format_type` for
 //! the rendered base type, `pg_get_expr` for the default, and
-//! `pg_get_constraintdef` for each CHECK constraint. Everything else —
-//! schema-name resolution, extension-ownership and system-schema exclusion,
-//! base-type classification, comment attachment — happens in the converter,
-//! where the OIDs die.
+//! `pg_get_constraintdef` for each CHECK constraint.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

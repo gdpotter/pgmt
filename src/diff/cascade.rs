@@ -85,7 +85,6 @@ pub fn expand(
     // Filter out ALTER operations for objects that we're cascading with DROP+CREATE
     let all = filter_cascaded_alters(all, &recreated);
 
-    // Filter out redundant owned sequence drops
     let filtered = filter_owned_sequence_drops(all, old_catalog);
 
     // What a kept table or domain uses is taken off it around the drop instead.
@@ -99,9 +98,9 @@ pub fn expand(
 /// something the object uses has to be dropped.
 ///
 /// A table depends on what is dropped through a column, so the column changes
-/// instead: [`lift_expressions`] takes a
-/// DEFAULT off for the time being. A column's type or generation expression
-/// can't be taken off, and PostgreSQL rejects the drop, naming the column.
+/// instead: [`lift_expressions`] takes a DEFAULT off for the time being. A
+/// column's type or generation expression can't be taken off, and PostgreSQL
+/// rejects the drop, naming the column.
 fn can_recreate(id: &DbObjectId) -> bool {
     match id {
         DbObjectId::View { .. }
@@ -442,7 +441,6 @@ fn filter_owned_sequence_drops(
     steps: Vec<MigrationStep>,
     old_catalog: &Catalog,
 ) -> Vec<MigrationStep> {
-    // Collect all tables being dropped
     let tables_being_dropped: HashSet<(String, String)> = steps
         .iter()
         .filter_map(|step| {
@@ -454,12 +452,10 @@ fn filter_owned_sequence_drops(
         })
         .collect();
 
-    // If no tables are being dropped, no filtering needed
     if tables_being_dropped.is_empty() {
         return steps;
     }
 
-    // Build a map of sequence -> owning table from the old catalog
     let sequence_owners: HashMap<(String, String), (String, String)> = old_catalog
         .sequences
         .iter()
@@ -472,7 +468,6 @@ fn filter_owned_sequence_drops(
         })
         .collect();
 
-    // Filter out DROP SEQUENCE for owned sequences whose tables are also being dropped
     steps
         .into_iter()
         .filter(|step| {
@@ -481,7 +476,6 @@ fn filter_owned_sequence_drops(
                     sequence_owners.get(&(schema.clone(), name.clone()))
                 && tables_being_dropped.contains(&(owner_schema.clone(), owner_table.clone()))
             {
-                // If the owning table is being dropped, filter out this sequence drop
                 return false;
             }
             true

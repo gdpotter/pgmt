@@ -4,9 +4,6 @@
 //! outputs of the server-side functions that cannot be computed in Rust:
 //! `format_type` for a column's rendered type, `pg_get_expr` for defaults and
 //! generation expressions, and the aggregated column list of a primary key.
-//! Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, type classification, dependency derivation, comment
-//! attachment — happens in the converter, where the OIDs die.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

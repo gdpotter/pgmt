@@ -66,8 +66,8 @@ const NOT_NEEDED: &[Known] = &[
 /// what is being checked. An address stands for the object that owns it: a
 /// rewrite rule for its view, a default for its table, an index for its
 /// constraint, an array for its element type, a range's constructor for the range.
-/// An address with no rule here comes
-/// back as `unresolved ...` and fails the audit.
+/// An address with no rule here comes back as `unresolved ...` and fails the
+/// audit.
 ///
 /// Left out are the parts PostgreSQL adds by itself: TOAST tables, a foreign
 /// key's internal triggers, and the members of an operator family.

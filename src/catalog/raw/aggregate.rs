@@ -3,12 +3,10 @@
 //! The fetch keeps the OIDs the converter classifies with, plus the outputs of
 //! the server-side functions that cannot be computed in Rust: `format_type` for
 //! the rendered state type, and `pg_get_function_identity_arguments` for the
-//! aggregate's own signature — which *is* its identity — and for the routines it
-//! names. Those render type names relative to the connection's `search_path`,
-//! which is why the fetch and the shared state must run on one connection.
-//! Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, state-type classification, dependency derivation,
-//! comment attachment — happens in the converter, where the OIDs die.
+//! aggregate's own signature — which *is* its identity — and for the routines
+//! it names. Those render type names relative to the connection's
+//! `search_path`, which is why the fetch and the shared state must run on one
+//! connection.
 
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;

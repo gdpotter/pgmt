@@ -2,9 +2,6 @@
 //!
 //! The fetch keeps the OIDs the converter resolves with — the sequence's
 //! namespace, its value type, and the relation a `pg_depend` edge ties it to.
-//! Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, the identity-column check, comment attachment —
-//! happens in the converter, where the OIDs die.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

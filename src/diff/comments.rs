@@ -1,8 +1,8 @@
 //! Diff comments across catalogs — the comment analog of [`crate::diff::grants`].
 //!
 //! Comments are object-attached state addressed by [`AttrTarget`] (see
-//! [`crate::catalog::object`]). This module is the ONE place that decides comment
-//! migration steps, instead of every per-object diff re-implementing it:
+//! [`crate::catalog::object`]). Every comment step is decided here, and none in
+//! the per-object diffs:
 //!
 //! - **created** object → diff from the comments the server attaches at
 //!   creation (none, except an extension's control-file comment);

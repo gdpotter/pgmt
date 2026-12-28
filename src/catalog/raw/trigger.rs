@@ -1,12 +1,10 @@
 //! Raw trigger rows and their conversion into logical triggers.
 //!
-//! The fetch keeps the OIDs the converter resolves with, plus the outputs of the
-//! server-side functions that cannot be computed in Rust: `pg_get_triggerdef`,
-//! which is the authoritative rendering of a trigger (timing, events, WHEN
-//! clause, arguments), and `pg_get_function_identity_arguments` for the trigger
-//! function's identity. Everything else — schema-name resolution,
-//! extension-ownership and system-schema exclusion, dependency derivation,
-//! comment attachment — happens in the converter, where the OIDs die.
+//! The fetch keeps the OIDs the converter resolves with, plus the outputs of
+//! the server-side functions that cannot be computed in Rust:
+//! `pg_get_triggerdef`, which is the authoritative rendering of a trigger
+//! (timing, events, WHEN clause, arguments), and
+//! `pg_get_function_identity_arguments` for the trigger function's identity.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

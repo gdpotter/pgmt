@@ -1,13 +1,10 @@
 //! Raw constraint rows and their conversion into logical constraints.
 //!
-//! The fetch keeps the OIDs the converter resolves with, plus the outputs of the
-//! server-side functions that cannot be computed in Rust: `pg_get_constraintdef`
-//! for a CHECK expression, `pg_get_indexdef` per element of an exclusion
-//! constraint, `pg_get_expr` for its predicate, and the column lists
-//! `conkey`/`confkey` resolve to. Everything else — schema-name resolution,
-//! extension-ownership and system-schema exclusion, the constraint-kind
-//! classification, dependency derivation, comment attachment — happens in the
-//! converter, where the OIDs die.
+//! The fetch keeps the OIDs the converter resolves with, plus the outputs of
+//! the server-side functions that cannot be computed in Rust:
+//! `pg_get_constraintdef` for a CHECK expression, `pg_get_indexdef` per element
+//! of an exclusion constraint, `pg_get_expr` for its predicate, and the column
+//! lists `conkey`/`confkey` resolve to.
 //!
 //! Primary keys are not raw rows here: the table catalog carries a table's
 //! primary key, including its comment.

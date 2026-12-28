@@ -3,10 +3,7 @@
 //!
 //! The fetches keep the OIDs and attnums the converter resolves with, plus the
 //! one server-side-function output that cannot be computed in Rust:
-//! `format_type` for a composite attribute's rendered type. Everything else —
-//! schema-name resolution, extension-ownership and system-schema exclusion,
-//! attribute-type classification, dependency derivation, comment attachment —
-//! happens in the converter, where the OIDs die.
+//! `format_type` for a composite attribute's rendered type.
 
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;

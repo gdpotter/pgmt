@@ -426,7 +426,6 @@ async fn test_catalog_object_ids() {
 
         let ids = catalog.object_ids();
 
-        // Test the id of a schema
         assert!(ids.contains(&DbObjectId::Schema {
             name: "test_contains_schema".to_string()
         }));
@@ -434,7 +433,6 @@ async fn test_catalog_object_ids() {
             name: "nonexistent_schema".to_string()
         }));
 
-        // Test the id of a type
         assert!(ids.contains(&DbObjectId::Type {
             schema: "test_contains_schema".to_string(),
             name: "my_enum".to_string()
@@ -444,7 +442,6 @@ async fn test_catalog_object_ids() {
             name: "nonexistent_type".to_string()
         }));
 
-        // Test the id of a table
         assert!(ids.contains(&DbObjectId::Table {
             schema: "test_contains_schema".to_string(),
             name: "my_table".to_string()
@@ -454,8 +451,6 @@ async fn test_catalog_object_ids() {
             name: "nonexistent_table".to_string()
         }));
 
-        // Test the id of a function (need to match arguments exactly)
-        // The function has no arguments, so arguments should be empty string
         assert!(ids.contains(&DbObjectId::Function {
             schema: "test_contains_schema".to_string(),
             name: "my_func".to_string(),
@@ -464,7 +459,7 @@ async fn test_catalog_object_ids() {
         assert!(!ids.contains(&DbObjectId::Function {
             schema: "test_contains_schema".to_string(),
             name: "my_func".to_string(),
-            arguments: "integer".to_string()  // Wrong arguments
+            arguments: "integer".to_string()
         }));
     })
     .await;

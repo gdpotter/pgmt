@@ -12,6 +12,11 @@
 //! `pg_description` rows — plus the [`oid_index::OidIndex`] that turns an OID
 //! back into a logical [`crate::catalog::id::DbObjectId`].
 //!
+//! Each kind's module fetches raw rows and converts them. The fetch keeps the
+//! OIDs and whatever only the server can render. The converter resolves names,
+//! leaves out system and extension objects, derives dependencies and attaches
+//! comments.
+//!
 //! A converter also accounts for what it drops: every raw row that does not
 //! become a logical object carries an [`exclusion::ExclusionReason`], so the
 //! rows a converter deliberately excludes can be told apart from rows it lost.

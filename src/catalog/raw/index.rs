@@ -4,10 +4,7 @@
 //! the server-side functions that cannot be computed in Rust: `pg_get_indexdef`
 //! per key column (the only faithful rendering of an expression index — no
 //! reconstruction from `pg_attribute` recovers one), and `pg_get_expr` for a
-//! partial index's predicate. Everything else — schema-name resolution,
-//! extension-ownership and system-schema exclusion, the constraint-backing
-//! check, dependency derivation, comment attachment — happens in the converter,
-//! where the OIDs die.
+//! partial index's predicate.
 
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;

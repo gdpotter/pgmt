@@ -172,7 +172,7 @@ async fn test_fetch_operator_with_array_operand() {
         );
 
         // The dependency must resolve to the ELEMENT type `color`, never the array
-        // type `_color` (per the array-handling rule in CLAUDE.md).
+        // type `_color`.
         let deps = op.depends_on();
         assert!(
             deps.contains(&DbObjectId::Type {

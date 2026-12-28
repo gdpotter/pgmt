@@ -17,8 +17,8 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
                 cycle: new_seq.cycle,
             })];
 
-            // If this sequence is owned by a column, add ownership step (relationship phase)
-            // This will be handled in phase 2 after tables are created
+            // A step of its own, since the owning column's DEFAULT can need the
+            // sequence before the column exists.
             if new_seq.owned_by.is_some() {
                 steps.push(MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                     schema: new_seq.schema.clone(),
@@ -31,7 +31,6 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
         }
 
         (Some(old_seq), None) => {
-            // Drop sequence
             vec![MigrationStep::Sequence(SequenceOperation::Drop {
                 schema: old_seq.schema.clone(),
                 name: old_seq.name.clone(),
@@ -41,7 +40,6 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
         (Some(old_seq), Some(new_seq)) => {
             let mut steps = Vec::new();
 
-            // Check for ownership changes
             if old_seq.owned_by != new_seq.owned_by {
                 steps.push(MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                     schema: new_seq.schema.clone(),
@@ -50,9 +48,7 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
                 }));
             }
 
-            // Note: Other sequence properties (start_value, min_value, etc.) are typically
-            // not changed after creation, but could be added here if needed
-
+            // A change to any other setting, such as INCREMENT, isn't migrated.
             steps
         }
 

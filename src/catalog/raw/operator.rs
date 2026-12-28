@@ -3,9 +3,7 @@
 //! The fetch keeps the OIDs the converter classifies with, plus the outputs of
 //! the server-side functions that cannot be computed in Rust: the `format_type`
 //! operand strings that *are* an operator's identity, and the identity-argument
-//! strings of the routines it names. Everything else — schema-name resolution,
-//! extension-ownership and system-schema exclusion, dependency derivation,
-//! comment attachment — happens in the converter, where the OIDs die.
+//! strings of the routines it names.
 
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;

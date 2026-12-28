@@ -5,12 +5,10 @@
 //! the server-side functions that cannot be computed in Rust:
 //! `pg_get_functiondef` for the body, `pg_get_function_result` for the rendered
 //! return type, `format_type` for a parameter's rendered type, and
-//! `pg_get_function_identity_arguments` for the signature that *is* a function's
-//! identity. Those last ones render type names relative to the connection's
-//! `search_path`, which is why the fetch and the shared state must run on one
-//! connection. Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, type classification, dependency derivation, comment
-//! attachment — happens in the converter, where the OIDs die.
+//! `pg_get_function_identity_arguments` for the signature that *is* a
+//! function's identity. Those last ones render type names relative to the
+//! connection's `search_path`, which is why the fetch and the shared state must
+//! run on one connection.
 
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;

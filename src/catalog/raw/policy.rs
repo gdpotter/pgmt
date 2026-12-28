@@ -3,9 +3,7 @@
 //! The fetches keep the OIDs the converter resolves with, plus the outputs of
 //! the server-side functions that cannot be computed in Rust: `pg_get_expr` for
 //! the USING and WITH CHECK expressions, and the role names `polroles` resolves
-//! to. Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, dependency derivation, comment attachment — happens
-//! in the converter, where the OIDs die.
+//! to.
 //!
 //! A policy depends on what its expressions name. The columns among those make a
 //! cascade precise enough to recreate only the policies reading a changed one.

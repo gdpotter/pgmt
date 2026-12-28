@@ -3,9 +3,7 @@
 //! The fetch keeps the OIDs the converter resolves with; an extension has no
 //! server-side-function output to carry, since `pg_extension` already holds its
 //! name, version and relocatability, and `pg_available_extensions` the
-//! control-file comment `CREATE EXTENSION` attaches. Schema-name resolution, the exclusion of the
-//! extension every database ships with, the schema dependency and comment
-//! attachment happen in the converter, where the OIDs die.
+//! control-file comment `CREATE EXTENSION` attaches.
 //!
 //! An extension is never itself extension-owned: it is what owns things. The
 //! only reason one does not become a logical extension is that PostgreSQL put it

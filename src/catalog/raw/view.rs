@@ -3,9 +3,7 @@
 //! The fetches keep the OIDs and attnums the converter resolves with, plus the
 //! outputs of the server-side functions that cannot be computed in Rust:
 //! `pg_get_viewdef` for the view body and `format_type` for a column's rendered
-//! type. Everything else — schema-name resolution, extension-ownership and
-//! system-schema exclusion, type classification, dependency derivation, comment
-//! attachment — happens in the converter, where the OIDs die.
+//! type.
 
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;
