@@ -31,7 +31,6 @@ ALTER TABLE users ALTER COLUMN status SET NOT NULL;
 ALTER TABLE users ADD COLUMN status TEXT DEFAULT 'active';
 
 -- pgmt:section name="create_index" mode="non-transactional" lock_timeout="2s" retry_attempts="10" retry_delay="5s" on_lock_timeout="retry"
-DROP INDEX CONCURRENTLY IF EXISTS idx_users_status;
 CREATE INDEX CONCURRENTLY idx_users_status ON users(status);
 
 -- pgmt:section name="add_constraint"
@@ -91,19 +90,20 @@ No transaction wrapper. Required for concurrent operations.
 
 ```sql
 -- pgmt:section name="concurrent_index" mode="non-transactional" retry_attempts="10" retry_delay="5s"
-DROP INDEX CONCURRENTLY IF EXISTS idx_users_email;
 CREATE INDEX CONCURRENTLY idx_users_email ON users(email);
 ```
 
 Use for: `CREATE INDEX CONCURRENTLY`, long-running operations.
 
+Put each `CONCURRENTLY` statement in a section of its own. PostgreSQL runs statements that are sent together in one transaction, so a second statement in the section makes it fail with "cannot run inside a transaction block".
+
 :::caution
-A failed `CREATE INDEX CONCURRENTLY` leaves an **invalid index** behind. If pgmt retries, the retry will fail with "relation already exists". Always include `DROP INDEX CONCURRENTLY IF EXISTS` before `CREATE INDEX CONCURRENTLY` to ensure retries work correctly. If a section fails and an invalid index is present, pgmt detects it and includes the index name and this fix in the error message. Because a non-transactional section records one status for all its statements, pgmt warns when a single non-transactional section packs more than one `CONCURRENTLY` statement — keep one per section so a failure can resume precisely.
+A failed `CREATE INDEX CONCURRENTLY` can leave an **invalid index** behind, and creating it again then fails with "relation already exists". pgmt checks for one when a section fails and names it in the error. To recover, run `DROP INDEX CONCURRENTLY IF EXISTS <index_name>;` on that database and apply again, or add the `DROP` to the migration as a new `non-transactional` section before the failed one.
 :::
 
 ### `autocommit`
 
-Each statement commits independently.
+Runs one statement, which commits on its own. Put each statement in a section of its own; a section with several fails.
 
 ```sql
 -- pgmt:section name="backfill" mode="autocommit" timeout="30m"
@@ -123,7 +123,6 @@ Concurrent operations often fail due to lock contention. Add retry logic:
 -- pgmt:  retry_attempts="10"
 -- pgmt:  retry_delay="5s"
 -- pgmt:  on_lock_timeout="retry"
-DROP INDEX CONCURRENTLY IF EXISTS idx_users_status;
 CREATE INDEX CONCURRENTLY idx_users_status ON users(status);
 ```
 
@@ -183,8 +182,10 @@ UPDATE orders SET priority = CASE
     ELSE 'low'
 END WHERE priority IS NULL;
 
--- pgmt:section name="create_index" mode="non-transactional" lock_timeout="2s" retry_attempts="15" retry_delay="10s" on_lock_timeout="retry"
+-- pgmt:section name="drop_old_index" mode="non-transactional" lock_timeout="2s" retry_attempts="15" retry_delay="10s" on_lock_timeout="retry"
 DROP INDEX CONCURRENTLY IF EXISTS idx_orders_priority;
+
+-- pgmt:section name="create_index" mode="non-transactional" lock_timeout="2s" retry_attempts="15" retry_delay="10s" on_lock_timeout="retry"
 CREATE INDEX CONCURRENTLY idx_orders_priority ON orders(priority);
 
 -- pgmt:section name="add_constraint" timeout="10s"
@@ -233,8 +234,8 @@ To see which sections are still outstanding on a target before you deploy, use `
 **"relation already exists" on retry of `CREATE INDEX CONCURRENTLY`:**
 
 - A failed `CREATE INDEX CONCURRENTLY` leaves an invalid index behind
-- Add `DROP INDEX CONCURRENTLY IF EXISTS <index_name>;` before the `CREATE` statement
-- This ensures retries (and re-runs via `migrate apply`) work correctly
+- Run `DROP INDEX CONCURRENTLY IF EXISTS <index_name>;` on that database, then `migrate apply` again
+- Or add the `DROP` to the migration as a new `non-transactional` section before the failed one, and apply again
 
 **"Cannot use CONCURRENTLY in transaction":**
 

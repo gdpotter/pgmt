@@ -7,13 +7,43 @@ use crate::migration_tracking::section_tracking::*;
 use crate::progress::SectionReporter;
 use anyhow::Result;
 use sqlx::PgPool;
-use sqlx::postgres::PgDatabaseError;
+use sqlx::postgres::{PgDatabaseError, PgQueryResult};
 use std::time::{Duration, Instant};
 
 /// Format a SQL execution error with rich PostgreSQL context (DETAIL, HINT, etc.)
-fn format_section_error(error: sqlx::Error, sql: &str, section_name: &str) -> anyhow::Error {
-    let ctx = SqlErrorContext::from_sqlx_error(&error, sql);
-    anyhow::anyhow!("{}", ctx.format(section_name, sql))
+fn format_section_error(error: sqlx::Error, section: &MigrationSection) -> anyhow::Error {
+    let ctx = SqlErrorContext::from_sqlx_error(&error, &section.sql);
+    let message = ctx.format(&section.name, &section.sql);
+    match one_statement_note(&error, section) {
+        Some(note) => anyhow::anyhow!("{message}\n\n{note}"),
+        None => anyhow::anyhow!("{message}"),
+    }
+}
+
+/// What to do about a section that failed because it holds several statements.
+///
+/// PostgreSQL runs statements sent together in one transaction, which is what a
+/// section outside of one is there to avoid. pgmt never parses the section SQL,
+/// so this goes by the error alone.
+fn one_statement_note(error: &sqlx::Error, section: &MigrationSection) -> Option<String> {
+    if section.mode == TransactionMode::Transactional {
+        return None;
+    }
+    let error = error.as_database_error()?;
+    let several = match error.code().as_deref() {
+        // active_sql_transaction
+        Some("25001") => true,
+        // A syntax error, for a prepared statement with several commands.
+        Some("42601") => error.message().contains("multiple commands"),
+        _ => false,
+    };
+    several.then(|| {
+        format!(
+            "PostgreSQL runs the statements of a section together in one transaction, which \
+             mode=\"{}\" is there to avoid. Put each statement in a section of its own.",
+            section.mode.as_str()
+        )
+    })
 }
 
 /// Read-only probe for INVALID indexes, run only after a non-transactional
@@ -62,9 +92,9 @@ ORDER BY n.nspname, c.relname"#,
     Some(format!(
         "Invalid index(es) found: {}. A failed or interrupted CREATE INDEX \
 CONCURRENTLY leaves an INVALID index behind, and re-running the CREATE will \
-fail with 'already exists'. To make this section safely re-runnable, add \
-`DROP INDEX CONCURRENTLY IF EXISTS {};` before the CREATE in this section \
-(the edit runs through your normal review process).",
+fail with 'already exists'. Before applying again, run \
+`DROP INDEX CONCURRENTLY IF EXISTS {};`, or add it to the migration as a new \
+non-transactional section before this one.",
         qualified.join(", "),
         drop_name
     ))
@@ -243,7 +273,7 @@ impl SectionExecutor {
                     &e.to_string(),
                 )
                 .await?;
-                return Err(format_section_error(e, &section.sql, &section.name));
+                return Err(format_section_error(e, section));
             }
         };
 
@@ -304,32 +334,7 @@ impl SectionExecutor {
         for attempt in 1..=retry_config.attempts {
             self.reporter.attempt(attempt, retry_config.attempts);
 
-            // Set timeouts for this attempt
-            let timeout_ms = section.timeout.as_millis();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SET statement_timeout = '{}'",
-                timeout_ms
-            )))
-            .execute(&self.pool)
-            .await?;
-
-            if let Some(lock_timeout) = section.lock_timeout {
-                let lock_timeout_ms = lock_timeout.as_millis();
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SET lock_timeout = '{}'",
-                    lock_timeout_ms
-                )))
-                .execute(&self.pool)
-                .await?;
-            }
-
-            // Execute SQL - use raw execute to support multiple statements
-            use sqlx::Executor;
-            match self
-                .pool
-                .execute(sqlx::AssertSqlSafe(section.sql.clone()))
-                .await
-            {
+            match self.run_outside_transaction(section).await {
                 Ok(result) => {
                     let duration = start.elapsed();
                     let rows = result.rows_affected() as i64;
@@ -390,7 +395,7 @@ impl SectionExecutor {
                         )
                         .await?;
 
-                        let formatted = format_section_error(e, &section.sql, &section.name);
+                        let formatted = format_section_error(e, section);
                         return Err(match guidance {
                             Some(note) => anyhow::anyhow!("{}\n\n{}", formatted, note),
                             None => formatted,
@@ -401,6 +406,43 @@ impl SectionExecutor {
         }
 
         unreachable!()
+    }
+
+    /// Run a section's SQL outside of a transaction, under its timeouts.
+    ///
+    /// The timeouts are settings of a connection, so the SQL has to run on the
+    /// one they were set on, and they are taken back before the pool can hand it
+    /// to another section.
+    async fn run_outside_transaction(
+        &self,
+        section: &MigrationSection,
+    ) -> sqlx::Result<PgQueryResult> {
+        let mut connection = self.pool.acquire().await?;
+        let mut timeouts = vec![format!(
+            "SET statement_timeout = '{}'",
+            section.timeout.as_millis()
+        )];
+        if let Some(lock_timeout) = section.lock_timeout {
+            timeouts.push(format!("SET lock_timeout = '{}'", lock_timeout.as_millis()));
+        }
+        for timeout in timeouts {
+            sqlx::query(sqlx::AssertSqlSafe(timeout))
+                .execute(&mut *connection)
+                .await?;
+        }
+
+        let result = execute_without_transaction(&mut *connection, section).await;
+
+        for reset in ["RESET statement_timeout", "RESET lock_timeout"] {
+            // A section that broke the connection fails here too. Its own error
+            // is the one to report.
+            if let Err(e) = sqlx::query(reset).execute(&mut *connection).await
+                && result.is_ok()
+            {
+                return Err(e);
+            }
+        }
+        result
     }
 
     /// Execute section with autocommit (for batch processing)
@@ -422,29 +464,21 @@ impl SectionExecutor {
         )
         .await?;
 
-        // Set timeouts
-        let timeout_ms = section.timeout.as_millis();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SET statement_timeout = '{}'",
-            timeout_ms
-        )))
-        .execute(&self.pool)
-        .await?;
-
-        if let Some(lock_timeout) = section.lock_timeout {
-            let lock_timeout_ms = lock_timeout.as_millis();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SET lock_timeout = '{}'",
-                lock_timeout_ms
-            )))
-            .execute(&self.pool)
-            .await?;
-        }
-
-        let result = sqlx::query(sqlx::AssertSqlSafe(section.sql.clone()))
-            .execute(&self.pool)
-            .await
-            .map_err(|e| format_section_error(e, &section.sql, &section.name))?;
+        let result = match self.run_outside_transaction(section).await {
+            Ok(result) => result,
+            Err(e) => {
+                record_section_failed(
+                    &self.pool,
+                    &self.tracking_table,
+                    migration_version,
+                    self.is_baseline,
+                    &section.name,
+                    &e.to_string(),
+                )
+                .await?;
+                return Err(format_section_error(e, section));
+            }
+        };
 
         let duration = start.elapsed();
         let rows = result.rows_affected() as i64;
@@ -474,18 +508,34 @@ impl SectionExecutor {
                 let mut tx = self.pool.begin().await?;
                 tx.execute(sqlx::AssertSqlSafe(section.sql.clone()))
                     .await
-                    .map_err(|e| format_section_error(e, &section.sql, &section.name))?;
+                    .map_err(|e| format_section_error(e, section))?;
                 tx.commit().await?;
             }
             TransactionMode::NonTransactional | TransactionMode::Autocommit => {
-                self.pool
-                    .execute(sqlx::AssertSqlSafe(section.sql.clone()))
+                execute_without_transaction(&self.pool, section)
                     .await
-                    .map_err(|e| format_section_error(e, &section.sql, &section.name))?;
+                    .map_err(|e| format_section_error(e, section))?;
             }
         };
 
         Ok(())
+    }
+}
+
+/// Send a section's SQL without a transaction around it.
+///
+/// Several statements sent at once share an implicit transaction. An autocommit
+/// section promises that each commits on its own, so it is prepared, which
+/// PostgreSQL refuses for more than one.
+async fn execute_without_transaction(
+    executor: impl sqlx::PgExecutor<'_>,
+    section: &MigrationSection,
+) -> sqlx::Result<PgQueryResult> {
+    let sql = sqlx::AssertSqlSafe(section.sql.clone());
+    if section.mode == TransactionMode::Autocommit {
+        sqlx::query(sql).execute(executor).await
+    } else {
+        sqlx::raw_sql(sql).execute(executor).await
     }
 }
 

@@ -191,3 +191,113 @@ async fn test_no_invalid_index_no_noise() -> Result<()> {
     })
     .await
 }
+
+/// The other recovery the guidance offers: the `DROP` as a new section before
+/// the failed one, added to a migration that is already partly applied.
+#[tokio::test]
+async fn test_invalid_index_can_be_dropped_by_a_new_section() -> Result<()> {
+    with_cli_helper(async |helper| {
+        helper.init_project()?;
+        helper.write_migration_file(DUP_CIC_FILENAME, DUP_CIC_MIGRATION)?;
+        let apply = || {
+            let mut command = helper.command();
+            command.args(["migrate", "apply", "--target-url", &helper.dev_database_url]);
+            command.assert()
+        };
+        apply().failure();
+
+        let pool = helper.connect_to_dev_db().await?;
+        sqlx::query("DELETE FROM dup_cic WHERE id = 2")
+            .execute(&pool)
+            .await?;
+        pool.close().await;
+        let (seed, build) = DUP_CIC_MIGRATION
+            .split_once("-- pgmt:section name=\"build_index\"")
+            .expect("the migration has the section");
+        let edited = format!(
+            "{seed}-- pgmt:section name=\"drop_invalid\" mode=\"non-transactional\"\n\
+             DROP INDEX CONCURRENTLY IF EXISTS {INVALID_INDEX_NAME};\n\n\
+             -- pgmt:section name=\"build_index\"{build}"
+        );
+        helper.write_migration_file(DUP_CIC_FILENAME, &edited)?;
+        apply().success();
+
+        let state = index_state(helper, INVALID_INDEX_NAME).await?;
+        assert_eq!(state, (true, true), "the index exists and is valid");
+        Ok(())
+    })
+    .await
+}
+
+/// A section that runs outside of a transaction can't hold several statements.
+/// The failure says so, and is recorded.
+#[tokio::test]
+async fn test_several_statements_outside_a_transaction_are_explained() -> Result<()> {
+    for (mode, statements) in [
+        (
+            "non-transactional",
+            "DROP INDEX CONCURRENTLY IF EXISTS i;\nCREATE INDEX CONCURRENTLY i ON pair(a);",
+        ),
+        (
+            "autocommit",
+            "UPDATE pair SET a = 1;\nUPDATE pair SET a = 2;",
+        ),
+    ] {
+        with_cli_helper(async |helper| {
+            helper.init_project()?;
+            let sql = format!(
+                "-- pgmt:section name=\"seed\"\nCREATE TABLE pair (a INT);\n\n\
+                 -- pgmt:section name=\"several\" mode=\"{mode}\"\n{statements}\n"
+            );
+            helper.write_migration_file("1000000022_several.sql", &sql)?;
+            helper
+                .command()
+                .args(["migrate", "apply", "--target-url", &helper.dev_database_url])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(
+                    "Put each statement in a section of its own",
+                ));
+            let (status, error) = helper
+                .section_row_in_dev(1000000022, "several")
+                .await?
+                .expect("the section is recorded");
+            assert_eq!(status, "failed", "{mode}");
+            assert!(error.is_some(), "{mode}");
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// A section's timeouts apply to its own SQL and to nothing after it.
+#[tokio::test]
+async fn test_timeouts_stay_with_their_section() -> Result<()> {
+    with_cli_helper(async |helper| {
+        helper.init_project()?;
+        helper.write_migration_file(
+            "1000000023_timeouts.sql",
+            "-- pgmt:section name=\"first\" mode=\"autocommit\" timeout=\"20s\" lock_timeout=\"7s\"\n\
+             CREATE TABLE seen AS SELECT 1 AS section, current_setting('statement_timeout') AS statement, \
+             current_setting('lock_timeout') AS lock;\n\n\
+             -- pgmt:section name=\"second\" mode=\"autocommit\" timeout=\"30s\"\n\
+             INSERT INTO seen VALUES (2, current_setting('statement_timeout'), current_setting('lock_timeout'));\n",
+        )?;
+        helper
+            .command()
+            .args(["migrate", "apply", "--target-url", &helper.dev_database_url])
+            .assert()
+            .success();
+        let pool = helper.connect_to_dev_db().await?;
+        let seen: Vec<(String, String)> =
+            sqlx::query_as("SELECT statement, lock FROM seen ORDER BY section")
+                .fetch_all(&pool)
+                .await?;
+        pool.close().await;
+        let expected = [("20s", "7s"), ("30s", "0")].map(|(s, l)| (s.to_string(), l.to_string()));
+        assert_eq!(seen, expected);
+        Ok(())
+    })
+    .await
+}
