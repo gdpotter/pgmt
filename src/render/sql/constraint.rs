@@ -3,125 +3,157 @@
 //! This module provides consistent constraint rendering across both schema generation
 //! and migration operations to ensure identical SQL output.
 
-use crate::catalog::constraint::{Constraint, ConstraintType};
+use super::index::render_index_column;
+use crate::catalog::constraint::{
+    Constraint, ConstraintType, Deferral, ExclusionElement, Key, Validity,
+};
 use crate::render::quote_ident;
 
-/// Render a complete ALTER TABLE ADD CONSTRAINT statement for the given constraint.
-///
-/// This function handles all PostgreSQL constraint types:
-/// - UNIQUE constraints
-/// - FOREIGN KEY constraints with full options (ON DELETE/UPDATE, DEFERRABLE)
-/// - CHECK constraints (with proper handling of pg_get_constraintdef() output)
-/// - EXCLUSION constraints with index methods and operators
-/// - Proper SQL formatting and identifier quoting
-pub fn render_create_constraint(constraint: &Constraint) -> String {
-    let table_name = format!(
-        "{}.{}",
-        quote_ident(&constraint.schema),
-        quote_ident(&constraint.table_name)
-    );
+fn names(columns: &[String]) -> String {
+    let quoted: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+    quoted.join(", ")
+}
 
-    let constraint_def = match &constraint.constraint_type {
-        ConstraintType::Unique { columns } => {
-            let column_list = columns
-                .iter()
-                .map(|c| quote_ident(c))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("UNIQUE ({})", column_list)
+/// The columns of a foreign key, the last of which can be a period.
+fn foreign_key_columns(columns: &[String], period: bool) -> String {
+    match columns.split_last() {
+        Some((last, [])) if period => format!("PERIOD {}", quote_ident(last)),
+        Some((last, rest)) if period => {
+            format!("{}, PERIOD {}", names(rest), quote_ident(last))
+        }
+        _ => names(columns),
+    }
+}
+
+fn deferral_clause(deferral: Deferral) -> &'static str {
+    match deferral {
+        Deferral::NotDeferrable => "",
+        Deferral::InitiallyImmediate => " DEFERRABLE",
+        Deferral::InitiallyDeferred => " DEFERRABLE INITIALLY DEFERRED",
+    }
+}
+
+fn include_clause(columns: &str) -> String {
+    if columns.is_empty() {
+        String::new()
+    } else {
+        format!(" INCLUDE ({columns})")
+    }
+}
+
+/// What follows `PRIMARY KEY` or `UNIQUE`.
+pub fn render_key(key: &Key) -> String {
+    let Key {
+        columns,
+        include,
+        without_overlaps,
+        deferral,
+    } = key;
+    format!(
+        "({}{}){}{}",
+        names(columns),
+        if *without_overlaps {
+            " WITHOUT OVERLAPS"
+        } else {
+            ""
+        },
+        include_clause(&names(include)),
+        deferral_clause(*deferral)
+    )
+}
+
+/// What follows `ADD CONSTRAINT` and the name, for every type of constraint.
+fn definition(constraint: &ConstraintType) -> String {
+    match constraint {
+        ConstraintType::Unique {
+            key,
+            nulls_not_distinct,
+        } => {
+            let nulls = if *nulls_not_distinct {
+                "NULLS NOT DISTINCT "
+            } else {
+                ""
+            };
+            format!("UNIQUE {nulls}{}", render_key(key))
         }
         ConstraintType::ForeignKey {
             columns,
             referenced_schema,
             referenced_table,
             referenced_columns,
+            period,
+            match_full,
             on_delete,
+            on_delete_columns,
             on_update,
-            deferrable,
-            initially_deferred,
+            deferral,
         } => {
-            let column_list = columns
-                .iter()
-                .map(|c| quote_ident(c))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let ref_table = format!(
-                "{}.{}",
+            let mut sql = format!(
+                "FOREIGN KEY ({}) REFERENCES {}.{} ({})",
+                foreign_key_columns(columns, *period),
                 quote_ident(referenced_schema),
-                quote_ident(referenced_table)
+                quote_ident(referenced_table),
+                foreign_key_columns(referenced_columns, *period)
             );
-            let ref_column_list = referenced_columns
-                .iter()
-                .map(|c| quote_ident(c))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            let mut fk_def = format!(
-                "FOREIGN KEY ({}) REFERENCES {} ({})",
-                column_list, ref_table, ref_column_list
-            );
-
-            if let Some(on_delete) = on_delete {
-                fk_def.push_str(&format!(" ON DELETE {}", on_delete));
+            if *match_full {
+                sql.push_str(" MATCH FULL");
             }
-            if let Some(on_update) = on_update {
-                fk_def.push_str(&format!(" ON UPDATE {}", on_update));
-            }
-            if *deferrable {
-                fk_def.push_str(" DEFERRABLE");
-                if *initially_deferred {
-                    fk_def.push_str(" INITIALLY DEFERRED");
+            if let Some(action) = on_delete {
+                sql.push_str(&format!(" ON DELETE {action}"));
+                if !on_delete_columns.is_empty() {
+                    sql.push_str(&format!(" ({})", names(on_delete_columns)));
                 }
             }
-
-            fk_def
-        }
-        ConstraintType::Check { expression } => {
-            // PostgreSQL's pg_get_constraintdef() returns the complete constraint definition
-            // including "CHECK (expression)". Since our template uses "ADD CONSTRAINT name {def}",
-            // and CHECK constraints expect "CHECK (expression)", we use it directly.
-            // However, to handle cases where the expression might already include CHECK,
-            // we ensure we don't double the CHECK keyword.
-            if expression.trim_start().starts_with("CHECK") {
-                // Expression already includes CHECK keyword, use as-is
-                expression.clone()
-            } else {
-                // Expression is just the condition, wrap in CHECK
-                format!("CHECK ({})", expression)
+            if let Some(action) = on_update {
+                sql.push_str(&format!(" ON UPDATE {action}"));
             }
+            sql.push_str(deferral_clause(*deferral));
+            sql
         }
+        ConstraintType::Check {
+            expression,
+            no_inherit,
+        } => format!(
+            "CHECK ({expression}){}",
+            if *no_inherit { " NO INHERIT" } else { "" }
+        ),
         ConstraintType::Exclusion {
             elements,
-            operator_classes: _,
-            operators,
+            include,
             index_method,
             predicate,
+            deferral,
         } => {
-            let mut exclusion_def = format!("EXCLUDE USING {} (", index_method);
-
-            // Build element WITH operator pairs
-            let element_ops: Vec<String> = elements
+            let elements: Vec<String> = elements
                 .iter()
-                .zip(operators.iter())
-                .map(|(element, operator)| format!("{} WITH {}", element, operator))
+                .map(|ExclusionElement { column, operator }| {
+                    format!("{} WITH {operator}", render_index_column(column))
+                })
                 .collect();
-
-            exclusion_def.push_str(&element_ops.join(", "));
-            exclusion_def.push(')');
-
-            if let Some(pred) = predicate {
-                exclusion_def.push_str(&format!(" WHERE ({})", pred));
+            let mut sql = format!("EXCLUDE USING {index_method} ({})", elements.join(", "));
+            sql.push_str(&include_clause(&include.join(", ")));
+            if let Some(predicate) = predicate {
+                sql.push_str(&format!(" WHERE ({predicate})"));
             }
-
-            exclusion_def
+            sql.push_str(deferral_clause(*deferral));
+            sql
         }
-    };
+    }
+}
 
+/// Render a complete ALTER TABLE ADD CONSTRAINT statement for the given constraint.
+pub fn render_create_constraint(constraint: &Constraint) -> String {
     format!(
-        "ALTER TABLE {} ADD CONSTRAINT {} {};",
-        table_name,
+        "ALTER TABLE {}.{} ADD CONSTRAINT {} {}{};",
+        quote_ident(&constraint.schema),
+        quote_ident(&constraint.table_name),
         quote_ident(&constraint.name),
-        constraint_def
+        definition(&constraint.constraint_type),
+        match constraint.validity {
+            Validity::Valid => "",
+            Validity::NotValid => " NOT VALID",
+            Validity::NotEnforced => " NOT ENFORCED",
+        }
     )
 }
 
@@ -138,6 +170,21 @@ pub fn render_drop_constraint(schema: &str, table: &str, constraint_name: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::index::IndexColumn;
+
+    fn element(expression: &str, operator: &str) -> ExclusionElement {
+        ExclusionElement {
+            column: IndexColumn {
+                expression: expression.to_string(),
+                collation: None,
+                opclass: None,
+                ordering: None,
+                nulls_ordering: None,
+            },
+            operator: operator.to_string(),
+        }
+    }
+
     use crate::catalog::constraint::ConstraintType;
 
     #[test]
@@ -147,8 +194,13 @@ mod tests {
             table_name: "users".to_string(),
             name: "users_email_unique".to_string(),
             constraint_type: ConstraintType::Unique {
-                columns: vec!["email".to_string()],
+                key: Key {
+                    columns: vec!["email".to_string()],
+                    ..Default::default()
+                },
+                nulls_not_distinct: false,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -167,8 +219,13 @@ mod tests {
             table_name: "user_roles".to_string(),
             name: "user_roles_unique".to_string(),
             constraint_type: ConstraintType::Unique {
-                columns: vec!["user_id".to_string(), "role_id".to_string()],
+                key: Key {
+                    columns: vec!["user_id".to_string(), "role_id".to_string()],
+                    ..Default::default()
+                },
+                nulls_not_distinct: false,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -193,9 +250,12 @@ mod tests {
                 referenced_columns: vec!["id".to_string()],
                 on_delete: None,
                 on_update: None,
-                deferrable: false,
-                initially_deferred: false,
+                period: false,
+                match_full: false,
+                on_delete_columns: vec![],
+                deferral: Deferral::NotDeferrable,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -220,9 +280,12 @@ mod tests {
                 referenced_columns: vec!["id".to_string()],
                 on_delete: Some("CASCADE".to_string()),
                 on_update: Some("RESTRICT".to_string()),
-                deferrable: true,
-                initially_deferred: true,
+                period: false,
+                match_full: false,
+                on_delete_columns: vec![],
+                deferral: Deferral::InitiallyDeferred,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -242,7 +305,9 @@ mod tests {
             name: "users_age_check".to_string(),
             constraint_type: ConstraintType::Check {
                 expression: "age >= 0".to_string(),
+                no_inherit: false,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -255,26 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn test_render_check_constraint_with_check_keyword() {
-        let constraint = Constraint {
-            schema: "public".to_string(),
-            table_name: "users".to_string(),
-            name: "users_age_check".to_string(),
-            constraint_type: ConstraintType::Check {
-                expression: "CHECK (age >= 0 AND age <= 150)".to_string(),
-            },
-            comment: None,
-            depends_on: vec![],
-        };
-
-        let sql = render_create_constraint(&constraint);
-        assert_eq!(
-            sql,
-            "ALTER TABLE \"public\".\"users\" ADD CONSTRAINT \"users_age_check\" CHECK (age >= 0 AND age <= 150);"
-        );
-    }
-
-    #[test]
     fn test_render_exclusion_constraint() {
         let constraint = Constraint {
             schema: "public".to_string(),
@@ -282,14 +327,15 @@ mod tests {
             name: "reservations_time_overlap_excl".to_string(),
             constraint_type: ConstraintType::Exclusion {
                 elements: vec![
-                    "room_id".to_string(),
-                    "tsrange(start_time, end_time)".to_string(),
+                    element("room_id", "="),
+                    element("tsrange(start_time, end_time)", "&&"),
                 ],
-                operator_classes: vec!["int4_ops".to_string(), "range_ops".to_string()],
-                operators: vec!["=".to_string(), "&&".to_string()],
+                include: vec![],
+                deferral: Deferral::NotDeferrable,
                 index_method: "gist".to_string(),
                 predicate: None,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };
@@ -309,14 +355,15 @@ mod tests {
             name: "active_bookings_excl".to_string(),
             constraint_type: ConstraintType::Exclusion {
                 elements: vec![
-                    "resource_id".to_string(),
-                    "daterange(start_date, end_date)".to_string(),
+                    element("resource_id", "="),
+                    element("daterange(start_date, end_date)", "&&"),
                 ],
-                operator_classes: vec!["int4_ops".to_string(), "range_ops".to_string()],
-                operators: vec!["=".to_string(), "&&".to_string()],
+                include: vec![],
+                deferral: Deferral::NotDeferrable,
                 index_method: "gist".to_string(),
                 predicate: Some("status = 'active'".to_string()),
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         };

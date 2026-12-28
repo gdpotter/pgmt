@@ -1,6 +1,7 @@
 //! Tests for shared table rendering consistency between schema generator and diff operations
 
 use anyhow::Result;
+use pgmt::catalog::constraint::Key;
 use pgmt::catalog::table::{Column, PrimaryKey, Table};
 use pgmt::diff::operations::SqlRenderer;
 use pgmt::diff::operations::table::TableOperation;
@@ -65,7 +66,10 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
         ],
         Some(PrimaryKey {
             name: "test_table_pkey".to_string(),
-            columns: vec!["id".to_string()],
+            key: Key {
+                columns: vec!["id".to_string()],
+                ..Default::default()
+            },
             comment: None,
         }),
         None,
@@ -209,7 +213,10 @@ fn test_shared_table_rendering_compound_key() -> Result<()> {
         ],
         Some(PrimaryKey {
             name: "user_permissions_pkey".to_string(),
-            columns: vec!["user_id".to_string(), "permission_id".to_string()],
+            key: Key {
+                columns: vec!["user_id".to_string(), "permission_id".to_string()],
+                ..Default::default()
+            },
             comment: None,
         }),
         None,

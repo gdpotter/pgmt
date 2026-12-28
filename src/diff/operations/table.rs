@@ -107,7 +107,7 @@ impl ColumnAction {
             | Self::DropIdentity { name }
             | Self::AlterType { name, .. } => vec![name],
             Self::AddPrimaryKey { constraint } | Self::DropPrimaryKey { constraint } => {
-                constraint.columns.iter().map(String::as_str).collect()
+                constraint.key.columns.iter().map(String::as_str).collect()
             }
             Self::EnableRls | Self::DisableRls | Self::ForceRls | Self::NoForceRls => vec![],
         }

@@ -6,6 +6,7 @@
 use crate::catalog::table::Table;
 use crate::render::collation::collate_clause;
 use crate::render::quote_ident;
+use crate::render::sql::constraint::render_key;
 
 /// Render a complete CREATE TABLE statement for the given table.
 ///
@@ -68,17 +69,10 @@ pub fn render_create_table(table: &Table) -> String {
 
     // Add primary key constraint if present
     if let Some(ref pk) = table.primary_key {
-        let pk_columns = pk
-            .columns
-            .iter()
-            .map(|col| quote_ident(col))
-            .collect::<Vec<_>>()
-            .join(", ");
-
         let pk_def = format!(
-            "    CONSTRAINT {} PRIMARY KEY ({})",
+            "    CONSTRAINT {} PRIMARY KEY {}",
             quote_ident(&pk.name),
-            pk_columns
+            render_key(&pk.key)
         );
         column_definitions.push(pk_def);
     }
@@ -93,6 +87,7 @@ pub fn render_create_table(table: &Table) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::constraint::Key;
     use crate::catalog::table::{Column, PrimaryKey};
 
     #[test]
@@ -171,7 +166,10 @@ mod tests {
             ],
             Some(PrimaryKey {
                 name: "users_pkey".to_string(),
-                columns: vec!["id".to_string()],
+                key: Key {
+                    columns: vec!["id".to_string()],
+                    ..Default::default()
+                },
                 comment: None,
             }),
             None,
@@ -218,7 +216,10 @@ mod tests {
             ],
             Some(PrimaryKey {
                 name: "user_roles_pkey".to_string(),
-                columns: vec!["user_id".to_string(), "role_id".to_string()],
+                key: Key {
+                    columns: vec!["user_id".to_string(), "role_id".to_string()],
+                    ..Default::default()
+                },
                 comment: None,
             }),
             None,
@@ -289,7 +290,10 @@ mod tests {
             ],
             Some(PrimaryKey {
                 name: "posts_pkey".to_string(),
-                columns: vec!["id".to_string()],
+                key: Key {
+                    columns: vec!["id".to_string()],
+                    ..Default::default()
+                },
                 comment: None,
             }),
             None,

@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            con.oid AS \"oid!\",\n            con.conrelid AS \"conrelid!\",\n            con.conname AS \"name!\",\n            ARRAY(\n                SELECT a.attname\n                FROM pg_attribute a\n                WHERE a.attrelid = con.conrelid\n                  AND a.attnum = ANY(con.conkey)\n                ORDER BY array_position(con.conkey, a.attnum)\n            ) AS \"columns!: Vec<String>\",\n            ARRAY(\n                SELECT a.attname\n                FROM generate_series(idx.indnkeyatts + 1, idx.indnatts) AS col_pos\n                JOIN pg_attribute a\n                  ON a.attrelid = con.conrelid\n                 AND a.attnum = idx.indkey[col_pos - 1]\n                ORDER BY col_pos\n            ) AS \"include!: Vec<String>\",\n            COALESCE((to_jsonb(con)->>'conperiod')::boolean, false) AS \"period!\",\n            con.condeferrable AS \"deferrable!\",\n            con.condeferred AS \"initially_deferred!\"\n        FROM pg_constraint con\n        JOIN pg_index idx ON idx.indexrelid = con.conindid\n        WHERE con.contype = 'p'\n        ORDER BY con.oid\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_constraint",
+            "name": "oid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "conrelid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_constraint",
+            "name": "conrelid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_constraint",
+            "name": "conname"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "columns!: Vec<String>",
+        "type_info": "NameArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "include!: Vec<String>",
+        "type_info": "NameArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "period!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "deferrable!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_constraint",
+            "name": "condeferrable"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "initially_deferred!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_constraint",
+            "name": "condeferred"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "0715d650bdb60641df7aec5af86d5740ef79e0ff5de14124140b4d4eb1faf586"
+}

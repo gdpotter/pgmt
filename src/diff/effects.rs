@@ -328,7 +328,7 @@ impl<'a> AlteredTable<'a> {
             ColumnAction::AddPrimaryKey { constraint } => {
                 effects
                     .provides
-                    .extend(constraint.columns.iter().map(|c| self.column(c)));
+                    .extend(constraint.key.columns.iter().map(|c| self.column(c)));
                 effects
                     .provides
                     .extend(inline_primary_key(&self.id, self.new));
@@ -336,7 +336,7 @@ impl<'a> AlteredTable<'a> {
             ColumnAction::DropPrimaryKey { constraint } => {
                 effects
                     .destroys
-                    .extend(constraint.columns.iter().map(|c| self.column(c)));
+                    .extend(constraint.key.columns.iter().map(|c| self.column(c)));
                 effects
                     .destroys
                     .extend(inline_primary_key(&self.id, self.old));
@@ -482,6 +482,7 @@ pub fn ordering_edges(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::constraint::Key;
     use crate::catalog::table::PrimaryKey;
     use crate::diff::operations::{ConstraintIdentifier, ConstraintOperation};
 
@@ -491,7 +492,10 @@ mod tests {
             name: "parent".to_string(),
             actions: vec![action(PrimaryKey {
                 name: "parent_pkey".to_string(),
-                columns: vec!["id".to_string()],
+                key: Key {
+                    columns: vec!["id".to_string()],
+                    ..Default::default()
+                },
                 comment: None,
             })],
         })

@@ -48,7 +48,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 (None, Some(pk)) => (None, Some(pk.clone())),
                 (Some(pk), None) => (Some(pk.clone()), None),
                 (Some(o_pk), Some(n_pk)) => {
-                    let structure_same = o_pk.name == n_pk.name && o_pk.columns == n_pk.columns;
+                    let structure_same = o_pk.name == n_pk.name && o_pk.key == n_pk.key;
                     if structure_same && o_pk.comment != n_pk.comment {
                         // Only the comment changed — keep the PK; its comment is
                         // handled centrally by `crate::diff::comments`.

@@ -63,7 +63,7 @@ async fn test_create_table_migration() -> Result<()> {
 
                 assert!(created_table.primary_key.is_some());
                 let pk = created_table.primary_key.as_ref().unwrap();
-                assert_eq!(pk.columns, vec!["id"]);
+                assert_eq!(pk.key.columns, vec!["id"]);
 
                 Ok(())
             },
@@ -839,7 +839,7 @@ async fn test_primary_key_change_with_dropped_pk_column() -> Result<()> {
                     .primary_key
                     .as_ref()
                     .expect("Table should still have a primary key");
-                assert_eq!(pk.columns, vec!["source", "target"]);
+                assert_eq!(pk.key.columns, vec!["source", "target"]);
 
                 let column_names: Vec<&str> =
                     table.columns.iter().map(|c| c.name.as_str()).collect();

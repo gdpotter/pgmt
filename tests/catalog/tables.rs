@@ -49,7 +49,7 @@ async fn test_fetch_basic_table() {
         assert!(table.primary_key.is_some());
         let pk = table.primary_key.as_ref().unwrap();
         assert_eq!(pk.name, "users_pkey");
-        assert_eq!(pk.columns, vec!["id"]);
+        assert_eq!(pk.key.columns, vec!["id"]);
 
         // Table depends on schema and sequence (for SERIAL column)
         assert_eq!(table.depends_on().len(), 2);
@@ -113,7 +113,7 @@ async fn test_fetch_compound_primary_key() {
         assert!(table.primary_key.is_some());
         let pk = table.primary_key.as_ref().unwrap();
         assert_eq!(pk.name, "order_items_pkey");
-        assert_eq!(pk.columns, vec!["order_id", "product_id"]);
+        assert_eq!(pk.key.columns, vec!["order_id", "product_id"]);
     })
     .await;
 }
@@ -850,7 +850,7 @@ async fn test_fetch_primary_key_with_comment() {
         assert!(table.primary_key.is_some());
         let pk = table.primary_key.as_ref().unwrap();
         assert_eq!(pk.name, "users_pkey");
-        assert_eq!(pk.columns, vec!["id"]);
+        assert_eq!(pk.key.columns, vec!["id"]);
         assert_eq!(pk.comment, Some("Primary key for users table".to_string()));
     })
     .await;

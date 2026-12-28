@@ -2,7 +2,7 @@
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::constraint::{Constraint, ConstraintType};
+use pgmt::catalog::constraint::{Constraint, ConstraintType, Deferral};
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::constraint as raw_constraint;
 use sqlx::postgres::PgConnection;
@@ -26,8 +26,8 @@ async fn test_fetch_unique_constraint() -> Result<()> {
         assert!(constraint.name.contains("email"));
 
         match &constraint.constraint_type {
-            ConstraintType::Unique { columns } => {
-                assert_eq!(columns, &vec!["email".to_string()]);
+            ConstraintType::Unique { key, .. } => {
+                assert_eq!(key.columns, vec!["email".to_string()]);
             }
             _ => panic!("Expected unique constraint"),
         }
@@ -62,8 +62,8 @@ async fn test_fetch_foreign_key_constraint() -> Result<()> {
                 referenced_columns,
                 on_delete,
                 on_update,
-                deferrable,
-                initially_deferred,
+                deferral,
+                ..
             } => {
                 assert_eq!(columns, &vec!["user_id".to_string()]);
                 assert_eq!(referenced_schema, "public");
@@ -71,8 +71,7 @@ async fn test_fetch_foreign_key_constraint() -> Result<()> {
                 assert_eq!(referenced_columns, &vec!["id".to_string()]);
                 assert_eq!(on_delete, &Some("CASCADE".to_string()));
                 assert_eq!(on_update, &None);
-                assert!(!*deferrable);
-                assert!(!*initially_deferred);
+                assert_eq!(*deferral, Deferral::NotDeferrable);
             }
             _ => panic!("Expected foreign key constraint"),
         }
@@ -97,7 +96,7 @@ async fn test_fetch_check_constraint() -> Result<()> {
         assert!(constraint.name.contains("check"));
 
         match &constraint.constraint_type {
-            ConstraintType::Check { expression } => {
+            ConstraintType::Check { expression, .. } => {
                 assert!(expression.contains("price") && expression.contains("> 0"));
             }
             _ => panic!("Expected check constraint"),
@@ -139,19 +138,17 @@ async fn test_fetch_exclusion_constraint() -> Result<()> {
         match &constraint.constraint_type {
             ConstraintType::Exclusion {
                 elements,
-                operator_classes: _,
-                operators,
                 index_method,
                 predicate,
+                ..
             } => {
                 assert_eq!(elements.len(), 3);
-                assert!(elements[0].contains("room_id"));
-                assert!(elements[1].contains("during"));
-                assert!(elements[2].contains("active"));
-                assert_eq!(operators.len(), 3);
-                assert!(operators[0].contains(&"=".to_string()));
-                assert!(operators[1].contains(&"&&".to_string()));
-                assert!(operators[2].contains(&"&&".to_string()));
+                assert!(elements[0].column.expression.contains("room_id"));
+                assert!(elements[1].column.expression.contains("during"));
+                assert!(elements[2].column.expression.contains("active"));
+                assert!(elements[0].operator.contains("="));
+                assert!(elements[1].operator.contains("&&"));
+                assert!(elements[2].operator.contains("&&"));
                 assert_eq!(index_method, "gist");
                 assert_eq!(*predicate, None);
             }
@@ -216,10 +213,10 @@ async fn test_fetch_multiple_column_constraints() -> Result<()> {
             .expect("Should have unique constraint");
 
         match &unique_constraint.constraint_type {
-            ConstraintType::Unique { columns } => {
-                assert_eq!(columns.len(), 2);
-                assert!(columns.contains(&"customer_id".to_string()));
-                assert!(columns.contains(&"order_date".to_string()));
+            ConstraintType::Unique { key, .. } => {
+                assert_eq!(key.columns.len(), 2);
+                assert!(key.columns.contains(&"customer_id".to_string()));
+                assert!(key.columns.contains(&"order_date".to_string()));
             }
             _ => panic!("Expected unique constraint"),
         }

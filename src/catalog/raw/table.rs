@@ -16,6 +16,7 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
+use crate::catalog::constraint::{Deferral, Key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, IdentityKind, PrimaryKey, Table};
 use crate::render::quote_ident;
@@ -67,6 +68,12 @@ pub struct RawPrimaryKey {
     pub conrelid: Oid,
     pub name: String,
     pub columns: Vec<String>,
+    /// The other columns of the index.
+    pub include: Vec<String>,
+    /// `pg_constraint.conperiod`, from PostgreSQL 18.
+    pub period: bool,
+    pub deferrable: bool,
+    pub initially_deferred: bool,
 }
 
 /// Everything the table converter reads out of `pg_catalog`.
@@ -342,7 +349,12 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         };
         converted.objects[idx].table.primary_key = Some(PrimaryKey {
             name: row.name.clone(),
-            columns: row.columns.clone(),
+            key: Key {
+                columns: row.columns.clone(),
+                include: row.include.clone(),
+                without_overlaps: row.period,
+                deferral: Deferral::new(row.deferrable, row.initially_deferred),
+            },
             comment: None,
         });
         converted.objects[idx].primary_key_oid = Some(row.oid);
@@ -450,13 +462,27 @@ async fn fetch_primary_keys(conn: &mut PgConnection) -> Result<Vec<RawPrimaryKey
             con.oid AS "oid!",
             con.conrelid AS "conrelid!",
             con.conname AS "name!",
-            array_agg(a.attname ORDER BY array_position(con.conkey, a.attnum)) AS "columns!: Vec<String>"
+            ARRAY(
+                SELECT a.attname
+                FROM pg_attribute a
+                WHERE a.attrelid = con.conrelid
+                  AND a.attnum = ANY(con.conkey)
+                ORDER BY array_position(con.conkey, a.attnum)
+            ) AS "columns!: Vec<String>",
+            ARRAY(
+                SELECT a.attname
+                FROM generate_series(idx.indnkeyatts + 1, idx.indnatts) AS col_pos
+                JOIN pg_attribute a
+                  ON a.attrelid = con.conrelid
+                 AND a.attnum = idx.indkey[col_pos - 1]
+                ORDER BY col_pos
+            ) AS "include!: Vec<String>",
+            COALESCE((to_jsonb(con)->>'conperiod')::boolean, false) AS "period!",
+            con.condeferrable AS "deferrable!",
+            con.condeferred AS "initially_deferred!"
         FROM pg_constraint con
-        JOIN pg_attribute a
-          ON a.attrelid = con.conrelid
-         AND a.attnum = ANY(con.conkey)
+        JOIN pg_index idx ON idx.indexrelid = con.conindid
         WHERE con.contype = 'p'
-        GROUP BY con.oid, con.conrelid, con.conname
         ORDER BY con.oid
         "#
     )
@@ -470,6 +496,10 @@ async fn fetch_primary_keys(conn: &mut PgConnection) -> Result<Vec<RawPrimaryKey
             conrelid: row.conrelid,
             name: row.name,
             columns: row.columns,
+            include: row.include,
+            period: row.period,
+            deferrable: row.deferrable,
+            initially_deferred: row.initially_deferred,
         })
         .collect())
 }

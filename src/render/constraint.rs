@@ -2,7 +2,7 @@
 
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::ConstraintOperation;
-use crate::render::{RenderedSql, SqlRenderer};
+use crate::render::{RenderedSql, SqlRenderer, quote_ident};
 
 impl SqlRenderer for ConstraintOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -12,6 +12,12 @@ impl SqlRenderer for ConstraintOperation {
                     crate::render::sql::render_create_constraint(constraint),
                 )]
             }
+            ConstraintOperation::Validate(identifier) => vec![RenderedSql::new(format!(
+                "ALTER TABLE {}.{} VALIDATE CONSTRAINT {};",
+                quote_ident(&identifier.schema),
+                quote_ident(&identifier.table_name),
+                quote_ident(&identifier.name)
+            ))],
             ConstraintOperation::Drop(identifier) => {
                 vec![RenderedSql::new(
                     crate::render::sql::render_drop_constraint(
@@ -27,7 +33,9 @@ impl SqlRenderer for ConstraintOperation {
     fn db_object_id(&self) -> DbObjectId {
         match self {
             ConstraintOperation::Create(constraint) => constraint.id(),
-            ConstraintOperation::Drop(identifier) => identifier.to_db_object_id(),
+            ConstraintOperation::Drop(identifier) | ConstraintOperation::Validate(identifier) => {
+                identifier.to_db_object_id()
+            }
         }
     }
 }
@@ -36,6 +44,7 @@ impl SqlRenderer for ConstraintOperation {
 mod tests {
     use super::*;
     use crate::catalog::constraint::{Constraint, ConstraintType};
+    use crate::catalog::constraint::{Deferral, Key, Validity};
     use crate::diff::operations::ConstraintIdentifier;
     use crate::render::Safety;
 
@@ -45,8 +54,13 @@ mod tests {
             table_name: "users".to_string(),
             name: "users_email_key".to_string(),
             constraint_type: ConstraintType::Unique {
-                columns: vec!["email".to_string()],
+                key: Key {
+                    columns: vec!["email".to_string()],
+                    ..Default::default()
+                },
+                nulls_not_distinct: false,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         }
@@ -64,9 +78,12 @@ mod tests {
                 referenced_columns: vec!["id".to_string()],
                 on_delete: Some("CASCADE".to_string()),
                 on_update: None,
-                deferrable: false,
-                initially_deferred: false,
+                period: false,
+                match_full: false,
+                on_delete_columns: vec![],
+                deferral: Deferral::NotDeferrable,
             },
+            validity: Validity::Valid,
             comment: None,
             depends_on: vec![],
         }
@@ -75,7 +92,7 @@ mod tests {
     #[test]
     fn test_render_create_unique_constraint() {
         let constraint = create_unique_constraint();
-        let op = ConstraintOperation::Create(constraint);
+        let op = ConstraintOperation::Create(Box::new(constraint));
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
         assert!(rendered[0].sql.contains("ALTER TABLE"));
@@ -88,7 +105,7 @@ mod tests {
     #[test]
     fn test_render_create_fk_constraint() {
         let constraint = create_fk_constraint();
-        let op = ConstraintOperation::Create(constraint);
+        let op = ConstraintOperation::Create(Box::new(constraint));
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
         assert!(rendered[0].sql.contains("FOREIGN KEY"));
@@ -117,7 +134,7 @@ mod tests {
         let constraint = create_unique_constraint();
         let identifier = ConstraintIdentifier::from_constraint(&constraint);
 
-        let create_op = ConstraintOperation::Create(constraint);
+        let create_op = ConstraintOperation::Create(Box::new(constraint));
         let drop_op = ConstraintOperation::Drop(identifier);
 
         // Constraints can be recreated from schema, so DROP CONSTRAINT is not destructive
@@ -138,7 +155,7 @@ mod tests {
     #[test]
     fn test_db_object_id() {
         let constraint = create_unique_constraint();
-        let op = ConstraintOperation::Create(constraint.clone());
+        let op = ConstraintOperation::Create(Box::new(constraint.clone()));
         assert_eq!(
             op.db_object_id(),
             DbObjectId::Constraint {

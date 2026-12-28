@@ -33,6 +33,7 @@ pub mod range_types;
 pub mod schemas;
 pub mod sections;
 pub mod sequences;
+pub mod settings;
 pub mod sql_snapshots;
 pub mod subscription;
 pub mod tables;

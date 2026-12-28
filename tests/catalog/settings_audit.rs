@@ -233,11 +233,10 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_constraint",
         of: "primary keys",
-        loaded: "oid conname contype conrelid conkey",
+        loaded: "oid conname contype conrelid conkey conindid condeferrable condeferred conperiod",
         printed: "",
         left_out: &[
-            ("condeferrable condeferred conperiod", UNSUPPORTED),
-            ("conindid convalidated conenforced connoinherit", DERIVED),
+            ("convalidated conenforced connoinherit", DERIVED),
             (
                 "contypid confrelid confkey confupdtype confdeltype confdelsetcols \
                  confmatchtype conexclop conbin",
@@ -248,11 +247,10 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_constraint",
         of: "unique constraints",
-        loaded: "oid conname contype conrelid conkey",
+        loaded: "oid conname contype conrelid conkey conindid condeferrable condeferred conperiod",
         printed: "",
         left_out: &[
-            ("condeferrable condeferred conperiod", UNSUPPORTED),
-            ("conindid convalidated conenforced connoinherit", DERIVED),
+            ("convalidated conenforced connoinherit", DERIVED),
             (
                 "contypid confrelid confkey confupdtype confdeltype confdelsetcols \
                  confmatchtype conexclop conbin",
@@ -264,13 +262,10 @@ const ROWS: &[Rows] = &[
         catalog: "pg_constraint",
         of: "foreign keys",
         loaded: "oid conname contype conrelid conkey confrelid confkey confupdtype confdeltype \
-                 condeferrable condeferred conindid",
+                 condeferrable condeferred conindid confmatchtype confdelsetcols convalidated \
+                 conenforced conperiod",
         printed: "",
         left_out: &[
-            (
-                "confmatchtype confdelsetcols convalidated conenforced conperiod",
-                UNSUPPORTED,
-            ),
             ("connoinherit", DERIVED),
             ("contypid conexclop conbin", NOT_HERE),
         ],
@@ -278,10 +273,9 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_constraint",
         of: "exclusion constraints",
-        loaded: "oid conname contype conrelid conindid conexclop",
+        loaded: "oid conname contype conrelid conindid conexclop condeferrable condeferred",
         printed: "",
         left_out: &[
-            ("condeferrable condeferred", UNSUPPORTED),
             (
                 "conkey convalidated conenforced connoinherit conperiod",
                 DERIVED,
@@ -296,8 +290,8 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_constraint",
         of: "table checks",
-        loaded: "oid conname contype conrelid",
-        printed: "conbin connoinherit convalidated conenforced",
+        loaded: "oid conname contype conrelid conbin connoinherit convalidated conenforced",
+        printed: "",
         left_out: &[
             ("conkey", DERIVED),
             (
@@ -346,16 +340,13 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_index",
         of: "indexes of primary keys and unique constraints",
-        loaded: "",
+        loaded: "indexrelid indkey indnatts indnkeyatts indnullsnotdistinct",
         printed: "",
         left_out: &[
-            (
-                "indnullsnotdistinct indnatts indnkeyatts indisclustered indisreplident",
-                UNSUPPORTED,
-            ),
+            ("indisclustered indisreplident", UNSUPPORTED),
             ("indisvalid", STATE),
             (
-                "indexrelid indrelid indisunique indkey indclass indcollation indoption",
+                "indrelid indisunique indclass indcollation indoption",
                 DERIVED,
             ),
             ("indpred indexprs", NOT_HERE),
@@ -364,13 +355,11 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_index",
         of: "indexes of exclusion constraints",
-        loaded: "indexrelid indrelid indpred",
-        printed: "indkey indexprs",
+        loaded: "indexrelid indrelid indpred indkey indclass indcollation indoption indnatts \
+                 indnkeyatts",
+        printed: "indexprs",
         left_out: &[
-            (
-                "indclass indcollation indoption indnatts indnkeyatts indisclustered",
-                UNSUPPORTED,
-            ),
+            ("indisclustered", UNSUPPORTED),
             ("indisvalid", STATE),
             ("indisunique indnullsnotdistinct indisreplident", NOT_HERE),
         ],

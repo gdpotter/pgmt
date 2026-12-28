@@ -30,6 +30,29 @@ pub fn assert_converged(applied: &Catalog, desired: &Catalog) -> Result<()> {
     Ok(())
 }
 
+/// Constraints and indexes as PostgreSQL prints them, without the casts and
+/// parentheses, which move when an expression is printed and parsed again.
+///
+/// `assert_converged` can't notice a setting that pgmt doesn't look at, since it
+/// asks pgmt's own diff.
+async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        r"SELECT regexp_replace(definition, '::[a-z ]+(\[\])?|[()]', '', 'g')
+            FROM (
+              SELECT format('%s: %s', conname, pg_get_constraintdef(oid))
+                FROM pg_constraint
+               WHERE conrelid >= 16384 AND contype <> 'n'
+              UNION ALL
+              SELECT pg_get_indexdef(i.indexrelid)
+                FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+               WHERE t.oid >= 16384 AND t.relkind <> 't'
+            ) AS printed (definition)
+           ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Helper for migration tests that eliminates boilerplate setup
 pub struct MigrationTestHelper {
     pg: PgTestInstance,
@@ -164,6 +187,11 @@ impl MigrationTestHelper {
         // Verify final state
         let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
         assert_converged(&final_catalog, &target_catalog)?;
+        assert_eq!(
+            definitions(initial_db.pool()).await?,
+            definitions(target_db.pool()).await?,
+            "PostgreSQL has something else than the target"
+        );
         verification(&steps, &final_catalog)?;
 
         // Cleanup test databases

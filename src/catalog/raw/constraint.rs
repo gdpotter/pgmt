@@ -1,10 +1,9 @@
 //! Raw constraint rows and their conversion into logical constraints.
 //!
 //! The fetch keeps the OIDs the converter resolves with, plus the outputs of
-//! the server-side functions that cannot be computed in Rust:
-//! `pg_get_constraintdef` for a CHECK expression, `pg_get_indexdef` per element
-//! of an exclusion constraint, `pg_get_expr` for its predicate, and the column
-//! lists `conkey`/`confkey` resolve to.
+//! the server-side functions that cannot be computed in Rust: `pg_get_expr` for
+//! a CHECK expression and for the predicate of an exclusion constraint, whose
+//! elements come from the columns of its index.
 //!
 //! Primary keys are not raw rows here: the table catalog carries a table's
 //! primary key, including its comment.
@@ -16,9 +15,12 @@ use tracing::info;
 
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::index::{RawIndexColumn, fetch_columns, key_column};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
-use crate::catalog::constraint::{Constraint, ConstraintType};
+use crate::catalog::constraint::{
+    Constraint, ConstraintType, Deferral, ExclusionElement, Key, Validity,
+};
 use crate::catalog::id::DbObjectId;
 
 /// One `pg_constraint` row, before names are resolved and OIDs are discarded.
@@ -36,6 +38,11 @@ pub struct RawConstraint {
     pub table_name: String,
     /// The constrained columns, in key order.
     pub columns: Vec<String>,
+    /// The other columns of a unique constraint's index.
+    pub include: Vec<String>,
+    pub nulls_not_distinct: bool,
+    /// `pg_constraint.conperiod`, from PostgreSQL 18.
+    pub period: bool,
 
     /// Referenced relation and columns, present only for a foreign key.
     pub referenced_namespace: Option<Oid>,
@@ -51,18 +58,24 @@ pub struct RawConstraint {
     /// `pg_constraint.confdeltype` / `confupdtype`: the referential action char.
     pub on_delete: Option<String>,
     pub on_update: Option<String>,
+    /// `pg_constraint.confdelsetcols`, from PostgreSQL 15.
+    pub on_delete_columns: Vec<String>,
+    /// `pg_constraint.confmatchtype`: 'f' full, 's' simple.
+    pub match_type: Option<String>,
     pub deferrable: bool,
     pub initially_deferred: bool,
+    pub validated: bool,
+    /// `pg_constraint.conenforced`, from PostgreSQL 18.
+    pub enforced: bool,
 
     /// The index that implements an exclusion constraint.
     pub exclusion_index_oid: Option<Oid>,
 
-    /// `pg_get_constraintdef` of a CHECK constraint.
-    pub check_clause: Option<String>,
+    /// `pg_get_expr(conbin, conrelid)` of a CHECK constraint.
+    pub check_expression: Option<String>,
+    pub no_inherit: bool,
 
-    /// Exclusion-constraint shape, from the index that implements it.
-    pub exclusion_elements: Vec<String>,
-    pub exclusion_opcnames: Vec<String>,
+    /// The operators of an exclusion constraint, in the order of its columns.
     pub exclusion_operators: Vec<String>,
     pub index_method: Option<String>,
     pub predicate: Option<String>,
@@ -72,6 +85,8 @@ pub struct RawConstraint {
 #[derive(Debug, Clone, Default)]
 pub struct RawConstraints {
     pub constraints: Vec<RawConstraint>,
+    /// The columns of the indexes that implement exclusion constraints.
+    pub exclusion_columns: Vec<RawIndexColumn>,
 }
 
 /// Fetch every non-primary-key table constraint in the database, unresolved and
@@ -79,10 +94,13 @@ pub struct RawConstraints {
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawConstraints> {
     Ok(RawConstraints {
         constraints: fetch_constraints(&mut *conn).await?,
+        exclusion_columns: fetch_columns(&mut *conn, true).await?,
     })
 }
 
 async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>> {
+    // The columns that newer versions of PostgreSQL added are read through
+    // `to_jsonb`, which leaves out what the server doesn't have.
     info!("Fetching constraints...");
     let rows = sqlx::query!(
         r#"
@@ -105,6 +123,20 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
                     )
                 ELSE ARRAY[]::name[]
             END AS "columns!: Vec<String>",
+            CASE
+                WHEN c.contype = 'u' THEN
+                    ARRAY(
+                        SELECT a.attname
+                        FROM generate_series(ui.indnkeyatts + 1, ui.indnatts) AS col_pos
+                        JOIN pg_attribute a
+                          ON a.attrelid = c.conrelid
+                         AND a.attnum = ui.indkey[col_pos - 1]
+                        ORDER BY col_pos
+                    )
+                ELSE ARRAY[]::name[]
+            END AS "include!: Vec<String>",
+            COALESCE((to_jsonb(ui)->>'indnullsnotdistinct')::boolean, false) AS "nulls_not_distinct!",
+            COALESCE((to_jsonb(c)->>'conperiod')::boolean, false) AS "period!",
 
             fcl.relnamespace AS "referenced_namespace?",
             fcl.relname AS "referenced_table?",
@@ -125,51 +157,40 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
 
             NULLIF(c.confdeltype, '')::text AS "on_delete?",
             NULLIF(c.confupdtype, '')::text AS "on_update?",
+            ARRAY(
+                SELECT a.attname
+                FROM jsonb_array_elements_text(
+                    COALESCE(NULLIF(to_jsonb(c)->'confdelsetcols', 'null'), '[]')
+                ) WITH ORDINALITY AS set_column (attnum, position)
+                JOIN pg_attribute a
+                  ON a.attrelid = c.conrelid
+                 AND a.attnum = set_column.attnum::int
+                ORDER BY set_column.position
+            ) AS "on_delete_columns!: Vec<String>",
+            NULLIF(c.confmatchtype, '')::text AS "match_type?",
             c.condeferrable AS "deferrable!",
             c.condeferred AS "initially_deferred!",
+            c.convalidated AS "validated!",
+            COALESCE((to_jsonb(c)->>'conenforced')::boolean, true) AS "enforced!",
 
             CASE WHEN c.contype = 'x' THEN c.conindid END AS "exclusion_index_oid?",
 
-            CASE
-                WHEN c.contype = 'c' THEN pg_catalog.pg_get_constraintdef(c.oid, true)
-                ELSE NULL
-            END AS "check_clause?",
+            pg_catalog.pg_get_expr(c.conbin, c.conrelid, true) AS "check_expression?",
+            c.connoinherit AS "no_inherit!",
 
             CASE
                 WHEN c.contype = 'x' THEN
                     ARRAY(
-                        SELECT pg_catalog.pg_get_indexdef(idx.indexrelid, col_pos, true)
-                        FROM pg_index idx
-                        CROSS JOIN generate_series(1, idx.indnatts) AS col_pos
-                        WHERE idx.indexrelid = c.conindid
+                        SELECT CASE
+                            WHEN n.nspname = 'pg_catalog' THEN po.oprname
+                            ELSE format('OPERATOR(%I.%s)', n.nspname, po.oprname)
+                        END
+                        FROM generate_series(1, cardinality(c.conexclop)) AS col_pos
+                        JOIN pg_operator po ON po.oid = c.conexclop[col_pos]
+                        JOIN pg_namespace n ON n.oid = po.oprnamespace
                         ORDER BY col_pos
                     )
                 ELSE ARRAY[]::text[]
-            END AS "exclusion_elements!: Vec<String>",
-
-            CASE
-                WHEN c.contype = 'x' THEN
-                    ARRAY(
-                        SELECT opc.opcname
-                        FROM pg_index idx
-                        CROSS JOIN generate_series(1, idx.indnatts) AS col_pos
-                        -- oidvectors are 0-based
-                        LEFT JOIN pg_opclass opc ON opc.oid = idx.indclass[col_pos - 1]
-                        WHERE idx.indexrelid = c.conindid
-                        ORDER BY col_pos
-                    )
-                ELSE ARRAY[]::name[]
-            END AS "exclusion_opcnames!: Vec<String>",
-
-            CASE
-                WHEN c.contype = 'x' THEN
-                    ARRAY(
-                        SELECT po.oprname
-                        FROM generate_series(1, cardinality(c.conexclop)) AS col_pos
-                        JOIN pg_operator po ON po.oid = c.conexclop[col_pos]
-                        ORDER BY col_pos
-                    )
-                ELSE ARRAY[]::name[]
             END AS "exclusion_operators!: Vec<String>",
 
             CASE
@@ -193,6 +214,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
         FROM pg_constraint c
         JOIN pg_class cl ON c.conrelid = cl.oid
         LEFT JOIN pg_class fcl ON c.confrelid = fcl.oid
+        LEFT JOIN pg_index ui ON c.contype = 'u' AND ui.indexrelid = c.conindid
         LEFT JOIN pg_class ki ON c.contype = 'f' AND ki.oid = c.conindid
         LEFT JOIN pg_constraint kc ON c.contype = 'f'
             AND kc.conindid = c.conindid
@@ -216,6 +238,9 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             table_namespace: row.table_namespace,
             table_name: row.table_name,
             columns: row.columns,
+            include: row.include,
+            nulls_not_distinct: row.nulls_not_distinct,
+            period: row.period,
             referenced_namespace: row.referenced_namespace,
             referenced_table: row.referenced_table,
             referenced_columns: row.referenced_columns,
@@ -224,12 +249,15 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             referenced_key_contype: row.referenced_key_contype,
             on_delete: row.on_delete,
             on_update: row.on_update,
+            on_delete_columns: row.on_delete_columns,
+            match_type: row.match_type,
             deferrable: row.deferrable,
             initially_deferred: row.initially_deferred,
+            validated: row.validated,
+            enforced: row.enforced,
             exclusion_index_oid: row.exclusion_index_oid,
-            check_clause: row.check_clause,
-            exclusion_elements: row.exclusion_elements,
-            exclusion_opcnames: row.exclusion_opcnames,
+            check_expression: row.check_expression,
+            no_inherit: row.no_inherit,
             exclusion_operators: row.exclusion_operators,
             index_method: row.index_method,
             predicate: row.predicate,
@@ -321,9 +349,16 @@ pub fn convert(
             name: row.table_name.clone(),
         }];
 
+        let deferral = Deferral::new(row.deferrable, row.initially_deferred);
         let constraint_type = match row.contype.as_str() {
             "u" => ConstraintType::Unique {
-                columns: row.columns.clone(),
+                key: Key {
+                    columns: row.columns.clone(),
+                    include: row.include.clone(),
+                    without_overlaps: row.period,
+                    deferral,
+                },
+                nulls_not_distinct: row.nulls_not_distinct,
             },
             "f" => {
                 // A foreign key always names a referenced relation, and the
@@ -386,21 +421,20 @@ pub fn convert(
                     referenced_table,
                     referenced_columns: row.referenced_columns.clone(),
                     on_delete: referential_action(row.on_delete.as_deref()),
+                    on_delete_columns: row.on_delete_columns.clone(),
                     on_update: referential_action(row.on_update.as_deref()),
-                    deferrable: row.deferrable,
-                    initially_deferred: row.initially_deferred,
+                    period: row.period,
+                    match_full: row.match_type.as_deref() == Some("f"),
+                    deferral,
                 }
             }
             "c" => ConstraintType::Check {
-                expression: row.check_clause.clone().unwrap_or_default(),
+                expression: row.check_expression.clone().with_context(|| {
+                    format!("check {} was fetched without an expression", row.name)
+                })?,
+                no_inherit: row.no_inherit,
             },
-            "x" => ConstraintType::Exclusion {
-                elements: row.exclusion_elements.clone(),
-                operator_classes: row.exclusion_opcnames.clone(),
-                operators: row.exclusion_operators.clone(),
-                index_method: row.index_method.clone().unwrap_or_default(),
-                predicate: row.predicate.clone(),
-            },
+            "x" => exclusion(row, &raw.exclusion_columns, deferral, shared)?,
             other => bail!("Unknown constraint type: {}", other),
         };
 
@@ -419,6 +453,11 @@ pub fn convert(
                 table_name: row.table_name.clone(),
                 name: row.name.clone(),
                 constraint_type,
+                validity: match (row.enforced, row.validated) {
+                    (false, _) => Validity::NotEnforced,
+                    (true, false) => Validity::NotValid,
+                    (true, true) => Validity::Valid,
+                },
                 comment: None,
                 depends_on,
             },
@@ -438,6 +477,52 @@ pub fn convert(
     });
 
     Ok(converted)
+}
+
+fn exclusion(
+    row: &RawConstraint,
+    columns: &[RawIndexColumn],
+    deferral: Deferral,
+    shared: &SharedCatalog,
+) -> Result<ConstraintType> {
+    let index_method = row.index_method.clone().unwrap_or_default();
+    let mut operators = row.exclusion_operators.iter();
+    let mut elements = Vec::new();
+    let mut include = Vec::new();
+    for column in columns {
+        if Some(column.index_oid) != row.exclusion_index_oid {
+            continue;
+        }
+        let missing = |what: &str| {
+            let position = column.position;
+            format!(
+                "exclusion constraint {} has no {what} for column {position}",
+                row.name
+            )
+        };
+        let expression = column
+            .expression
+            .clone()
+            .with_context(|| missing("expression"))?;
+        if column.is_included {
+            include.push(expression);
+            continue;
+        }
+        elements.push(ExclusionElement {
+            column: key_column(column, expression, index_method == "btree", shared),
+            operator: operators
+                .next()
+                .cloned()
+                .with_context(|| missing("operator"))?,
+        });
+    }
+    Ok(ConstraintType::Exclusion {
+        elements,
+        include,
+        index_method,
+        predicate: row.predicate.clone(),
+        deferral,
+    })
 }
 
 /// The referential action a `confdeltype`/`confupdtype` char names. NO ACTION is
@@ -473,6 +558,9 @@ mod tests {
             table_namespace: Oid(100),
             table_name: "orders".to_string(),
             columns: vec!["user_id".to_string()],
+            include: Vec::new(),
+            nulls_not_distinct: false,
+            period: false,
             referenced_namespace,
             referenced_table: referenced_table.map(String::from),
             referenced_columns: vec!["id".to_string()],
@@ -481,12 +569,15 @@ mod tests {
             referenced_key_contype: None,
             on_delete: None,
             on_update: None,
+            on_delete_columns: Vec::new(),
+            match_type: Some("s".to_string()),
             deferrable: false,
             initially_deferred: false,
+            validated: true,
+            enforced: true,
             exclusion_index_oid: None,
-            check_clause: None,
-            exclusion_elements: Vec::new(),
-            exclusion_opcnames: Vec::new(),
+            check_expression: None,
+            no_inherit: false,
             exclusion_operators: Vec::new(),
             index_method: None,
             predicate: None,
@@ -497,6 +588,7 @@ mod tests {
     fn only(constraint: RawConstraint) -> RawConstraints {
         RawConstraints {
             constraints: vec![constraint],
+            exclusion_columns: Vec::new(),
         }
     }
 

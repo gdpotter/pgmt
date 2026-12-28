@@ -3,6 +3,7 @@
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{ColumnAction, TableOperation};
 use crate::render::collation::collate_clause;
+use crate::render::sql::constraint::render_key;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
 
 impl SqlRenderer for TableOperation {
@@ -209,26 +210,13 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
         },
-        ColumnAction::AddPrimaryKey { constraint } => {
-            let pk_cols = constraint
-                .columns
-                .iter()
-                .map(|col| quote_ident(col))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            RenderedSql {
-                sql: format!(
-                    "ALTER TABLE {}.{} ADD CONSTRAINT {} PRIMARY KEY ({});",
-                    quote_ident(schema),
-                    quote_ident(table),
-                    quote_ident(&constraint.name),
-                    pk_cols
-                ),
-                safety: Safety::Safe,
-                tx: TxRequirement::Transactional,
-            }
-        }
+        ColumnAction::AddPrimaryKey { constraint } => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} ADD CONSTRAINT {} PRIMARY KEY {};",
+            quote_ident(schema),
+            quote_ident(table),
+            quote_ident(&constraint.name),
+            render_key(&constraint.key)
+        )),
         ColumnAction::DropPrimaryKey { constraint } => RenderedSql {
             sql: format!(
                 "ALTER TABLE {}.{} DROP CONSTRAINT {};",
@@ -283,6 +271,7 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::constraint::Key;
     use crate::catalog::table::{Column, PrimaryKey};
 
     fn create_simple_column() -> Column {
@@ -324,7 +313,10 @@ mod tests {
             columns,
             primary_key: Some(PrimaryKey {
                 name: "users_pkey".to_string(),
-                columns: vec!["id".to_string()],
+                key: Key {
+                    columns: vec!["id".to_string()],
+                    ..Default::default()
+                },
                 comment: None,
             }),
         };
@@ -481,7 +473,10 @@ mod tests {
             actions: vec![ColumnAction::AddPrimaryKey {
                 constraint: PrimaryKey {
                     name: "users_pkey".to_string(),
-                    columns: vec!["id".to_string()],
+                    key: Key {
+                        columns: vec!["id".to_string()],
+                        ..Default::default()
+                    },
                     comment: None,
                 },
             }],
@@ -499,7 +494,10 @@ mod tests {
             actions: vec![ColumnAction::DropPrimaryKey {
                 constraint: PrimaryKey {
                     name: "users_pkey".to_string(),
-                    columns: vec!["id".to_string()],
+                    key: Key {
+                        columns: vec!["id".to_string()],
+                        ..Default::default()
+                    },
                     comment: None,
                 },
             }],

@@ -82,7 +82,7 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawIndexes> {
     info!("Fetching indexes...");
     let indexes = fetch_indexes(&mut *conn).await?;
     info!("Fetching index columns...");
-    let columns = fetch_columns(&mut *conn).await?;
+    let columns = fetch_columns(&mut *conn, false).await?;
 
     Ok(RawIndexes { indexes, columns })
 }
@@ -238,32 +238,16 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
             continue;
         }
 
-        // Only btree indexes order their keys; for every other access method the
-        // direction and null placement are meaningless and are not rendered.
         let is_btree = index.index_type == IndexType::Btree;
-        let collation = row
-            .collation_namespace
-            .zip(row.collation_name.as_ref())
-            .and_then(|(namespace, name)| {
-                Some(CollationRef {
-                    schema: shared.namespaces.name(namespace)?.to_string(),
-                    name: name.clone(),
-                })
-            });
+        let column = key_column(row, expression, is_btree, shared);
         // A user-defined key collation must exist before the index that uses
         // it; the collations PostgreSQL ships are not managed objects.
-        if let Some(collation) = &collation
+        if let Some(collation) = &column.collation
             && !is_system_schema(&collation.schema)
         {
             index.depends_on.push(collation.id());
         }
-        index.columns.push(IndexColumn {
-            expression,
-            collation,
-            opclass: row.opclass.clone(),
-            ordering: is_btree.then(|| row.ordering.clone()),
-            nulls_ordering: is_btree.then(|| row.nulls_ordering.clone()),
-        });
+        index.columns.push(column);
     }
 
     for (oid, index) in &mut converted.objects {
@@ -281,6 +265,32 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
         .sort_by(|(_, a), (_, b)| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
 
     Ok(converted)
+}
+
+/// A key column. Only btree indexes order their keys; for every other access
+/// method the direction and null placement mean nothing and aren't rendered.
+pub(super) fn key_column(
+    row: &RawIndexColumn,
+    expression: String,
+    is_btree: bool,
+    shared: &SharedCatalog,
+) -> IndexColumn {
+    let collation = row
+        .collation_namespace
+        .zip(row.collation_name.as_ref())
+        .and_then(|(namespace, name)| {
+            Some(CollationRef {
+                schema: shared.namespaces.name(namespace)?.to_string(),
+                name: name.clone(),
+            })
+        });
+    IndexColumn {
+        expression,
+        collation,
+        opclass: row.opclass.clone(),
+        ordering: is_btree.then(|| row.ordering.clone()),
+        nulls_ordering: is_btree.then(|| row.nulls_ordering.clone()),
+    }
 }
 
 /// The `WITH (...)` options of an index, from the `key=value` strings
@@ -363,7 +373,11 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
         .collect())
 }
 
-async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawIndexColumn>> {
+/// The columns of every index, or of those behind exclusion constraints alone.
+pub(super) async fn fetch_columns(
+    conn: &mut PgConnection,
+    only_exclusion: bool,
+) -> Result<Vec<RawIndexColumn>> {
     // `pg_get_indexdef` is asked for one column at a time: it is what renders an
     // expression index's expression, and `indkey` is 0 for such a column, so
     // there is nothing in `pg_attribute` to render instead.
@@ -433,8 +447,10 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawIndexColumn>> {
         LEFT JOIN pg_opclass op ON col_pos <= array_length(idx.indclass, 1)
                                 AND idx.indclass[col_pos-1] = op.oid
         LEFT JOIN pg_namespace opn ON op.opcnamespace = opn.oid
+        WHERE idx.indisexclusion OR NOT $1
         ORDER BY idx.indexrelid, col_pos
-        "#
+        "#,
+        only_exclusion
     )
     .fetch_all(&mut *conn)
     .await?;

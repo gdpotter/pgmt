@@ -30,8 +30,10 @@ impl ConstraintIdentifier {
 
 #[derive(Debug, Clone)]
 pub enum ConstraintOperation {
-    Create(Constraint),
+    Create(Box<Constraint>),
     Drop(ConstraintIdentifier),
+    /// Checks the rows that a `NOT VALID` constraint skipped.
+    Validate(ConstraintIdentifier),
 }
 
 impl ConstraintOperation {
@@ -39,6 +41,7 @@ impl ConstraintOperation {
         match self {
             Self::Create(_) => OperationKind::Create,
             Self::Drop(_) => OperationKind::Drop,
+            Self::Validate(_) => OperationKind::Alter,
         }
     }
 }

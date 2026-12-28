@@ -3,9 +3,40 @@
 //! This module provides consistent index rendering across both schema generation
 //! and migration operations to ensure identical SQL output.
 
-use crate::catalog::index::Index;
+use crate::catalog::index::{Index, IndexColumn};
 use crate::render::collation::collate_clause;
 use crate::render::quote_ident;
+
+/// A key column of an index or an exclusion constraint.
+pub(super) fn render_index_column(col: &IndexColumn) -> String {
+    let mut spec = col.expression.clone();
+
+    // Add collation if the key overrides its inherited collation
+    spec.push_str(&collate_clause(col.collation.as_ref()));
+
+    // Add operator class if specified
+    if let Some(ref opclass) = col.opclass {
+        spec.push_str(&format!(" {}", opclass));
+    }
+
+    // Add ordering for btree indexes
+    if let Some(ref ordering) = col.ordering
+        && ordering != "ASC"
+    {
+        // ASC is default, don't need to specify
+        spec.push_str(&format!(" {}", ordering));
+    }
+
+    // Add nulls ordering for btree indexes
+    if let Some(ref nulls_ordering) = col.nulls_ordering
+        && nulls_ordering != "NULLS LAST"
+    {
+        // NULLS LAST is default for ASC
+        spec.push_str(&format!(" {}", nulls_ordering));
+    }
+
+    spec
+}
 
 /// Render a complete CREATE INDEX statement for the given index.
 ///
@@ -42,39 +73,7 @@ pub fn render_create_index(index: &Index) -> String {
 
     // Column list
     sql.push_str(" (");
-    let column_specs: Vec<String> = index
-        .columns
-        .iter()
-        .map(|col| {
-            let mut spec = col.expression.clone();
-
-            // Add collation if the key overrides its inherited collation
-            spec.push_str(&collate_clause(col.collation.as_ref()));
-
-            // Add operator class if specified
-            if let Some(ref opclass) = col.opclass {
-                spec.push_str(&format!(" {}", opclass));
-            }
-
-            // Add ordering for btree indexes
-            if let Some(ref ordering) = col.ordering
-                && ordering != "ASC"
-            {
-                // ASC is default, don't need to specify
-                spec.push_str(&format!(" {}", ordering));
-            }
-
-            // Add nulls ordering for btree indexes
-            if let Some(ref nulls_ordering) = col.nulls_ordering
-                && nulls_ordering != "NULLS LAST"
-            {
-                // NULLS LAST is default for ASC
-                spec.push_str(&format!(" {}", nulls_ordering));
-            }
-
-            spec
-        })
-        .collect();
+    let column_specs: Vec<String> = index.columns.iter().map(render_index_column).collect();
     sql.push_str(&column_specs.join(", "));
     sql.push(')');
 

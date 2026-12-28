@@ -47,7 +47,7 @@ impl std::fmt::Display for IndexType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexColumn {
     pub expression: String, // Column name or expression
     /// Explicit per-key collation from `pg_index.indcollation`, recorded only

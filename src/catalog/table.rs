@@ -5,6 +5,7 @@
 //! the name-based identities this module's structs carry.
 
 use super::collation::CollationRef;
+use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
 
 #[derive(Debug, Clone)]
@@ -61,7 +62,7 @@ impl IdentityKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimaryKey {
     pub name: String,
-    pub columns: Vec<String>,
+    pub key: Key,
     pub comment: Option<String>,
 }
 
@@ -154,6 +155,7 @@ impl DependsOn for Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::constraint::Key;
     use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
     use crate::diff::tables::diff;
 
@@ -181,7 +183,10 @@ mod tests {
 
         let primary_key = pk.map(|(name, cols)| PrimaryKey {
             name: name.to_string(),
-            columns: cols.into_iter().map(|s| s.to_string()).collect(),
+            key: Key {
+                columns: cols.into_iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
             comment: None,
         });
 
@@ -227,7 +232,7 @@ mod tests {
                 assert!(primary_key.is_some());
                 let pk = primary_key.as_ref().unwrap();
                 assert_eq!(pk.name, "users_pkey");
-                assert_eq!(pk.columns, vec!["id"]);
+                assert_eq!(pk.key.columns, vec!["id"]);
             }
             _ => panic!("Expected CreateTable step"),
         }
@@ -293,7 +298,7 @@ mod tests {
                 match &actions[0] {
                     ColumnAction::AddPrimaryKey { constraint } => {
                         assert_eq!(constraint.name, "users_pkey");
-                        assert_eq!(constraint.columns, vec!["id"]);
+                        assert_eq!(constraint.key.columns, vec!["id"]);
                     }
                     _ => panic!("Expected AddPrimaryKey action"),
                 }
@@ -389,7 +394,7 @@ mod tests {
                 match &actions[1] {
                     ColumnAction::AddPrimaryKey { constraint } => {
                         assert_eq!(constraint.name, "users_email_pkey");
-                        assert_eq!(constraint.columns, vec!["email"]);
+                        assert_eq!(constraint.key.columns, vec!["email"]);
                     }
                     _ => panic!("Expected AddPrimaryKey action second"),
                 }
@@ -427,7 +432,7 @@ mod tests {
                 assert!(primary_key.is_some());
                 let pk = primary_key.as_ref().unwrap();
                 assert_eq!(pk.name, "order_items_pkey");
-                assert_eq!(pk.columns, vec!["order_id", "product_id"]);
+                assert_eq!(pk.key.columns, vec!["order_id", "product_id"]);
             }
             _ => panic!("Expected CreateTable step"),
         }
