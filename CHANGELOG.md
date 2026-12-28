@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.8 - 2026-12-28
+
 ### Removed
 
 - Options that never did anything: `migration.default_mode`, `schema.validate_file_dependencies`, the top-level `docker:` block, `databases.shadow.docker.volumes`, `databases.shadow.docker.network`, and `pgmt migrate validate --ignore-migrations`. A `pgmt.yaml` that still has one of the settings keeps working; the flag is now an error.
