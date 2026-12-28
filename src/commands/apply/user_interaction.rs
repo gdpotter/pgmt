@@ -10,9 +10,9 @@ use crate::db::plan_executor::{RenderedSection, retain_statements};
 use crate::diff::operations::MigrationStep;
 use crate::render::{RenderedSql, Safety};
 
-use super::ApplyOutcome;
 use super::execution_helpers;
 use super::verification::verify_final_state;
+use super::{ApplyOutcome, PlanResult};
 
 /// Execute migration steps with enhanced user control and recovery options
 pub async fn execute_with_user_control(
@@ -21,7 +21,7 @@ pub async fn execute_with_user_control(
     dev_pool: &PgPool,
     expected_catalog: &Catalog,
     config: &Config,
-) -> Result<ApplyOutcome> {
+) -> Result<PlanResult> {
     let rendered: Vec<&RenderedSql> = sections.iter().flat_map(|s| &s.statements).collect();
     loop {
         // Show current migration overview at debug level
@@ -77,7 +77,7 @@ pub async fn execute_with_user_control(
                 )
                 .await?;
                 println!("\n✅ Applied {} changes", steps.len());
-                return Ok(outcome);
+                return Ok(PlanResult::Finished(outcome));
             }
             1 => {
                 // Apply only safe steps
@@ -94,12 +94,13 @@ pub async fn execute_with_user_control(
                 if applied > 0 {
                     println!("\n✅ Applied {} changes", applied);
                 }
-                return Ok(outcome);
+                return Ok(PlanResult::Finished(outcome));
             }
             2 => {
                 // Review destructive steps, then auto-apply approved + safe
                 return review_destructive_steps(sections, dev_pool, expected_catalog, config)
-                    .await;
+                    .await
+                    .map(PlanResult::Finished);
             }
             3 => {
                 // Refresh option
@@ -116,7 +117,7 @@ pub async fn execute_with_user_control(
 
                 if continue_refresh {
                     println!("💡 Returning to schema analysis - pgmt will re-run the diff process");
-                    return Err(anyhow::anyhow!("REFRESH_REQUESTED")); // Special error code for refresh
+                    return Ok(PlanResult::Refresh);
                 } else {
                     continue; // Back to main menu
                 }
@@ -124,7 +125,7 @@ pub async fn execute_with_user_control(
             4 => {
                 // Cancel
                 println!("❌ Migration cancelled by user");
-                return Ok(ApplyOutcome::Cancelled);
+                return Ok(PlanResult::Finished(ApplyOutcome::Cancelled));
             }
             _ => unreachable!(),
         }

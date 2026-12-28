@@ -25,6 +25,8 @@
 pub mod apply_crash_states;
 pub mod apply_dry_run;
 pub mod apply_locking;
+#[cfg(not(windows))]
+pub mod apply_refresh;
 pub mod apply_resume;
 pub mod baseline_commands;
 pub mod baseline_extension_ordering;

@@ -1,20 +1,16 @@
 use anyhow::Result;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tracing::{error, info};
 
-use crate::catalog::Catalog;
-use crate::config::{Config, ObjectFilter};
+use crate::config::Config;
 use crate::db::schema_executor::RenderedSqlError;
-use crate::modules::sectionize_unmoduled;
 
 use super::ApplyOutcome;
 use super::ExecutionMode;
-use super::execution;
 use super::lock::ApplyLock;
 use super::shutdown::ShutdownSignal;
 use crate::constants::{WATCH_DEBOUNCE_DURATION, WATCH_POLL_TIMEOUT};
@@ -67,8 +63,15 @@ pub async fn cmd_apply_watch_impl(
     println!("\n👁️  Watching for changes in: {}", schema_dir.display());
 
     println!("\n🚀 Performing initial schema apply...");
-    let initial =
-        perform_single_apply(config, root_dir, &dev_pool, shadow, execution_mode.clone()).await;
+    let initial = super::plan_and_apply(
+        config,
+        root_dir,
+        &dev_pool,
+        shadow,
+        execution_mode.clone(),
+        &shutdown_signal,
+    )
+    .await;
     if !report_apply(initial, &shutdown_signal) {
         println!("👋 Watch mode stopped");
         return Ok(ApplyOutcome::Cancelled);
@@ -100,8 +103,15 @@ pub async fn cmd_apply_watch_impl(
             describe_changes(&changed, &project_root)
         );
 
-        let result =
-            perform_single_apply(config, root_dir, &dev_pool, shadow, execution_mode.clone()).await;
+        let result = super::plan_and_apply(
+            config,
+            root_dir,
+            &dev_pool,
+            shadow,
+            execution_mode.clone(),
+            &shutdown_signal,
+        )
+        .await;
         if !report_apply(result, &shutdown_signal) {
             break;
         }
@@ -234,45 +244,6 @@ fn get_changed_sql_file(event: &Event) -> Option<&Path> {
         }
         _ => None,
     }
-}
-
-/// Perform a single apply operation (shared by regular and watch mode)
-async fn perform_single_apply(
-    config: &Config,
-    root_dir: &Path,
-    dev_pool: &PgPool,
-    shadow: &crate::config::ShadowDatabase,
-    execution_mode: ExecutionMode,
-) -> Result<ApplyOutcome> {
-    // Process schema to shadow database. Each apply provisions and reclaims its
-    // own fresh branch — reusing one across watch iterations would collide
-    // (branch cleans are no-ops) and leak a branch per file-save.
-    // The dev catalog loads while the schema files are applied.
-    let filter = ObjectFilter::from_config(config);
-    let comparison = crate::schema_ops::desired_and_target(
-        config,
-        root_dir,
-        shadow,
-        Catalog::load_managed(dev_pool, &filter),
-    )
-    .await?;
-    let new = comparison.desired.catalog;
-    let old = comparison.target;
-
-    let sections = sectionize_unmoduled(&old, &new)?;
-    let step_count: usize = sections.iter().map(|s| s.steps.len()).sum();
-
-    if step_count == 0 {
-        return Ok(ApplyOutcome::NoChanges);
-    }
-
-    info!(
-        "Found {} migration step{}",
-        step_count,
-        if step_count == 1 { "" } else { "s" }
-    );
-
-    execution::execute_plan(&sections, dev_pool, execution_mode, &new, config).await
 }
 
 #[cfg(test)]

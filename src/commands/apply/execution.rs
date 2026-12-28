@@ -10,10 +10,9 @@ use crate::diff::operations::MigrationStep;
 use crate::modules::StepSection;
 use crate::render::{RenderedSql, Safety};
 
-use super::ApplyOutcome;
-use super::ExecutionMode;
 use super::execution_helpers;
 use super::user_interaction;
+use super::{ApplyOutcome, ExecutionMode, PlanResult};
 
 /// Execute migration plan based on execution mode
 pub async fn execute_plan(
@@ -22,7 +21,7 @@ pub async fn execute_plan(
     mode: ExecutionMode,
     expected_catalog: &Catalog,
     config: &Config,
-) -> Result<ApplyOutcome> {
+) -> Result<PlanResult> {
     let steps: Vec<MigrationStep> = plan.iter().flat_map(|s| s.steps.iter().cloned()).collect();
     let sections = render_sections(plan);
     let rendered: Vec<RenderedSql> = sections
@@ -41,7 +40,7 @@ pub async fn execute_plan(
     match mode {
         ExecutionMode::DryRun => {
             println!("✅ Dry run completed - no changes applied");
-            Ok(ApplyOutcome::Applied) // Dry run shows what would happen
+            Ok(PlanResult::Finished(ApplyOutcome::Applied))
         }
 
         ExecutionMode::Force => {
@@ -54,7 +53,7 @@ pub async fn execute_plan(
             )
             .await?;
             println!("\n✅ Applied {} changes", steps.len());
-            Ok(outcome)
+            Ok(PlanResult::Finished(outcome))
         }
 
         ExecutionMode::SafeOnly => {
@@ -70,7 +69,7 @@ pub async fn execute_plan(
             if applied > 0 {
                 println!("\n✅ Applied {} changes", applied);
             }
-            Ok(outcome)
+            Ok(PlanResult::Finished(outcome))
         }
 
         ExecutionMode::RequireApproval => {
@@ -83,7 +82,7 @@ pub async fn execute_plan(
                     println!("   • {}", preview);
                 }
                 println!("\nRun with --force to apply, or resolve the schema changes.");
-                Ok(ApplyOutcome::DestructiveRequired)
+                Ok(PlanResult::Finished(ApplyOutcome::DestructiveRequired))
             } else {
                 // All safe, apply them
                 info!("All operations are safe - applying automatically...");
@@ -95,7 +94,7 @@ pub async fn execute_plan(
                 )
                 .await?;
                 println!("\n✅ Applied {} changes", steps.len());
-                Ok(outcome)
+                Ok(PlanResult::Finished(outcome))
             }
         }
 
@@ -114,7 +113,7 @@ pub async fn execute_plan(
                 )
                 .await?;
                 println!("\n✅ Applied {} changes", steps.len());
-                Ok(outcome)
+                Ok(PlanResult::Finished(outcome))
             } else {
                 // Prompt when any destructive operations are present
                 user_interaction::execute_with_user_control(

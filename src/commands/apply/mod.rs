@@ -39,12 +39,20 @@ pub enum ApplyOutcome {
     Cancelled,
 }
 
+/// What became of one plan.
+pub enum PlanResult {
+    Finished(ApplyOutcome),
+    /// The user wants a new plan, made from the schema files and database as
+    /// they are now.
+    Refresh,
+}
+
 use crate::catalog::Catalog;
 use crate::config::{Config, DevUrl, ObjectFilter, ShadowDatabase};
-use crate::db::plan_executor::render_sections;
 use crate::modules::sectionize_unmoduled;
 use crate::schema_ops::desired_and_target;
 use anyhow::{Context, Result};
+use sqlx::PgPool;
 use std::path::Path;
 use tracing::info;
 
@@ -67,126 +75,71 @@ pub async fn cmd_apply(
     let dev_pool =
         crate::db::connection::connect_to_database(dev.as_str(), "development database").await?;
 
-    // The dev catalog does not depend on the shadow work, so it loads while the
-    // schema files are applied.
-    info!("Processing schema to shadow database and analyzing the dev database...");
-    let filter = ObjectFilter::from_config(config);
-    let comparison = desired_and_target(config, root_dir, shadow, async {
-        Catalog::load_managed(&dev_pool, &filter)
-            .await
-            .context("Failed to load catalog from development database")
-    })
+    let outcome = plan_and_apply(
+        config,
+        root_dir,
+        &dev_pool,
+        shadow,
+        execution_mode,
+        &shutdown_signal,
+    )
     .await?;
-    let new = comparison.desired.catalog;
-    let old = comparison.target;
-
-    info!("Computing schema differences...");
-    let sections = sectionize_unmoduled(&old, &new)?;
-    let step_count: usize = sections.iter().map(|s| s.steps.len()).sum();
-
-    if step_count == 0 {
+    if outcome == ApplyOutcome::NoChanges {
         println!("✅ No schema changes detected - database is up to date");
-        return Ok(ApplyOutcome::NoChanges);
     }
+    Ok(outcome)
+}
 
-    info!(
-        "Found {} migration step{}",
-        step_count,
-        if step_count == 1 { "" } else { "s" }
-    );
-
-    let mut final_outcome = ApplyOutcome::Applied;
-
+/// Compare the schema files with the dev database and apply the difference,
+/// starting over each time the user asks for a refresh.
+async fn plan_and_apply(
+    config: &Config,
+    root_dir: &Path,
+    dev_pool: &PgPool,
+    shadow: &ShadowDatabase,
+    execution_mode: ExecutionMode,
+    shutdown_signal: &ShutdownSignal,
+) -> Result<ApplyOutcome> {
+    let filter = ObjectFilter::from_config(config);
     loop {
+        // Each pass provisions and reclaims its own fresh shadow branch: reusing
+        // one would collide (branch cleans are no-ops) and leak a branch per
+        // pass. The dev catalog does not depend on the shadow work, so it loads
+        // while the schema files are applied.
+        info!("Processing schema to shadow database and analyzing the dev database...");
+        let comparison = desired_and_target(config, root_dir, shadow, async {
+            Catalog::load_managed(dev_pool, &filter)
+                .await
+                .context("Failed to load catalog from development database")
+        })
+        .await?;
+        let new = comparison.desired.catalog;
+        let old = comparison.target;
+
+        info!("Computing schema differences...");
+        let sections = sectionize_unmoduled(&old, &new)?;
+        let step_count: usize = sections.iter().map(|s| s.steps.len()).sum();
+        if step_count == 0 {
+            return Ok(ApplyOutcome::NoChanges);
+        }
+        info!(
+            "Found {} migration step{}",
+            step_count,
+            if step_count == 1 { "" } else { "s" }
+        );
+
         if shutdown_signal.is_shutdown() {
             println!("🛑 Shutdown signal received, stopping gracefully...");
             return Ok(ApplyOutcome::Cancelled);
         }
 
-        match execution::execute_plan(&sections, &dev_pool, execution_mode.clone(), &new, config)
-            .await
+        match execution::execute_plan(&sections, dev_pool, execution_mode.clone(), &new, config)
+            .await?
         {
-            Ok(outcome) => {
-                final_outcome = outcome;
-                break;
-            }
-            Err(e) if e.to_string() == "REFRESH_REQUESTED" => {
-                println!("🔄 Refreshing schema analysis...");
-
-                info!(
-                    "Re-processing schema to shadow database and re-analyzing the dev database..."
-                );
-                let comparison = desired_and_target(
-                    config,
-                    root_dir,
-                    shadow,
-                    Catalog::load_managed(&dev_pool, &filter),
-                )
-                .await?;
-                let new_filtered = comparison.desired.catalog;
-                let old_filtered = comparison.target;
-
-                info!("Re-computing schema differences...");
-                let new_sections = sectionize_unmoduled(&old_filtered, &new_filtered)?;
-                let new_ordered: Vec<_> = new_sections
-                    .iter()
-                    .flat_map(|s| s.steps.iter().cloned())
-                    .collect();
-
-                if new_ordered.is_empty() {
-                    println!(
-                        "✅ No schema changes detected after refresh - database is up to date"
-                    );
-                    break;
-                }
-
-                info!(
-                    "Found {} migration step{} after refresh",
-                    new_ordered.len(),
-                    if new_ordered.len() == 1 { "" } else { "s" }
-                );
-
-                if matches!(execution_mode, ExecutionMode::Interactive) {
-                    let rendered = render_sections(&new_sections);
-                    let statements: Vec<_> = rendered
-                        .iter()
-                        .flat_map(|s| s.statements.iter().cloned())
-                        .collect();
-
-                    execution::print_plan_header(&new_ordered);
-                    if tracing::enabled!(tracing::Level::DEBUG) {
-                        execution::print_migration_summary(&statements);
-                    } else {
-                        execution::print_concise_plan(&new_ordered);
-                    }
-
-                    match user_interaction::execute_with_user_control(
-                        &rendered,
-                        &new_ordered,
-                        &dev_pool,
-                        &new_filtered,
-                        config,
-                    )
-                    .await
-                    {
-                        Ok(outcome) => {
-                            final_outcome = outcome;
-                            break;
-                        }
-                        Err(refresh_err) if refresh_err.to_string() == "REFRESH_REQUESTED" => {
-                            continue;
-                        }
-                        Err(other_err) => return Err(other_err),
-                    }
-                } else {
-                    continue;
-                }
-            }
-            Err(other_err) => return Err(other_err),
+            PlanResult::Finished(outcome) => return Ok(outcome),
+            PlanResult::Refresh => println!("🔄 Refreshing schema analysis..."),
         }
     }
-
-    Ok(final_outcome)
 }
 
 /// Apply command with file watching support
