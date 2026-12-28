@@ -53,6 +53,8 @@ async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
                WHERE t.oid >= 16384 AND t.relkind = 'r'
                  AND a.attnum > 0 AND NOT a.attisdropped
               UNION ALL
+              SELECT format('%s: %s', extname, extnamespace::regnamespace) FROM pg_extension
+              UNION ALL
               SELECT format('%s: %s = %s', v.relname, o.option_name,
                             CASE WHEN o.option_name = 'check_option' THEN o.option_value
                                  ELSE o.option_value::boolean::text END)

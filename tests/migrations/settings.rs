@@ -185,6 +185,49 @@ async fn test_generated_column_settings() -> Result<()> {
     migrate_through(&[], &alternatives).await
 }
 
+#[tokio::test]
+async fn test_extension_schema() -> Result<()> {
+    migrate_through(
+        &["CREATE SCHEMA app"],
+        &[
+            "CREATE EXTENSION hstore",
+            "CREATE EXTENSION hstore SCHEMA app",
+        ],
+    )
+    .await
+}
+
+/// What uses an extension keeps its data when the extension moves.
+#[tokio::test]
+async fn test_extension_in_use_changes_schema() -> Result<()> {
+    let uses = |schema: &str| {
+        [
+            "CREATE TABLE t (h SCHEMA.hstore, CHECK (h OPERATOR(SCHEMA.<>) ''::SCHEMA.hstore))",
+            "CREATE INDEX i ON t USING gin (h)",
+            "CREATE VIEW v AS SELECT h OPERATOR(SCHEMA.->) 'a' AS a FROM t",
+            "CREATE FUNCTION f(SCHEMA.hstore) RETURNS text LANGUAGE sql AS 'SELECT NULL::text'",
+        ]
+        .map(|sql| sql.replace("SCHEMA", schema))
+    };
+    let [public, app] = [uses("public"), uses("app")];
+    let from: Vec<&str> = ["CREATE EXTENSION hstore"]
+        .into_iter()
+        .chain(public.iter().map(String::as_str))
+        .collect();
+    let to: Vec<&str> = ["CREATE EXTENSION hstore SCHEMA app"]
+        .into_iter()
+        .chain(app.iter().map(String::as_str))
+        .collect();
+    let helper = MigrationTestHelper::new().await;
+    let sql = migrate(&helper, &["CREATE SCHEMA app"], &from, &to).await?;
+    assert!(
+        !sql.iter()
+            .any(|s| s.contains("DROP TABLE") || s.contains("DROP COLUMN")),
+        "{sql:#?}"
+    );
+    Ok(())
+}
+
 /// PostgreSQL 18 can keep the periods of a key from overlapping.
 #[tokio::test]
 async fn test_keys_with_periods() -> Result<()> {

@@ -18,8 +18,8 @@ use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, Table};
 use crate::catalog::target::AttrTarget;
 use crate::diff::operations::{
-    ColumnAction, DomainOperation, GrantOperation, IndexOperation, MigrationStep, OperationKind,
-    SequenceOperation, SqlRenderer, TableOperation,
+    ColumnAction, DomainOperation, ExtensionOperation, GrantOperation, IndexOperation,
+    MigrationStep, OperationKind, SequenceOperation, SqlRenderer, TableOperation,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -90,6 +90,11 @@ impl Effects {
             MigrationStep::Domain(op) if op.operation_kind() == OperationKind::Alter => {
                 Self::of_domain_alter(op, old, new)
             }
+            // The objects of the extension lose their old names.
+            MigrationStep::Extension(ExtensionOperation::SetSchema { .. }) => Self {
+                destroys: BTreeSet::from([AttrTarget::object(step.id())]),
+                ..Self::of_object(step, old, new)
+            },
             _ => Self::of_object(step, old, new),
         }
     }

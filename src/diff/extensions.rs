@@ -20,7 +20,15 @@ pub fn diff(old: Option<&Extension>, new: Option<&Extension>) -> Vec<MigrationSt
             })]
         }
 
-        // Extensions can't be altered in place; nothing structural changes here.
+        // PostgreSQL refuses to move an extension that isn't relocatable, and
+        // dropping one instead would lose what uses it. The version isn't
+        // compared, since the default one depends on the server.
+        (Some(old), Some(new)) if old.schema != new.schema => {
+            vec![MigrationStep::Extension(ExtensionOperation::SetSchema {
+                name: new.name.clone(),
+                schema: new.schema.clone(),
+            })]
+        }
         (Some(_), Some(_)) | (None, None) => vec![],
     }
 }

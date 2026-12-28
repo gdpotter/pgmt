@@ -14,6 +14,13 @@ impl SqlRenderer for ExtensionOperation {
             ExtensionOperation::Drop { identifier } => {
                 vec![render_drop_extension(identifier)]
             }
+            ExtensionOperation::SetSchema { name, schema } => {
+                vec![RenderedSql::new(format!(
+                    "ALTER EXTENSION {} SET SCHEMA {};",
+                    quote_ident(name),
+                    quote_ident(schema)
+                ))]
+            }
         }
     }
 
@@ -25,6 +32,9 @@ impl SqlRenderer for ExtensionOperation {
             ExtensionOperation::Drop { identifier } => DbObjectId::Extension {
                 name: identifier.name.clone(),
             },
+            ExtensionOperation::SetSchema { name, .. } => {
+                DbObjectId::Extension { name: name.clone() }
+            }
         }
     }
 }

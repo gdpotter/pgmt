@@ -18,6 +18,7 @@ impl ExtensionIdentifier {
 pub enum ExtensionOperation {
     Create { extension: Extension },
     Drop { identifier: ExtensionIdentifier },
+    SetSchema { name: String, schema: String },
 }
 
 impl ExtensionOperation {
@@ -25,6 +26,7 @@ impl ExtensionOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
+            Self::SetSchema { .. } => OperationKind::Alter,
         }
     }
 }
