@@ -3,6 +3,7 @@
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{ColumnAction, TableOperation};
 use crate::render::collation::collate_clause;
+use crate::render::sequence::{identity_clause, set_identity_options};
 use crate::render::sql::constraint::render_key;
 use crate::render::sql::index::render_storage_parameters;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
@@ -77,8 +78,8 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
                 None => String::new(),
             };
 
-            let identity_clause = match &column.identity {
-                Some(kind) => format!(" GENERATED {} AS IDENTITY", kind.as_sql()),
+            let identity = match &column.identity {
+                Some(identity) => format!(" {}", identity_clause(identity)),
                 None => String::new(),
             };
 
@@ -91,7 +92,7 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
                     column.data_type,
                     collate_clause(column.collation.as_ref()),
                     generated_clause,
-                    identity_clause,
+                    identity,
                     default_clause,
                     not_null_clause
                 ),
@@ -160,17 +161,20 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
         },
-        ColumnAction::AddIdentity { name, kind } => RenderedSql {
-            sql: format!(
-                "ALTER TABLE {}.{} ALTER COLUMN {} ADD GENERATED {} AS IDENTITY;",
-                quote_ident(schema),
-                quote_ident(table),
-                quote_ident(name),
-                kind.as_sql()
-            ),
-            safety: Safety::Safe,
-            tx: TxRequirement::Transactional,
-        },
+        ColumnAction::AddIdentity { name, identity } => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} ALTER COLUMN {} ADD {};",
+            quote_ident(schema),
+            quote_ident(table),
+            quote_ident(name),
+            identity_clause(identity)
+        )),
+        ColumnAction::SetIdentityOptions { name, old, new } => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} ALTER COLUMN {} {};",
+            quote_ident(schema),
+            quote_ident(table),
+            quote_ident(name),
+            set_identity_options(old, new)
+        )),
         ColumnAction::SetIdentityKind { name, kind } => RenderedSql {
             sql: format!(
                 "ALTER TABLE {}.{} ALTER COLUMN {} SET GENERATED {};",

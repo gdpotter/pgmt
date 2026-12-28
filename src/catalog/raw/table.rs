@@ -19,8 +19,9 @@ use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::constraint::{Deferral, Key};
 use crate::catalog::id::DbObjectId;
+use crate::catalog::sequence::SequenceSettings;
 use crate::catalog::table::{
-    Column, Generated, GeneratedStorage, IdentityKind, PrimaryKey, Table, TableSettings,
+    Column, Generated, GeneratedStorage, Identity, IdentityKind, PrimaryKey, Table, TableSettings,
 };
 use crate::render::quote_ident;
 
@@ -69,6 +70,14 @@ pub struct RawColumn {
     pub collation_name: Option<String>,
 }
 
+/// The sequence behind an identity column.
+#[derive(Debug, Clone)]
+pub struct RawIdentitySequence {
+    pub attrelid: Oid,
+    pub attnum: i32,
+    pub settings: SequenceSettings,
+}
+
 /// One primary-key constraint, with its columns already aggregated in key order.
 #[derive(Debug, Clone)]
 pub struct RawPrimaryKey {
@@ -89,6 +98,7 @@ pub struct RawPrimaryKey {
 pub struct RawTables {
     pub tables: Vec<RawTable>,
     pub columns: Vec<RawColumn>,
+    pub identity_sequences: Vec<RawIdentitySequence>,
     pub primary_keys: Vec<RawPrimaryKey>,
 }
 
@@ -113,12 +123,14 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawTables> {
     let tables = fetch_tables(&mut *conn).await?;
     info!("Fetching table columns...");
     let columns = fetch_columns(&mut *conn).await?;
+    let identity_sequences = fetch_identity_sequences(&mut *conn).await?;
     info!("Fetching primary keys...");
     let primary_keys = fetch_primary_keys(&mut *conn).await?;
 
     Ok(RawTables {
         tables,
         columns,
+        identity_sequences,
         primary_keys,
     })
 }
@@ -273,6 +285,12 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         });
     }
 
+    let identity_sequences: BTreeMap<(u32, i32), SequenceSettings> = raw
+        .identity_sequences
+        .iter()
+        .map(|row| ((row.attrelid.0, row.attnum), row.settings.clone()))
+        .collect();
+
     for row in &raw.columns {
         let Some(&idx) = kept.get(&row.attrelid.0) else {
             continue;
@@ -338,6 +356,16 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             depends_on.push(collation.id());
         }
 
+        let identity = match IdentityKind::from_attidentity(row.attidentity.as_deref()) {
+            Some(kind) => Some(Identity {
+                kind,
+                sequence: identity_sequences
+                    .get(&(row.attrelid.0, row.attnum))
+                    .with_context(|| format!("identity column {} has no sequence", row.name))?
+                    .clone(),
+            }),
+            None => None,
+        };
         let storage = GeneratedStorage::from_attgenerated(row.attgenerated.as_deref());
         let (default, generated) = match (row.expression.clone(), storage) {
             (Some(expression), Some(storage)) => (
@@ -355,7 +383,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             default,
             not_null: row.not_null,
             generated,
-            identity: IdentityKind::from_attidentity(row.attidentity.as_deref()),
+            identity,
             collation,
             comment: None,
             depends_on,
@@ -479,6 +507,49 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             type_collation: row.type_collation,
             collation_namespace: row.collation_namespace,
             collation_name: row.collation_name,
+        })
+        .collect())
+}
+
+async fn fetch_identity_sequences(conn: &mut PgConnection) -> Result<Vec<RawIdentitySequence>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            d.refobjid AS "attrelid!",
+            d.refobjsubid AS "attnum!",
+            pg_catalog.format_type(s.seqtypid, NULL) AS "data_type!",
+            s.seqstart AS "start_value!",
+            s.seqmin AS "min_value!",
+            s.seqmax AS "max_value!",
+            s.seqincrement AS "increment!",
+            s.seqcache AS "cache!",
+            s.seqcycle AS "cycle!"
+        FROM pg_sequence s
+        JOIN pg_depend d
+          ON d.classid = 'pg_class'::regclass
+         AND d.objid = s.seqrelid
+         AND d.refclassid = 'pg_class'::regclass
+         AND d.deptype = 'i'
+        ORDER BY s.seqrelid
+        "#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| RawIdentitySequence {
+            attrelid: row.attrelid,
+            attnum: row.attnum,
+            settings: SequenceSettings {
+                data_type: row.data_type,
+                start_value: row.start_value,
+                min_value: row.min_value,
+                max_value: row.max_value,
+                increment: row.increment,
+                cache: row.cache,
+                cycle: row.cycle,
+            },
         })
         .collect())
 }

@@ -2,7 +2,8 @@
 
 use super::OperationKind;
 use crate::catalog::collation::CollationRef;
-use crate::catalog::table::{Column, IdentityKind, PrimaryKey, TableSettings};
+use crate::catalog::sequence::SequenceSettings;
+use crate::catalog::table::{Column, Identity, IdentityKind, PrimaryKey, TableSettings};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -62,11 +63,17 @@ pub enum ColumnAction {
     },
     AddIdentity {
         name: String,
-        kind: IdentityKind,
+        identity: Identity,
     },
     SetIdentityKind {
         name: String,
         kind: IdentityKind,
+    },
+    /// Comes after `AlterType`, which changes the type of the sequence too.
+    SetIdentityOptions {
+        name: String,
+        old: SequenceSettings,
+        new: SequenceSettings,
     },
     DropIdentity {
         name: String,
@@ -110,6 +117,7 @@ impl ColumnAction {
             | Self::DropGenerated { name }
             | Self::AddIdentity { name, .. }
             | Self::SetIdentityKind { name, .. }
+            | Self::SetIdentityOptions { name, .. }
             | Self::DropIdentity { name }
             | Self::AlterType { name, .. } => vec![name],
             Self::AddPrimaryKey { constraint } | Self::DropPrimaryKey { constraint } => {

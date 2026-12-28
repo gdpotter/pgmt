@@ -2,13 +2,15 @@
 
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::SequenceSettings;
+use crate::catalog::table::Identity;
 use crate::diff::operations::SequenceOperation;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
 
-/// Every setting, as `CREATE SEQUENCE` and `ALTER SEQUENCE` take it.
-fn clauses(settings: &SequenceSettings) -> [String; 7] {
+/// Every setting but the type, as `CREATE SEQUENCE`, `ALTER SEQUENCE` and an
+/// identity column take it.
+fn options(settings: &SequenceSettings) -> [String; 6] {
     let SequenceSettings {
-        data_type,
+        data_type: _,
         start_value,
         min_value,
         max_value,
@@ -17,7 +19,6 @@ fn clauses(settings: &SequenceSettings) -> [String; 7] {
         cycle,
     } = settings;
     [
-        format!("AS {data_type}"),
         format!("START {start_value}"),
         format!("MINVALUE {min_value}"),
         format!("MAXVALUE {max_value}"),
@@ -27,17 +28,35 @@ fn clauses(settings: &SequenceSettings) -> [String; 7] {
     ]
 }
 
-/// The settings to state in an `ALTER SEQUENCE`.
-fn changed_clauses(old: &SequenceSettings, new: &SequenceSettings) -> Vec<String> {
-    // A new type makes PostgreSQL move a bound that was the old type's limit, so
-    // one that stays the same has to be stated too.
-    let retyped = old.data_type != new.data_type;
-    clauses(old)
+/// The options that still differ once the sequence has its new type.
+fn changed_options(old: &SequenceSettings, new: &SequenceSettings) -> Vec<String> {
+    options(&old.retyped(&new.data_type))
         .into_iter()
-        .zip(clauses(new))
-        .filter(|(before, after)| retyped || before != after)
+        .zip(options(new))
+        .filter(|(before, after)| before != after)
         .map(|(_, after)| after)
         .collect()
+}
+
+/// `GENERATED ... AS IDENTITY`, with the options PostgreSQL wouldn't choose.
+pub fn identity_clause(identity: &Identity) -> String {
+    let Identity { kind, sequence } = identity;
+    let options = changed_options(&sequence.unstated(), sequence);
+    let options = if options.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", options.join(" "))
+    };
+    format!("GENERATED {} AS IDENTITY{options}", kind.as_sql())
+}
+
+/// What `ALTER COLUMN` takes to change the options of an identity column.
+pub fn set_identity_options(old: &SequenceSettings, new: &SequenceSettings) -> String {
+    let options: Vec<String> = changed_options(old, new)
+        .iter()
+        .map(|option| format!("SET {option}"))
+        .collect();
+    options.join(" ")
 }
 
 impl SqlRenderer for SequenceOperation {
@@ -48,22 +67,29 @@ impl SqlRenderer for SequenceOperation {
                 name,
                 settings,
             } => vec![RenderedSql::new(format!(
-                "CREATE SEQUENCE {}.{} {};",
+                "CREATE SEQUENCE {}.{} AS {} {};",
                 quote_ident(schema),
                 quote_ident(name),
-                clauses(settings).join(" ")
+                settings.data_type,
+                options(settings).join(" ")
             ))],
             SequenceOperation::Alter {
                 schema,
                 name,
                 old,
                 new,
-            } => vec![RenderedSql::new(format!(
-                "ALTER SEQUENCE {}.{} {};",
-                quote_ident(schema),
-                quote_ident(name),
-                changed_clauses(old, new).join(" ")
-            ))],
+            } => {
+                let mut clauses = changed_options(old, new);
+                if old.data_type != new.data_type {
+                    clauses.insert(0, format!("AS {}", new.data_type));
+                }
+                vec![RenderedSql::new(format!(
+                    "ALTER SEQUENCE {}.{} {};",
+                    quote_ident(schema),
+                    quote_ident(name),
+                    clauses.join(" ")
+                ))]
+            }
             SequenceOperation::Drop { schema, name } => vec![RenderedSql {
                 sql: format!(
                     "DROP SEQUENCE {}.{};",
@@ -113,6 +139,39 @@ impl SqlRenderer for SequenceOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::table::IdentityKind;
+
+    #[test]
+    fn test_identity_clause_states_what_postgresql_would_not_choose() {
+        let clause = |start_value, min_value, max_value, increment| {
+            identity_clause(&Identity {
+                kind: IdentityKind::Always,
+                sequence: SequenceSettings {
+                    data_type: "integer".to_string(),
+                    start_value,
+                    min_value,
+                    max_value,
+                    increment,
+                    cache: 1,
+                    cycle: false,
+                },
+            })
+        };
+        let (min, max) = (i32::MIN.into(), i32::MAX.into());
+        assert_eq!(clause(1, 1, max, 1), "GENERATED ALWAYS AS IDENTITY");
+        assert_eq!(
+            clause(-5, -5, max, 1),
+            "GENERATED ALWAYS AS IDENTITY (MINVALUE -5)"
+        );
+        assert_eq!(
+            clause(1, -5, max, 1),
+            "GENERATED ALWAYS AS IDENTITY (START 1 MINVALUE -5)"
+        );
+        assert_eq!(
+            clause(-1, min, -1, -1),
+            "GENERATED ALWAYS AS IDENTITY (INCREMENT -1)"
+        );
+    }
     use crate::catalog::target::AttrTarget;
 
     #[test]

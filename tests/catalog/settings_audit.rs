@@ -481,15 +481,9 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_sequence",
         of: "sequences of identity columns",
-        loaded: "",
+        loaded: "seqrelid seqtypid seqstart seqmin seqmax seqincrement seqcache seqcycle",
         printed: "",
-        left_out: &[
-            (
-                "seqstart seqmin seqmax seqincrement seqcache seqcycle",
-                UNSUPPORTED,
-            ),
-            ("seqrelid seqtypid", DERIVED),
-        ],
+        left_out: &[],
     },
     Rows {
         catalog: "pg_trigger",

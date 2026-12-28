@@ -351,6 +351,7 @@ impl<'a> AlteredTable<'a> {
             | ColumnAction::DropNotNull { .. }
             | ColumnAction::AddIdentity { .. }
             | ColumnAction::SetIdentityKind { .. }
+            | ColumnAction::SetIdentityOptions { .. }
             | ColumnAction::DropIdentity { .. }
             | ColumnAction::EnableRls
             | ColumnAction::DisableRls

@@ -58,12 +58,19 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 });
             }
 
+            // An identity can only be added to a NOT NULL column.
+            if !o.not_null && n.not_null {
+                changes.push(ColumnAction::SetNotNull {
+                    name: n.name.clone(),
+                });
+            }
+
             // Check for changes in IDENTITY
-            match (o.identity, n.identity) {
-                (None, Some(kind)) => {
+            match (&o.identity, &n.identity) {
+                (None, Some(identity)) => {
                     changes.push(ColumnAction::AddIdentity {
                         name: n.name.clone(),
-                        kind,
+                        identity: identity.clone(),
                     });
                 }
                 (Some(_), None) => {
@@ -71,13 +78,22 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                         name: n.name.clone(),
                     });
                 }
-                (Some(old_kind), Some(new_kind)) if old_kind != new_kind => {
-                    changes.push(ColumnAction::SetIdentityKind {
-                        name: n.name.clone(),
-                        kind: new_kind,
-                    });
+                (Some(old), Some(new)) => {
+                    if old.kind != new.kind {
+                        changes.push(ColumnAction::SetIdentityKind {
+                            name: n.name.clone(),
+                            kind: new.kind,
+                        });
+                    }
+                    if old.sequence.retyped(&new.sequence.data_type) != new.sequence {
+                        changes.push(ColumnAction::SetIdentityOptions {
+                            name: n.name.clone(),
+                            old: old.sequence.clone(),
+                            new: new.sequence.clone(),
+                        });
+                    }
                 }
-                _ => {}
+                (None, None) => {}
             }
 
             // Check for changes in DEFAULT
@@ -97,19 +113,10 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 _ => {}
             }
 
-            // Check for changes in NOT NULL constraint
-            match (o.not_null, n.not_null) {
-                (false, true) => {
-                    changes.push(ColumnAction::SetNotNull {
-                        name: n.name.clone(),
-                    });
-                }
-                (true, false) => {
-                    changes.push(ColumnAction::DropNotNull {
-                        name: n.name.clone(),
-                    });
-                }
-                _ => {}
+            if o.not_null && !n.not_null {
+                changes.push(ColumnAction::DropNotNull {
+                    name: n.name.clone(),
+                });
             }
 
             // Note: Column comments are handled separately in the table diff

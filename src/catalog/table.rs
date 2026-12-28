@@ -7,6 +7,7 @@
 use super::collation::CollationRef;
 use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
+use super::sequence::SequenceSettings;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -16,10 +17,7 @@ pub struct Column {
     pub default: Option<String>,
     pub not_null: bool,
     pub generated: Option<Generated>,
-    /// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`. The identity-owned
-    /// sequence is internal to the column (pg_depend 'i'), not a standalone
-    /// catalog object.
-    pub identity: Option<IdentityKind>,
+    pub identity: Option<Identity>,
     /// Explicit collation, schema-qualified. `None` when the column uses its
     /// type's default collation, so plain `text` columns never carry a
     /// `COLLATE` clause. System collations (pg_catalog."C", etc.) are stored
@@ -74,6 +72,15 @@ impl Generated {
             self.storage.as_sql()
         )
     }
+}
+
+/// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub kind: IdentityKind,
+    /// The sequence is internal to the column (pg_depend 'i'), not a standalone
+    /// catalog object.
+    pub sequence: SequenceSettings,
 }
 
 /// Which identity flavor a column uses (`pg_attribute.attidentity`)

@@ -1,0 +1,117 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            d.refobjid AS \"attrelid!\",\n            d.refobjsubid AS \"attnum!\",\n            pg_catalog.format_type(s.seqtypid, NULL) AS \"data_type!\",\n            s.seqstart AS \"start_value!\",\n            s.seqmin AS \"min_value!\",\n            s.seqmax AS \"max_value!\",\n            s.seqincrement AS \"increment!\",\n            s.seqcache AS \"cache!\",\n            s.seqcycle AS \"cycle!\"\n        FROM pg_sequence s\n        JOIN pg_depend d\n          ON d.classid = 'pg_class'::regclass\n         AND d.objid = s.seqrelid\n         AND d.refclassid = 'pg_class'::regclass\n         AND d.deptype = 'i'\n        ORDER BY s.seqrelid\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attrelid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_depend",
+            "name": "refobjid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "attnum!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pg_depend",
+            "name": "refobjsubid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "data_type!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "start_value!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqstart"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "min_value!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqmin"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "max_value!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqmax"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "increment!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqincrement"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "cache!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqcache"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "cycle!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_sequence",
+            "name": "seqcycle"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ada9411b1416c9cc86754e9cdaf828699189060773077e63b242d7703831f904"
+}

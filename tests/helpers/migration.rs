@@ -53,6 +53,11 @@ async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
                WHERE t.oid >= 16384 AND t.relkind = 'r'
                  AND a.attnum > 0 AND NOT a.attisdropped
               UNION ALL
+              SELECT format('%s: %s %s', c.relname, format_type(seqtypid, NULL),
+                            to_jsonb(s) - 'seqrelid' - 'seqtypid')
+                FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid
+               WHERE c.oid >= 16384
+              UNION ALL
               SELECT format('%s: %s', relname, relpersistence)
                 FROM pg_class WHERE oid >= 16384 AND relkind = 'r'
               UNION ALL

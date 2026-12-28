@@ -6,6 +6,7 @@
 use crate::catalog::table::Table;
 use crate::render::collation::collate_clause;
 use crate::render::quote_ident;
+use crate::render::sequence::identity_clause;
 use crate::render::sql::constraint::render_key;
 use crate::render::sql::index::render_storage_parameters;
 
@@ -55,8 +56,8 @@ pub fn render_create_table(table: &Table) -> String {
         }
 
         // Identity column (mutually exclusive with generated and default)
-        if let Some(kind) = column.identity {
-            col_def.push_str(&format!(" GENERATED {} AS IDENTITY", kind.as_sql()));
+        if let Some(ref identity) = column.identity {
+            col_def.push_str(&format!(" {}", identity_clause(identity)));
         }
 
         // Default value
