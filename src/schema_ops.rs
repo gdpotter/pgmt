@@ -1,6 +1,6 @@
 use crate::catalog::Catalog;
 use crate::catalog::file_dependencies::{FileDependencyAugmentation, FileToObjectMapping};
-use crate::catalog::id::{DbObjectId, DependsOn};
+use crate::catalog::id::DependsOn;
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
 use crate::db::cleaner;
@@ -10,7 +10,7 @@ use crate::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
 use crate::diff::grants::is_owner_grant;
 use anyhow::{Context, Result};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::Path;
 use tracing::{debug, info, warn};
 
@@ -156,9 +156,10 @@ pub struct Settled {
 /// the result with `load` (which also loads the base the plan starts from).
 ///
 /// The result is what every target holds after pgmt migrates it to `written`.
-/// Settling must not change which objects exist, only how the server renders
-/// them: an object the plan drops or invents is a planner bug, so settling
-/// fails rather than hand back a different set of objects.
+/// Settling must not change which objects exist or what their parts are called,
+/// only how the server renders them: an object or a column the plan drops,
+/// invents or renames is a pgmt bug, so settling fails rather than hand back a
+/// different schema.
 ///
 /// Owner grants are left out of that check. The plan runs as the shadow's
 /// user and pgmt does not manage ownership, so the replay's owner grants name
@@ -182,13 +183,11 @@ pub async fn settle(
 
     let catalog = load(pool).await?;
 
-    let written_ids = ids_without_owner_grants(written);
-    let settled_ids = ids_without_owner_grants(&catalog);
-    if written_ids != settled_ids {
-        let mut missing: Vec<_> = written_ids.difference(&settled_ids).collect();
-        let mut extra: Vec<_> = settled_ids.difference(&written_ids).collect();
-        missing.sort();
-        extra.sort();
+    let written_names = names_without_owner_grants(written);
+    let settled_names = names_without_owner_grants(&catalog);
+    if written_names != settled_names {
+        let missing: Vec<_> = written_names.difference(&settled_names).collect();
+        let extra: Vec<_> = settled_names.difference(&written_names).collect();
         anyhow::bail!(
             "pgmt's own plan does not reproduce the objects it was made for on a fresh \
             shadow database. This is likely a pgmt bug; please report it with the schema \
@@ -201,12 +200,28 @@ pub async fn settle(
     Ok(Settled { base, catalog })
 }
 
-fn ids_without_owner_grants(catalog: &Catalog) -> HashSet<DbObjectId> {
+/// Every object, column, attribute and constraint in the catalog, as messages
+/// name them.
+fn names_without_owner_grants(catalog: &Catalog) -> BTreeSet<String> {
     let mut ids = catalog.object_ids();
     for grant in catalog.grants.iter().filter(|g| is_owner_grant(g)) {
         ids.remove(&DependsOn::id(grant));
     }
-    ids
+    let objects = ids.iter().map(ToString::to_string);
+    let targets = catalog
+        .objects()
+        .into_iter()
+        .flat_map(|o| o.comment_targets());
+    let parts = targets.map(|(target, _)| match target.column_name() {
+        Some(column) => format!("column {column} of {}", target.object),
+        None => target.object.to_string(),
+    });
+    let domain_checks = catalog.domains.iter().flat_map(|domain| {
+        let id = DependsOn::id(domain);
+        let checks = domain.check_constraints.iter();
+        checks.map(move |check| format!("constraint {} of {id}", check.name))
+    });
+    objects.chain(parts).chain(domain_checks).collect()
 }
 
 /// Clean the shadow database and apply the roles file, leaving it ready for

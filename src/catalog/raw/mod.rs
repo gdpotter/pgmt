@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use std::collections::HashSet;
 
 use crate::catalog::id::DbObjectId;
+use crate::render::quote_ident;
 use oid_index::OidIndex;
 
 /// Drop repeated dependencies, keeping the first occurrence of each.
@@ -62,6 +63,16 @@ pub fn merge_indexes(indexes: Vec<(&'static str, OidIndex)>) -> Result<OidIndex>
         }
     }
     Ok(merged)
+}
+
+/// The name of a routine in a definition pgmt writes itself, leaving a built-in's
+/// unqualified.
+fn qualify(schema: &str, name: &str) -> String {
+    if exclusion::is_system_schema(schema) {
+        name.to_string()
+    } else {
+        format!("{}.{}", quote_ident(schema), quote_ident(name))
+    }
 }
 
 pub mod aggregate;

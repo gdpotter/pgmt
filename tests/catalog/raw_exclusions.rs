@@ -846,7 +846,9 @@ async fn test_every_raw_sequence_row_is_converted_or_excluded() -> Result<()> {
             .iter()
             .find(|(_, sequence)| sequence.name == "tickets_id_seq")
             .expect("a SERIAL column's sequence is a standalone sequence");
-        assert_eq!(serial.1.owned_by.as_deref(), Some("public.tickets.id"));
+        let owner = serial.1.owned_by.as_ref().expect("the sequence is owned");
+        assert_eq!(owner.object.to_string(), "table public.tickets");
+        assert_eq!(owner.column_name(), Some("id"));
 
         // The identity column's sequence is internal to the column and says so.
         let identity = converted

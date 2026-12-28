@@ -277,9 +277,9 @@ mod tests {
                 assert_eq!(schema, "public");
                 assert_eq!(name, "address");
                 assert_eq!(kind, "COMPOSITE");
-                assert!(definition.contains("street text"));
-                assert!(definition.contains("city text"));
-                assert!(definition.contains("zip varchar(10)"));
+                assert!(definition.contains(r#""street" text"#));
+                assert!(definition.contains(r#""city" text"#));
+                assert!(definition.contains(r#""zip" varchar(10)"#));
             }
             _ => panic!("Expected CreateType step"),
         }

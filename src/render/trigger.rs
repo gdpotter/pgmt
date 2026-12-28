@@ -3,7 +3,7 @@
 use crate::catalog::id::DbObjectId;
 use crate::catalog::triggers::Trigger;
 use crate::diff::operations::{TriggerIdentifier, TriggerOperation};
-use crate::render::{RenderedSql, SqlRenderer};
+use crate::render::{RenderedSql, SqlRenderer, quote_ident};
 
 impl SqlRenderer for TriggerOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -55,8 +55,10 @@ fn render_create_trigger(trigger: &Trigger) -> RenderedSql {
 
 fn render_drop_trigger(identifier: &TriggerIdentifier) -> RenderedSql {
     let sql = format!(
-        "DROP TRIGGER \"{}\" ON \"{}\".\"{}\";",
-        identifier.name, identifier.schema, identifier.table
+        "DROP TRIGGER {} ON {}.{};",
+        quote_ident(&identifier.name),
+        quote_ident(&identifier.schema),
+        quote_ident(&identifier.table)
     );
     RenderedSql::new(sql)
 }

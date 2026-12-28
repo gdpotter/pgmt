@@ -1,6 +1,7 @@
 //! Sequence operations for schema migrations
 
 use super::OperationKind;
+use crate::catalog::target::AttrTarget;
 
 #[derive(Debug, Clone)]
 pub enum SequenceOperation {
@@ -21,7 +22,8 @@ pub enum SequenceOperation {
     AlterOwnership {
         schema: String,
         name: String,
-        owned_by: String,
+        /// `None` for `OWNED BY NONE`.
+        owned_by: Option<AttrTarget>,
     },
 }
 

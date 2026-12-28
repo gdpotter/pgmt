@@ -28,7 +28,8 @@ fn build_domain_definition(domain: &Domain) -> String {
         // pg_get_constraintdef returns the full CHECK clause
         parts.push(format!(
             "CONSTRAINT {} {}",
-            constraint.name, constraint.expression
+            quote_ident(&constraint.name),
+            constraint.expression
         ));
     }
 

@@ -4,6 +4,7 @@
 //! Loading lives in `catalog::raw::sequence`.
 
 use crate::catalog::id::{DbObjectId, DependsOn};
+use crate::catalog::target::AttrTarget;
 
 #[derive(Debug, Clone)]
 pub struct Sequence {
@@ -15,8 +16,9 @@ pub struct Sequence {
     pub max_value: i64,
     pub increment: i64,
     pub cycle: bool,
-    pub owned_by: Option<String>, // For SERIAL columns: "schema.table.column"
-    pub comment: Option<String>,  // comment on the sequence
+    /// The column the sequence is dropped with, such as a SERIAL one.
+    pub owned_by: Option<AttrTarget>,
+    pub comment: Option<String>,
     pub depends_on: Vec<DbObjectId>,
 }
 

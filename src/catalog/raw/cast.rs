@@ -13,10 +13,10 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
+use super::{dedup_preserving_order, qualify};
 use crate::catalog::cast::Cast;
 use crate::catalog::id::DbObjectId;
 
@@ -240,17 +240,6 @@ fn cast_name(row: &RawCast) -> String {
     format!("{} AS {}", row.source, row.target)
 }
 
-/// Qualify a function name with its schema, leaving system-schema objects
-/// unqualified (matching how operators and aggregates render function
-/// references).
-fn qualify(schema: &str, name: &str) -> String {
-    if is_system_schema(schema) {
-        name.to_string()
-    } else {
-        format!("{}.{}", schema, name)
-    }
-}
-
 /// Reconstruct a `CREATE CAST` statement (no trailing `;`).
 ///
 /// `method` is the `pg_cast.castmethod` char (`f` = WITH FUNCTION, `i` = WITH
@@ -298,7 +287,7 @@ mod tests {
                 "e",
                 Some(("public", "c_to_f", "celsius"))
             ),
-            "CREATE CAST (celsius AS fahrenheit) WITH FUNCTION public.c_to_f(celsius)"
+            "CREATE CAST (celsius AS fahrenheit) WITH FUNCTION \"public\".\"c_to_f\"(celsius)"
         );
     }
 

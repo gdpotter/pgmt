@@ -308,18 +308,7 @@ impl SchemaGenerator {
 
     /// The table that owns a sequence, if one does.
     fn find_owning_table_for_sequence(&self, schema: &str, name: &str) -> Option<DbObjectId> {
-        let owned_by = self
-            .catalog
-            .find_sequence(schema, name)?
-            .owned_by
-            .as_ref()?;
-        // `schema.table.column`
-        match owned_by.split('.').collect::<Vec<_>>()[..] {
-            [schema, name, _, ..] => Some(DbObjectId::Table {
-                schema: schema.to_string(),
-                name: name.to_string(),
-            }),
-            _ => None,
-        }
+        let sequence = self.catalog.find_sequence(schema, name)?;
+        Some(sequence.owned_by.as_ref()?.object.clone())
     }
 }

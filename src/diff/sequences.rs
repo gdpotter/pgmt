@@ -19,11 +19,11 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
 
             // If this sequence is owned by a column, add ownership step (relationship phase)
             // This will be handled in phase 2 after tables are created
-            if let Some(owned_by) = &new_seq.owned_by {
+            if new_seq.owned_by.is_some() {
                 steps.push(MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                     schema: new_seq.schema.clone(),
                     name: new_seq.name.clone(),
-                    owned_by: owned_by.clone(),
+                    owned_by: new_seq.owned_by.clone(),
                 }));
             }
 
@@ -43,11 +43,10 @@ pub fn diff(old: Option<&Sequence>, new: Option<&Sequence>) -> Vec<MigrationStep
 
             // Check for ownership changes
             if old_seq.owned_by != new_seq.owned_by {
-                let owned_by = new_seq.owned_by.as_deref().unwrap_or("NONE");
                 steps.push(MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                     schema: new_seq.schema.clone(),
                     name: new_seq.name.clone(),
-                    owned_by: owned_by.to_string(),
+                    owned_by: new_seq.owned_by.clone(),
                 }));
             }
 

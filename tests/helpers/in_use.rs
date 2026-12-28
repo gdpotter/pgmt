@@ -21,8 +21,8 @@ pub struct StillInUse {
 #[derive(Clone)]
 struct Use {
     by: DbObjectId,
-    /// The table or view `by` is part of, for an index, constraint, trigger or
-    /// policy.
+    /// The table or view `by` is part of, for an index, constraint, trigger,
+    /// policy or owned sequence.
     on: Option<DbObjectId>,
     part: Part,
     used: AttrTarget,
@@ -239,11 +239,16 @@ fn target(dependency: &DbObjectId, catalog: &Catalog) -> AttrTarget {
     }
 }
 
-/// The table or view an object is part of.
+/// The table or view an object is part of. A sequence is part of the one whose
+/// column owns it.
 fn relation_of(object: &DbObjectId, catalog: &Catalog) -> Option<DbObjectId> {
     if let DbObjectId::Index { schema, name } = object {
         let index = catalog.find_index(schema, name)?;
         return Some(relation(&index.table_schema, &index.table_name, catalog));
+    }
+    if let DbObjectId::Sequence { schema, name } = object {
+        let owner = catalog.find_sequence(schema, name)?.owned_by.as_ref()?;
+        return Some(owner.object.clone());
     }
     match object.object_name() {
         ObjectName::OnTable { schema, table, .. } => Some(relation(schema, table, catalog)),

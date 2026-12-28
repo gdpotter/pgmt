@@ -216,7 +216,7 @@ async fn test_replace_operator_migration() -> Result<()> {
                 assert!(
                     final_catalog.operators[0]
                         .definition
-                        .contains("FUNCTION = public.my_eq2"),
+                        .contains(r#"FUNCTION = "public"."my_eq2""#),
                     "definition: {}",
                     final_catalog.operators[0].definition
                 );
@@ -269,9 +269,9 @@ async fn test_operator_optional_clauses_round_trip() -> Result<()> {
 
                 let def = &eq_create.definition;
                 for clause in [
-                    "FUNCTION = public.my_eq",
-                    "COMMUTATOR = OPERATOR(public.===)",
-                    "NEGATOR = OPERATOR(public.!==)",
+                    r#"FUNCTION = "public"."my_eq""#,
+                    r#"COMMUTATOR = OPERATOR("public".===)"#,
+                    r#"NEGATOR = OPERATOR("public".!==)"#,
                     "RESTRICT = eqsel",
                     "JOIN = eqjoinsel",
                     "HASHES",
@@ -314,7 +314,7 @@ async fn test_operator_in_custom_schema_migration() -> Result<()> {
                 let op = &final_catalog.operators[0];
                 assert_eq!(op.schema, "app");
                 assert!(
-                    op.definition.contains("CREATE OPERATOR app.==="),
+                    op.definition.contains(r#"CREATE OPERATOR "app".==="#),
                     "definition: {}",
                     op.definition
                 );

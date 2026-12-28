@@ -365,7 +365,7 @@ async fn test_aggregate_with_array_state_type_migration() -> Result<()> {
 
                 match agg_create {
                     MigrationStep::Aggregate(AggregateOperation::Create { aggregate }) => {
-                        assert!(aggregate.definition.contains("STYPE = test_schema.item[]"));
+                        assert!(aggregate.definition.contains(r#"STYPE = "test_schema"."item"[]"#));
                     }
                     _ => panic!("Expected Create Aggregate step"),
                 }

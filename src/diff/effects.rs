@@ -71,12 +71,13 @@ impl Effects {
                     .sequences
                     .iter()
                     .find(|s| &s.schema == schema && &s.name == name)
-                    .and_then(|s| s.owned_by.as_deref())
-                    .filter(|previous| previous != owned_by);
+                    .and_then(|s| s.owned_by.clone())
+                    .filter(|previous| Some(previous) != owned_by.as_ref());
                 Self {
-                    releases: previous.and_then(owning_column).into_iter().collect(),
-                    requires: owning_column(owned_by)
-                        .into_iter()
+                    releases: previous.into_iter().collect(),
+                    requires: owned_by
+                        .iter()
+                        .cloned()
                         .chain([AttrTarget::object(step.id())])
                         .collect(),
                     ..Self::default()
@@ -412,17 +413,6 @@ fn inline_primary_key(id: &DbObjectId, catalog: &Catalog) -> Option<AttrTarget> 
         table: name.clone(),
         name: key.name.clone(),
     }))
-}
-
-/// The column in a sequence's `schema.table.column` owner; `None` for `NONE`.
-fn owning_column(owned_by: &str) -> Option<AttrTarget> {
-    let mut parts = owned_by.splitn(3, '.');
-    let (schema, name, column) = (parts.next()?, parts.next()?, parts.next()?);
-    let table = DbObjectId::Table {
-        schema: schema.to_string(),
-        name: name.to_string(),
-    };
-    Some(AttrTarget::column(table, column))
 }
 
 /// Whether `catalog`, whose objects are `ids`, has the target.

@@ -15,12 +15,13 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
+use super::{dedup_preserving_order, qualify};
 use crate::catalog::aggregate::Aggregate;
 use crate::catalog::id::DbObjectId;
+use crate::render::quote_ident;
 
 /// One `pg_aggregate` row joined to the `pg_proc` row that names it, before
 /// names are resolved and OIDs are discarded.
@@ -297,6 +298,7 @@ pub fn convert(
             state_func_schema,
             &row.state_func_name,
             &state_type_schema,
+            &state_type_name,
             &row.state_type_formatted,
             row.final_func_name.as_deref(),
             final_func_schema,
@@ -337,16 +339,6 @@ pub fn convert(
     Ok(converted)
 }
 
-/// Qualify a routine name with its schema, leaving system-schema objects
-/// unqualified.
-fn qualify(schema: &str, name: &str) -> String {
-    if is_system_schema(schema) {
-        name.to_string()
-    } else {
-        format!("{}.{}", schema, name)
-    }
-}
-
 /// Reconstruct a `CREATE AGGREGATE` statement (no trailing `;`).
 #[allow(clippy::too_many_arguments)]
 fn build_aggregate_definition(
@@ -356,6 +348,7 @@ fn build_aggregate_definition(
     state_func_schema: &str,
     state_func: &str,
     state_type_schema: &str,
+    state_type: &str,
     state_type_formatted: &str,
     final_func: Option<&str>,
     final_func_schema: Option<&str>,
@@ -368,25 +361,17 @@ fn build_aggregate_definition(
         qualify(state_func_schema, state_func)
     )];
 
-    // STYPE: a user-defined state type is schema-qualified, with the array
-    // brackets `format_type` rendered reattached after the qualification.
+    // STYPE: a user-defined state type is schema-qualified, keeping the array
+    // brackets `format_type` rendered.
     let stype = if is_system_schema(state_type_schema) {
         state_type_formatted.to_string()
     } else {
-        let (base_type, array_suffix) = match state_type_formatted.strip_suffix("[]") {
-            Some(_) => {
-                let suffix_start = state_type_formatted
-                    .rfind('[')
-                    .unwrap_or(state_type_formatted.len());
-                (
-                    &state_type_formatted[..suffix_start],
-                    &state_type_formatted[suffix_start..],
-                )
-            }
-            None => (state_type_formatted, ""),
+        let brackets = if state_type_formatted.ends_with("[]") {
+            "[]"
+        } else {
+            ""
         };
-        let unqualified = base_type.split('.').next_back().unwrap_or(base_type);
-        format!("{}.{}{}", state_type_schema, unqualified, array_suffix)
+        format!("{}{brackets}", qualify(state_type_schema, state_type))
     };
     parts.push(format!("STYPE = {}", stype));
 
@@ -403,8 +388,8 @@ fn build_aggregate_definition(
 
     format!(
         "CREATE AGGREGATE {}.{}({}) (\n    {}\n)",
-        schema,
-        name,
+        quote_ident(schema),
+        quote_ident(name),
         arguments,
         parts.join(",\n    ")
     )

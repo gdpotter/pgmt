@@ -202,7 +202,9 @@ async fn test_sequence_ownership_migration() -> Result<()> {
                     .expect("Sequence should exist");
 
                 // Check ownership is set in the owned_by field
-                assert_eq!(sequence.owned_by, Some("test_schema.users.id".to_string()));
+                let owner = sequence.owned_by.as_ref().expect("the sequence is owned");
+                assert_eq!(owner.object.to_string(), "table test_schema.users");
+                assert_eq!(owner.column_name(), Some("id"));
 
                 Ok(())
             },

@@ -34,12 +34,12 @@ async fn test_fetch_basic_operator() {
 
         // The reconstructed definition drives CREATE OPERATOR rendering.
         assert!(
-            op.definition.contains("CREATE OPERATOR public.==="),
+            op.definition.contains(r#"CREATE OPERATOR "public".==="#),
             "definition: {}",
             op.definition
         );
         assert!(
-            op.definition.contains("FUNCTION = public.my_int_eq"),
+            op.definition.contains(r#"FUNCTION = "public"."my_int_eq""#),
             "definition: {}",
             op.definition
         );

@@ -505,6 +505,7 @@ pub fn affinity_order(planned: Vec<PlannedStep>) -> anyhow::Result<Vec<PlannedSt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::target::AttrTarget;
     use crate::diff::operations::{SchemaOperation, SequenceOperation};
 
     fn schema_step(name: &str) -> MigrationStep {
@@ -663,7 +664,13 @@ mod tests {
         let owned_by_step = MigrationStep::Sequence(SequenceOperation::AlterOwnership {
             schema: "public".to_string(),
             name: "users_id_seq".to_string(),
-            owned_by: "public.users.id".to_string(),
+            owned_by: Some(AttrTarget::column(
+                DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string(),
+                },
+                "id",
+            )),
         });
 
         // Input order puts the ownership ALTER first; the edge must reorder it.

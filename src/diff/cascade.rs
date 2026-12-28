@@ -460,21 +460,17 @@ fn filter_owned_sequence_drops(
     }
 
     // Build a map of sequence -> owning table from the old catalog
-    let mut sequence_owners: HashMap<(String, String), (String, String)> = HashMap::new();
-    for seq in &old_catalog.sequences {
-        if let Some(owned_by) = &seq.owned_by {
-            // owned_by format is "schema.table.column"
-            let parts: Vec<&str> = owned_by.splitn(3, '.').collect();
-            if parts.len() >= 2 {
-                let owner_schema = parts[0].to_string();
-                let owner_table = parts[1].to_string();
-                sequence_owners.insert(
-                    (seq.schema.clone(), seq.name.clone()),
-                    (owner_schema, owner_table),
-                );
-            }
-        }
-    }
+    let sequence_owners: HashMap<(String, String), (String, String)> = old_catalog
+        .sequences
+        .iter()
+        .filter_map(|seq| {
+            let owner = seq.owned_by.as_ref()?;
+            Some((
+                (seq.schema.clone(), seq.name.clone()),
+                owner.schema_and_name(),
+            ))
+        })
+        .collect();
 
     // Filter out DROP SEQUENCE for owned sequences whose tables are also being dropped
     steps

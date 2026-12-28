@@ -19,6 +19,7 @@ use super::oid_index::OidIndex;
 use super::shared::{Class, ResolvedType, SharedCatalog};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::view::{View, ViewColumn};
+use crate::render::quote_ident;
 
 /// One `pg_class` row of `relkind = 'v'`, before names are resolved and OIDs are
 /// discarded.
@@ -270,7 +271,11 @@ fn build_column_type(
     } else {
         String::new()
     };
-    format!("\"{}\".\"{}\"{}", schema, resolved.name, brackets)
+    format!(
+        "{}.{}{brackets}",
+        quote_ident(schema),
+        quote_ident(resolved.name)
+    )
 }
 
 /// Read `security_invoker` and `security_barrier` out of a view's reloptions.

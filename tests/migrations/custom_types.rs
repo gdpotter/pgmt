@@ -109,7 +109,7 @@ async fn test_create_composite_migration() -> Result<()> {
                     assert_eq!(kind, "COMPOSITE");
                     assert_eq!(
                         definition,
-                        "(street text, city text, postal_code character varying(10))"
+                        r#"("street" text, "city" text, "postal_code" character varying(10))"#
                     );
                 }
                 _ => panic!("Expected CreateType step"),
@@ -384,7 +384,7 @@ async fn test_composite_attributes_change_drop_recreate() -> Result<()> {
                     assert_eq!(kind, "COMPOSITE");
                     assert_eq!(
                         definition,
-                        "(full_name text, birth_year integer, email text)"
+                        r#"("full_name" text, "birth_year" integer, "email" text)"#
                     );
                 }
                 _ => panic!("Expected CreateType step second"),
@@ -863,7 +863,7 @@ async fn test_create_composite_with_collated_attribute_migration() -> Result<()>
 
                 let sql = &steps[create_type].to_sql()[0].sql;
                 assert!(
-                    sql.contains("label text COLLATE \"public\".\"ci\""),
+                    sql.contains(r#""label" text COLLATE "public"."ci""#),
                     "CREATE TYPE must include the COLLATE clause, got: {sql}"
                 );
 

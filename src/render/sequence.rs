@@ -44,36 +44,23 @@ impl SqlRenderer for SequenceOperation {
                 schema,
                 name,
                 owned_by,
-            } => vec![RenderedSql {
-                sql: if owned_by == "NONE" {
-                    format!(
-                        "ALTER SEQUENCE {}.{} OWNED BY NONE;",
+            } => {
+                let owner = owned_by.as_ref().and_then(|target| {
+                    let (schema, table) = target.schema_and_name();
+                    let parts = [&schema, &table, target.column_name()?];
+                    Some(parts.map(quote_ident).join("."))
+                });
+                vec![RenderedSql {
+                    sql: format!(
+                        "ALTER SEQUENCE {}.{} OWNED BY {};",
                         quote_ident(schema),
-                        quote_ident(name)
-                    )
-                } else {
-                    let parts: Vec<&str> = owned_by.split('.').collect();
-                    if parts.len() == 3 {
-                        format!(
-                            "ALTER SEQUENCE {}.{} OWNED BY {}.{}.{};",
-                            quote_ident(schema),
-                            quote_ident(name),
-                            quote_ident(parts[0]),
-                            quote_ident(parts[1]),
-                            quote_ident(parts[2])
-                        )
-                    } else {
-                        format!(
-                            "ALTER SEQUENCE {}.{} OWNED BY {};",
-                            quote_ident(schema),
-                            quote_ident(name),
-                            owned_by
-                        )
-                    }
-                },
-                safety: Safety::Safe,
-                tx: TxRequirement::Transactional,
-            }],
+                        quote_ident(name),
+                        owner.as_deref().unwrap_or("NONE")
+                    ),
+                    safety: Safety::Safe,
+                    tx: TxRequirement::Transactional,
+                }]
+            }
         }
     }
 
@@ -92,6 +79,7 @@ impl SqlRenderer for SequenceOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::target::AttrTarget;
 
     #[test]
     fn test_render_create_sequence() {
@@ -147,7 +135,7 @@ mod tests {
         let op = SequenceOperation::AlterOwnership {
             schema: "public".to_string(),
             name: "orphan_seq".to_string(),
-            owned_by: "NONE".to_string(),
+            owned_by: None,
         };
         let rendered = op.to_sql();
         assert_eq!(
@@ -161,7 +149,13 @@ mod tests {
         let op = SequenceOperation::AlterOwnership {
             schema: "public".to_string(),
             name: "users_id_seq".to_string(),
-            owned_by: "public.users.id".to_string(),
+            owned_by: Some(AttrTarget::column(
+                DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string(),
+                },
+                "id",
+            )),
         };
         let rendered = op.to_sql();
         assert_eq!(
@@ -190,7 +184,7 @@ mod tests {
         let alter = SequenceOperation::AlterOwnership {
             schema: "s".to_string(),
             name: "seq".to_string(),
-            owned_by: "NONE".to_string(),
+            owned_by: None,
         };
 
         // DROP SEQUENCE loses the current sequence value, so it's destructive

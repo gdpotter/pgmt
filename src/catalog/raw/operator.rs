@@ -12,12 +12,13 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
+use super::{dedup_preserving_order, qualify};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::operator::Operator;
+use crate::render::quote_ident;
 
 /// One `pg_operator` row, before names are resolved and OIDs are discarded.
 #[derive(Debug, Clone)]
@@ -314,16 +315,6 @@ pub fn convert(raw: &[RawOperator], shared: &SharedCatalog) -> Result<Converted<
     Ok(converted)
 }
 
-/// Qualify a routine/operator name with its schema, leaving system-schema
-/// objects unqualified (matching how aggregates render SFUNC etc.).
-fn qualify(schema: &str, name: &str) -> String {
-    if is_system_schema(schema) {
-        name.to_string()
-    } else {
-        format!("{}.{}", schema, name)
-    }
-}
-
 /// Reconstruct a `CREATE OPERATOR` statement (no trailing `;`).
 #[allow(clippy::too_many_arguments)]
 fn build_operator_definition(
@@ -356,10 +347,10 @@ fn build_operator_definition(
         parts.push(format!("RIGHTARG = {}", right));
     }
     if let (Some(s), Some(n)) = (commutator_schema, commutator_name) {
-        parts.push(format!("COMMUTATOR = OPERATOR({}.{})", s, n));
+        parts.push(format!("COMMUTATOR = OPERATOR({}.{})", quote_ident(s), n));
     }
     if let (Some(s), Some(n)) = (negator_schema, negator_name) {
-        parts.push(format!("NEGATOR = OPERATOR({}.{})", s, n));
+        parts.push(format!("NEGATOR = OPERATOR({}.{})", quote_ident(s), n));
     }
     if let (Some(s), Some(n)) = (restrict_schema, restrict_name) {
         parts.push(format!("RESTRICT = {}", qualify(s, n)));
@@ -376,7 +367,7 @@ fn build_operator_definition(
 
     format!(
         "CREATE OPERATOR {}.{} (\n    {}\n)",
-        schema,
+        quote_ident(schema),
         name,
         parts.join(",\n    ")
     )

@@ -3,7 +3,7 @@
 use crate::catalog::extension::Extension;
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{ExtensionIdentifier, ExtensionOperation};
-use crate::render::{RenderedSql, SqlRenderer};
+use crate::render::{RenderedSql, SqlRenderer, quote_ident};
 
 impl SqlRenderer for ExtensionOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -30,11 +30,14 @@ impl SqlRenderer for ExtensionOperation {
 }
 
 fn render_create_extension(extension: &Extension) -> RenderedSql {
-    let mut sql = format!("CREATE EXTENSION IF NOT EXISTS \"{}\"", extension.name);
+    let mut sql = format!(
+        "CREATE EXTENSION IF NOT EXISTS {}",
+        quote_ident(&extension.name)
+    );
 
     // Add schema if not the default
     if extension.schema != "public" {
-        sql.push_str(&format!(" SCHEMA \"{}\"", extension.schema));
+        sql.push_str(&format!(" SCHEMA {}", quote_ident(&extension.schema)));
     }
 
     sql.push(';');
@@ -46,7 +49,10 @@ fn render_create_extension(extension: &Extension) -> RenderedSql {
 }
 
 fn render_drop_extension(identifier: &ExtensionIdentifier) -> RenderedSql {
-    let sql = format!("DROP EXTENSION IF EXISTS \"{}\";", identifier.name);
+    let sql = format!(
+        "DROP EXTENSION IF EXISTS {};",
+        quote_ident(&identifier.name)
+    );
     RenderedSql::new(sql)
 }
 

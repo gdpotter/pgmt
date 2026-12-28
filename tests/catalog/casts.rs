@@ -34,7 +34,7 @@ async fn test_fetch_basic_cast() {
         assert!(cast.comment.is_none());
         assert!(
             cast.definition.contains(
-                "CREATE CAST (celsius AS fahrenheit) WITH FUNCTION public.c_to_f(celsius)"
+                r#"CREATE CAST (celsius AS fahrenheit) WITH FUNCTION "public"."c_to_f"(celsius)"#
             ),
             "definition: {}",
             cast.definition

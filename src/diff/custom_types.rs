@@ -22,7 +22,7 @@ fn create_step(n: &CustomType) -> MigrationStep {
                 .map(|attr| {
                     format!(
                         "{} {}{}",
-                        attr.name,
+                        quote_ident(&attr.name),
                         attr.type_name,
                         collate_clause(attr.collation.as_ref())
                     )

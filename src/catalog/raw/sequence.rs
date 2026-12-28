@@ -17,6 +17,7 @@ use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::Sequence;
+use crate::catalog::target::AttrTarget;
 
 /// One `pg_class` row of `relkind = 'S'` with its `pg_sequence` parameters,
 /// before names are resolved and OIDs are discarded.
@@ -170,10 +171,11 @@ pub fn convert(raw: &RawSequences, shared: &SharedCatalog) -> Result<Converted<(
 
         let owned_by = serial_owners.get(&row.oid.0).and_then(|owner| {
             let table_schema = shared.namespaces.name(owner.table_namespace)?;
-            Some(format!(
-                "{}.{}.{}",
-                table_schema, owner.table_name, owner.column_name
-            ))
+            let table = DbObjectId::Table {
+                schema: table_schema.to_string(),
+                name: owner.table_name.clone(),
+            };
+            Some(AttrTarget::column(table, &owner.column_name))
         });
 
         // A sequence's dependency is its schema alone. The table an owned
