@@ -89,18 +89,15 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
                     }));
                 }
 
-                // Handle invalid indexes that need reindexing
-                if old_index.is_valid && !new_index.is_valid {
-                    // Index became invalid - generate a REINDEX operation
-                    // Use CONCURRENTLY by default for safety (allows reads during reindex)
+                // A failed `CREATE INDEX CONCURRENTLY` leaves an index that
+                // PostgreSQL doesn't use.
+                if !old_index.is_valid && new_index.is_valid {
                     steps.push(MigrationStep::Index(IndexOperation::Reindex {
                         schema: new_index.schema.clone(),
                         name: new_index.name.clone(),
                         concurrently: true,
                     }));
                 }
-                // Note: If index goes from invalid to valid, it was already fixed manually
-                // so no operation is needed
             }
 
             steps
@@ -325,9 +322,9 @@ mod tests {
 
     #[test]
     fn test_invalid_index_reindex() {
-        let old_index = create_test_index("idx_users_email", false, None);
-        let mut new_index = create_test_index("idx_users_email", false, None);
-        new_index.is_valid = false;
+        let mut old_index = create_test_index("idx_users_email", false, None);
+        old_index.is_valid = false;
+        let new_index = create_test_index("idx_users_email", false, None);
         let steps = diff(Some(&old_index), Some(&new_index));
 
         // Should have REINDEX operation

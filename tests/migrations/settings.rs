@@ -250,6 +250,23 @@ async fn test_index_settings() -> Result<()> {
     migrate_through(TABLES, &alternatives).await
 }
 
+/// `CREATE INDEX CONCURRENTLY` leaves an invalid index behind when it fails.
+#[tokio::test]
+async fn test_invalid_index_is_rebuilt() -> Result<()> {
+    let index = "CREATE INDEX i ON child (a)";
+    let invalidate =
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'public.i'::regclass";
+    let sql = migrate(
+        &MigrationTestHelper::new().await,
+        TABLES,
+        &[index, invalidate],
+        &[index],
+    )
+    .await?;
+    assert_eq!(sql, ["REINDEX INDEX CONCURRENTLY \"public\".\"i\";"]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_view_options() -> Result<()> {
     let mut alternatives = vec![
