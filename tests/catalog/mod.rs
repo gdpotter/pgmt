@@ -22,6 +22,7 @@ pub mod raw_exclusions;
 pub mod raw_shared;
 pub mod schemas;
 pub mod sequences;
+pub mod settings_audit;
 pub mod tables;
 pub mod triggers;
 pub mod views;
