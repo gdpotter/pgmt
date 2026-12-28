@@ -17,7 +17,7 @@ use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
 use crate::catalog::id::DbObjectId;
-use crate::catalog::triggers::Trigger;
+use crate::catalog::triggers::{Trigger, TriggerState};
 
 /// One `pg_trigger` row, before names are resolved and OIDs are discarded.
 #[derive(Debug, Clone)]
@@ -41,6 +41,7 @@ pub struct RawTrigger {
     pub function_args: String,
     /// `pg_get_triggerdef` — the authoritative definition a recreate replays.
     pub definition: String,
+    pub tgenabled: String,
 }
 
 /// Everything the trigger converter reads out of `pg_catalog`.
@@ -76,7 +77,8 @@ async fn fetch_triggers(conn: &mut PgConnection) -> Result<Vec<RawTrigger>> {
             p.pronamespace AS "function_namespace!",
             p.proname AS "function_name!",
             pg_catalog.pg_get_function_identity_arguments(p.oid) AS "function_args!",
-            pg_catalog.pg_get_triggerdef(t.oid) AS "definition!"
+            pg_catalog.pg_get_triggerdef(t.oid) AS "definition!",
+            t.tgenabled::text AS "tgenabled!"
         FROM pg_trigger t
         JOIN pg_class c ON t.tgrelid = c.oid
         JOIN pg_proc p ON t.tgfoid = p.oid
@@ -103,6 +105,7 @@ async fn fetch_triggers(conn: &mut PgConnection) -> Result<Vec<RawTrigger>> {
             function_name: row.function_name,
             function_args: row.function_args,
             definition: row.definition,
+            tgenabled: row.tgenabled,
         })
         .collect())
 }
@@ -236,6 +239,7 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
                 comment: None,
                 depends_on,
                 definition: row.definition.clone(),
+                state: TriggerState::from_tgenabled(&row.tgenabled)?,
             },
         ));
     }

@@ -33,6 +33,11 @@ pub fn diff(old: Option<&Trigger>, new: Option<&Trigger>) -> Vec<MigrationStep> 
                     old_trigger: Box::new(old_trigger.clone()),
                     new_trigger: Box::new(new_trigger.clone()),
                 }));
+            } else if old_trigger.state != new_trigger.state {
+                steps.push(MigrationStep::Trigger(TriggerOperation::SetState {
+                    identifier: TriggerIdentifier::from_trigger(new_trigger),
+                    state: new_trigger.state,
+                }));
             }
 
             steps
@@ -58,6 +63,7 @@ mod tests {
 
     fn create_test_trigger(name: &str) -> Trigger {
         Trigger {
+            state: Default::default(),
             schema: "public".to_string(),
             table_name: "users".to_string(),
             name: name.to_string(),

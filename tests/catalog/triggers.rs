@@ -171,6 +171,7 @@ async fn test_trigger_dependencies() -> Result<()> {
         comment: None,
         depends_on,
         definition: "CREATE TRIGGER update_timestamp BEFORE UPDATE ON app.users FOR EACH ROW EXECUTE FUNCTION app.set_timestamp()".to_string(),
+        state: Default::default(),
     };
 
     let deps = trigger.depends_on();

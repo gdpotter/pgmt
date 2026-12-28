@@ -1,5 +1,5 @@
 use super::OperationKind;
-use crate::catalog::triggers::Trigger;
+use crate::catalog::triggers::{Trigger, TriggerState};
 
 /// Identifier for a trigger
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +40,10 @@ pub enum TriggerOperation {
         old_trigger: Box<Trigger>,
         new_trigger: Box<Trigger>,
     },
+    SetState {
+        identifier: TriggerIdentifier,
+        state: TriggerState,
+    },
 }
 
 impl TriggerOperation {
@@ -47,7 +51,7 @@ impl TriggerOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Replace { .. } => OperationKind::Alter,
+            Self::Replace { .. } | Self::SetState { .. } => OperationKind::Alter,
         }
     }
 }

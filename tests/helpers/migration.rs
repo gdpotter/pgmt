@@ -58,6 +58,8 @@ async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
                 FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid
                WHERE c.oid >= 16384
               UNION ALL
+              SELECT format('%s: %s', tgname, tgenabled) FROM pg_trigger WHERE NOT tgisinternal
+              UNION ALL
               SELECT format('%s: %s', relname, relpersistence)
                 FROM pg_class WHERE oid >= 16384 AND relkind = 'r'
               UNION ALL

@@ -488,14 +488,10 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_trigger",
         of: "triggers",
-        loaded: "oid tgname tgrelid tgfoid tgisinternal tgconstrrelid",
+        loaded: "oid tgname tgrelid tgfoid tgisinternal tgconstrrelid tgenabled",
         printed: "tgtype tgattr tgargs tgnargs tgqual tgoldtable tgnewtable tgconstraint \
                   tgdeferrable tginitdeferred",
-        left_out: &[
-            ("tgenabled", UNSUPPORTED),
-            ("tgconstrindid", DERIVED),
-            ("tgparentid", INHERITANCE),
-        ],
+        left_out: &[("tgconstrindid", DERIVED), ("tgparentid", INHERITANCE)],
     },
     Rows {
         catalog: "pg_policy",

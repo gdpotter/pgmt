@@ -340,6 +340,33 @@ async fn test_extension_in_use_changes_schema() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn test_trigger_states() -> Result<()> {
+    let setup = [
+        TABLES,
+        &["CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'"],
+    ]
+    .concat();
+    let trigger = "CREATE TRIGGER g BEFORE INSERT ON child FOR EACH ROW EXECUTE FUNCTION f()";
+    let other = "CREATE TRIGGER g BEFORE UPDATE ON child FOR EACH ROW EXECUTE FUNCTION f()";
+    let states = [
+        vec![trigger],
+        vec![trigger, "ALTER TABLE child DISABLE TRIGGER g"],
+        vec![trigger, "ALTER TABLE child ENABLE REPLICA TRIGGER g"],
+        vec![trigger, "ALTER TABLE child ENABLE ALWAYS TRIGGER g"],
+        vec![other, "ALTER TABLE child ENABLE ALWAYS TRIGGER g"],
+        vec![other, "ALTER TABLE child DISABLE TRIGGER g"],
+    ];
+    let helper = MigrationTestHelper::new().await;
+    for (i, to) in states.iter().enumerate() {
+        let from = &states[(i + states.len() - 1) % states.len()];
+        migrate(&helper, &setup, &[], to).await?;
+        let sql = migrate(&helper, &setup, from, to).await?;
+        assert!(!sql.is_empty(), "nothing from {from:?} to {to:?}");
+    }
+    Ok(())
+}
+
 /// PostgreSQL 18 can keep the periods of a key from overlapping.
 #[tokio::test]
 async fn test_keys_with_periods() -> Result<()> {

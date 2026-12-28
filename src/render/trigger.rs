@@ -1,25 +1,27 @@
 //! SQL rendering for trigger operations
 
 use crate::catalog::id::DbObjectId;
-use crate::catalog::triggers::Trigger;
+use crate::catalog::triggers::{Trigger, TriggerState};
 use crate::diff::operations::{TriggerIdentifier, TriggerOperation};
 use crate::render::{RenderedSql, SqlRenderer, quote_ident};
 
 impl SqlRenderer for TriggerOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
         match self {
-            TriggerOperation::Create { trigger } => {
-                vec![render_create_trigger(trigger)]
-            }
+            TriggerOperation::Create { trigger } => render_create_trigger(trigger),
             TriggerOperation::Drop { identifier } => {
                 vec![render_drop_trigger(identifier)]
             }
             TriggerOperation::Replace { new_trigger, .. } => {
                 // For replace, we drop and recreate
-                vec![
-                    render_drop_trigger(&TriggerIdentifier::from_trigger(new_trigger)),
-                    render_create_trigger(new_trigger),
-                ]
+                let mut statements = vec![render_drop_trigger(&TriggerIdentifier::from_trigger(
+                    new_trigger,
+                ))];
+                statements.extend(render_create_trigger(new_trigger));
+                statements
+            }
+            TriggerOperation::SetState { identifier, state } => {
+                vec![render_set_state(identifier, *state)]
             }
         }
     }
@@ -31,7 +33,8 @@ impl SqlRenderer for TriggerOperation {
                 table: trigger.table_name.clone(),
                 name: trigger.name.clone(),
             },
-            TriggerOperation::Drop { identifier } => DbObjectId::Trigger {
+            TriggerOperation::Drop { identifier }
+            | TriggerOperation::SetState { identifier, .. } => DbObjectId::Trigger {
                 schema: identifier.schema.clone(),
                 table: identifier.table.clone(),
                 name: identifier.name.clone(),
@@ -45,12 +48,32 @@ impl SqlRenderer for TriggerOperation {
     }
 }
 
-fn render_create_trigger(trigger: &Trigger) -> RenderedSql {
+fn render_create_trigger(trigger: &Trigger) -> Vec<RenderedSql> {
     // Use the complete trigger definition from pg_get_triggerdef()
     // This is more reliable than reconstructing from individual fields
     // Note: pg_get_triggerdef() does NOT include a trailing semicolon
     let sql = format!("{};", trigger.definition);
-    RenderedSql::new(sql)
+    let mut statements = vec![RenderedSql::new(sql)];
+    if trigger.state != TriggerState::Enabled {
+        let identifier = TriggerIdentifier::from_trigger(trigger);
+        statements.push(render_set_state(&identifier, trigger.state));
+    }
+    statements
+}
+
+fn render_set_state(identifier: &TriggerIdentifier, state: TriggerState) -> RenderedSql {
+    RenderedSql::new(format!(
+        "ALTER TABLE {}.{} {} TRIGGER {};",
+        quote_ident(&identifier.schema),
+        quote_ident(&identifier.table),
+        match state {
+            TriggerState::Enabled => "ENABLE",
+            TriggerState::Disabled => "DISABLE",
+            TriggerState::Replica => "ENABLE REPLICA",
+            TriggerState::Always => "ENABLE ALWAYS",
+        },
+        quote_ident(&identifier.name)
+    ))
 }
 
 fn render_drop_trigger(identifier: &TriggerIdentifier) -> RenderedSql {
@@ -89,13 +112,16 @@ mod tests {
                 },
             ],
             definition: "CREATE TRIGGER update_timestamp BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()".to_string(),
+            state: Default::default(),
         }
     }
 
     #[test]
     fn test_render_create_trigger() {
         let trigger = create_test_trigger();
-        let rendered = render_create_trigger(&trigger);
+        let [rendered] = &render_create_trigger(&trigger)[..] else {
+            panic!("expected one statement");
+        };
 
         // Should render the complete definition with trailing semicolon
         assert_eq!(rendered.sql, format!("{};", trigger.definition));
@@ -119,7 +145,9 @@ mod tests {
         let mut trigger = create_test_trigger();
         trigger.definition = "CREATE TRIGGER update_timestamp BEFORE INSERT OR DELETE OR UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()".to_string();
 
-        let rendered = render_create_trigger(&trigger);
+        let [rendered] = &render_create_trigger(&trigger)[..] else {
+            panic!("expected one statement");
+        };
         assert_eq!(rendered.sql, format!("{};", trigger.definition));
         assert!(rendered.sql.ends_with(';'));
     }
@@ -129,7 +157,9 @@ mod tests {
         let mut trigger = create_test_trigger();
         trigger.definition = "CREATE TRIGGER update_timestamp BEFORE UPDATE ON public.users FOR EACH ROW WHEN ((new.status <> old.status)) EXECUTE FUNCTION public.set_updated_at()".to_string();
 
-        let rendered = render_create_trigger(&trigger);
+        let [rendered] = &render_create_trigger(&trigger)[..] else {
+            panic!("expected one statement");
+        };
         assert_eq!(rendered.sql, format!("{};", trigger.definition));
         assert!(rendered.sql.ends_with(';'));
     }
@@ -139,7 +169,9 @@ mod tests {
         let mut trigger = create_test_trigger();
         trigger.definition = "CREATE TRIGGER update_timestamp BEFORE UPDATE OF name, email ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()".to_string();
 
-        let rendered = render_create_trigger(&trigger);
+        let [rendered] = &render_create_trigger(&trigger)[..] else {
+            panic!("expected one statement");
+        };
         assert_eq!(rendered.sql, format!("{};", trigger.definition));
         assert!(rendered.sql.ends_with(';'));
     }

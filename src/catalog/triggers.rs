@@ -4,6 +4,31 @@
 //! Loading lives in `catalog::raw::trigger`.
 
 use crate::catalog::{DependsOn, id::DbObjectId};
+use anyhow::{Result, bail};
+
+/// When a trigger fires, by `session_replication_role`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TriggerState {
+    /// Unless the session is applying replicated changes.
+    #[default]
+    Enabled,
+    Disabled,
+    /// Only when the session is applying replicated changes.
+    Replica,
+    Always,
+}
+
+impl TriggerState {
+    pub(crate) fn from_tgenabled(tgenabled: &str) -> Result<Self> {
+        match tgenabled {
+            "O" => Ok(Self::Enabled),
+            "D" => Ok(Self::Disabled),
+            "R" => Ok(Self::Replica),
+            "A" => Ok(Self::Always),
+            other => bail!("Unknown trigger state: {other}"),
+        }
+    }
+}
 
 /// Represents a PostgreSQL trigger
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +45,8 @@ pub struct Trigger {
     /// Complete trigger definition from pg_get_triggerdef()
     /// This is the authoritative source for trigger recreation
     pub definition: String,
+    /// Not part of the definition: `ALTER TABLE` sets it.
+    pub state: TriggerState,
 }
 
 impl DependsOn for Trigger {
