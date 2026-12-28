@@ -296,9 +296,9 @@ pub(super) fn key_column(
     }
 }
 
-/// The `WITH (...)` options of an index, from the `key=value` strings
+/// The `WITH (...)` options of an index or a table, from the `key=value` strings
 /// `pg_class.reloptions` stores.
-fn storage_parameters(reloptions: &Option<Vec<String>>) -> Vec<(String, String)> {
+pub(super) fn storage_parameters(reloptions: &Option<Vec<String>>) -> Vec<(String, String)> {
     reloptions
         .iter()
         .flatten()

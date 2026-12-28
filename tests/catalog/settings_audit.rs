@@ -102,12 +102,10 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_class",
         of: "tables",
-        loaded: "oid relname relnamespace relkind relacl relrowsecurity relforcerowsecurity",
+        loaded: "oid relname relnamespace relkind relacl relrowsecurity relforcerowsecurity \
+                 relpersistence reloptions",
         printed: "",
-        left_out: &[(
-            "relpersistence reloptions reltablespace relam relreplident",
-            UNSUPPORTED,
-        )],
+        left_out: &[("reltablespace relam relreplident", UNSUPPORTED)],
     },
     Rows {
         catalog: "pg_class",

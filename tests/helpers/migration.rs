@@ -53,6 +53,14 @@ async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
                WHERE t.oid >= 16384 AND t.relkind = 'r'
                  AND a.attnum > 0 AND NOT a.attisdropped
               UNION ALL
+              SELECT format('%s: %s', relname, relpersistence)
+                FROM pg_class WHERE oid >= 16384 AND relkind = 'r'
+              UNION ALL
+              SELECT format('%s%s: %s', t.relname, CASE WHEN o.oid <> t.oid THEN ' toast' END, option)
+                FROM pg_class t JOIN pg_class o ON o.oid IN (t.oid, t.reltoastrelid),
+                     unnest(o.reloptions) AS option
+               WHERE t.oid >= 16384 AND t.relkind = 'r'
+              UNION ALL
               SELECT format('%s: %s', extname, extnamespace::regnamespace) FROM pg_extension
               UNION ALL
               SELECT format('%s: %s = %s', v.relname, o.option_name,

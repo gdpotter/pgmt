@@ -2,7 +2,8 @@
 
 use super::OperationKind;
 use crate::catalog::collation::CollationRef;
-use crate::catalog::table::{Column, IdentityKind, PrimaryKey};
+use crate::catalog::table::{Column, IdentityKind, PrimaryKey, TableSettings};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub enum TableOperation {
@@ -11,6 +12,7 @@ pub enum TableOperation {
         name: String,
         columns: Vec<Column>,
         primary_key: Option<PrimaryKey>,
+        settings: TableSettings,
     },
     Drop {
         schema: String,
@@ -88,6 +90,10 @@ pub enum ColumnAction {
     DisableRls,
     ForceRls,
     NoForceRls,
+    /// `SET UNLOGGED`, or `SET LOGGED` for `false`.
+    SetUnlogged(bool),
+    SetStorageParameters(BTreeMap<String, String>),
+    ResetStorageParameters(Vec<String>),
 }
 
 impl ColumnAction {
@@ -109,7 +115,13 @@ impl ColumnAction {
             Self::AddPrimaryKey { constraint } | Self::DropPrimaryKey { constraint } => {
                 constraint.key.columns.iter().map(String::as_str).collect()
             }
-            Self::EnableRls | Self::DisableRls | Self::ForceRls | Self::NoForceRls => vec![],
+            Self::EnableRls
+            | Self::DisableRls
+            | Self::ForceRls
+            | Self::NoForceRls
+            | Self::SetUnlogged(_)
+            | Self::SetStorageParameters(_)
+            | Self::ResetStorageParameters(_) => vec![],
         }
     }
 }

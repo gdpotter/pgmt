@@ -4,6 +4,7 @@ use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{ColumnAction, TableOperation};
 use crate::render::collation::collate_clause;
 use crate::render::sql::constraint::render_key;
+use crate::render::sql::index::render_storage_parameters;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
 
 impl SqlRenderer for TableOperation {
@@ -14,9 +15,10 @@ impl SqlRenderer for TableOperation {
                 name,
                 columns,
                 primary_key,
+                settings,
             } => {
                 // Create a temporary Table struct to use with shared rendering
-                let table = crate::catalog::table::Table::new(
+                let mut table = crate::catalog::table::Table::new(
                     schema.clone(),
                     name.clone(),
                     columns.clone(),
@@ -24,6 +26,7 @@ impl SqlRenderer for TableOperation {
                     None,   // comment
                     vec![], // dependencies
                 );
+                table.settings = settings.clone();
 
                 vec![RenderedSql {
                     sql: crate::render::sql::render_create_table(&table),
@@ -227,6 +230,24 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
         },
+        ColumnAction::SetUnlogged(unlogged) => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} SET {};",
+            quote_ident(schema),
+            quote_ident(table),
+            if *unlogged { "UNLOGGED" } else { "LOGGED" }
+        )),
+        ColumnAction::SetStorageParameters(parameters) => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} SET ({});",
+            quote_ident(schema),
+            quote_ident(table),
+            render_storage_parameters(parameters)
+        )),
+        ColumnAction::ResetStorageParameters(names) => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} RESET ({});",
+            quote_ident(schema),
+            quote_ident(table),
+            names.join(", ")
+        )),
         ColumnAction::EnableRls => RenderedSql {
             sql: format!(
                 "ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY;",
@@ -311,6 +332,7 @@ mod tests {
             schema: "public".to_string(),
             name: "users".to_string(),
             columns,
+            settings: Default::default(),
             primary_key: Some(PrimaryKey {
                 name: "users_pkey".to_string(),
                 key: Key {
@@ -533,6 +555,7 @@ mod tests {
             schema: "s".to_string(),
             name: "t".to_string(),
             columns: vec![],
+            settings: Default::default(),
             primary_key: None,
         };
         let drop = TableOperation::Drop {
@@ -572,6 +595,7 @@ mod tests {
             schema: "app".to_string(),
             name: "mytable".to_string(),
             columns: vec![],
+            settings: Default::default(),
             primary_key: None,
         };
         assert_eq!(

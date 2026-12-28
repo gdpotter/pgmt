@@ -659,6 +659,7 @@ mod tests {
             schema: "public".to_string(),
             name: "users".to_string(),
             columns: vec![],
+            settings: Default::default(),
             primary_key: None,
         });
         let owned_by_step = MigrationStep::Sequence(SequenceOperation::AlterOwnership {
@@ -703,6 +704,7 @@ mod tests {
             schema: schema.to_string(),
             name: name.to_string(),
             columns: vec![],
+            settings: Default::default(),
             primary_key: None,
         })
     }

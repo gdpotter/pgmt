@@ -40,6 +40,63 @@ const TABLES: &[&str] = &[
 ];
 
 #[tokio::test]
+async fn test_table_settings() -> Result<()> {
+    migrate_through(
+        &[],
+        &[
+            "CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text)",
+            "CREATE UNLOGGED TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text)",
+            "CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text)
+               WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.01)",
+            "CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text)
+               WITH (fillfactor = 80, autovacuum_enabled = off, log_autovacuum_min_duration = -1,
+                     toast.autovacuum_enabled = false, toast.vacuum_truncate)",
+            "CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text)
+               WITH (toast.autovacuum_enabled = true)",
+        ],
+    )
+    .await
+}
+
+/// PostgreSQL refuses a foreign key from a logged table to an unlogged one, so
+/// the order of the changes depends on their direction.
+#[tokio::test]
+async fn test_tables_with_foreign_keys_become_unlogged_and_logged() -> Result<()> {
+    let tables = |kind: &str| {
+        [
+            format!("CREATE {kind} TABLE a (id int PRIMARY KEY, parent int REFERENCES a)"),
+            format!("CREATE {kind} TABLE c (id int PRIMARY KEY, a int REFERENCES a)"),
+            format!("CREATE {kind} TABLE b (id int PRIMARY KEY, c int REFERENCES c)"),
+        ]
+    };
+    let [logged, unlogged] = [tables(""), tables("UNLOGGED")];
+    let logged = logged.each_ref().map(String::as_str);
+    let unlogged = unlogged.each_ref().map(String::as_str);
+    let helper = MigrationTestHelper::new().await;
+    migrate(&helper, &[], &logged, &unlogged).await?;
+    migrate(&helper, &[], &unlogged, &logged).await?;
+
+    // The key itself changes too, in each way.
+    let without_key = [logged[0], "CREATE TABLE c (id int PRIMARY KEY, a int)"];
+    let other_key = [
+        unlogged[0],
+        "CREATE UNLOGGED TABLE c (id int PRIMARY KEY, a int REFERENCES a ON DELETE CASCADE)",
+    ];
+    let only_referenced = [unlogged[0], without_key[1]];
+    for (from, to) in [
+        (&logged[..2], &other_key[..]),
+        (&other_key, &logged[..2]),
+        (&without_key, &unlogged[..2]),
+        (&unlogged[..2], &without_key),
+        (&logged[..2], &only_referenced),
+        (&only_referenced, &logged[..2]),
+    ] {
+        migrate(&helper, &[], from, to).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_unique_constraint_settings() -> Result<()> {
     let mut alternatives = vec![
         "ALTER TABLE child ADD CONSTRAINT k UNIQUE (a)",

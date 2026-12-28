@@ -31,6 +31,7 @@ async fn test_create_table_migration() -> Result<()> {
                         name,
                         columns,
                         primary_key,
+                        ..
                     }) => {
                         assert_eq!(schema, "test_schema");
                         assert_eq!(name, "users");

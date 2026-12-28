@@ -7,6 +7,17 @@ use crate::catalog::index::{Index, IndexColumn};
 use crate::render::collation::collate_clause;
 use crate::render::quote_ident;
 
+/// What goes inside `WITH (...)` or `SET (...)`.
+pub fn render_storage_parameters<'a>(
+    parameters: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> String {
+    let parameters: Vec<String> = parameters
+        .into_iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    parameters.join(", ")
+}
+
 /// A key column of an index or an exclusion constraint.
 pub(super) fn render_index_column(col: &IndexColumn) -> String {
     let mut spec = col.expression.clone();
@@ -95,14 +106,10 @@ pub fn render_create_index(index: &Index) -> String {
 
     // WITH storage parameters
     if !index.storage_parameters.is_empty() {
-        sql.push_str(" WITH (");
-        let param_specs: Vec<String> = index
-            .storage_parameters
-            .iter()
-            .map(|(key, value)| format!("{} = {}", key, value))
-            .collect();
-        sql.push_str(&param_specs.join(", "));
-        sql.push(')');
+        sql.push_str(&format!(
+            " WITH ({})",
+            render_storage_parameters(index.storage_parameters.iter().map(|(k, v)| (k, v)))
+        ));
     }
 
     // TABLESPACE

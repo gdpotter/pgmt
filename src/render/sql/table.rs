@@ -7,6 +7,7 @@ use crate::catalog::table::Table;
 use crate::render::collation::collate_clause;
 use crate::render::quote_ident;
 use crate::render::sql::constraint::render_key;
+use crate::render::sql::index::render_storage_parameters;
 
 /// Render a complete CREATE TABLE statement for the given table.
 ///
@@ -21,7 +22,11 @@ pub fn render_create_table(table: &Table) -> String {
     let mut sql = String::new();
 
     // CREATE TABLE schema.name
-    sql.push_str("CREATE TABLE ");
+    sql.push_str(if table.settings.unlogged {
+        "CREATE UNLOGGED TABLE "
+    } else {
+        "CREATE TABLE "
+    });
     sql.push_str(&format!(
         "{}.{}",
         quote_ident(&table.schema),
@@ -79,7 +84,14 @@ pub fn render_create_table(table: &Table) -> String {
 
     // Join all definitions
     sql.push_str(&column_definitions.join(",\n"));
-    sql.push_str("\n);");
+    sql.push_str("\n)");
+    if !table.settings.storage_parameters.is_empty() {
+        sql.push_str(&format!(
+            " WITH ({})",
+            render_storage_parameters(&table.settings.storage_parameters)
+        ));
+    }
+    sql.push(';');
 
     sql
 }

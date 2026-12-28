@@ -7,6 +7,7 @@
 use super::collation::CollationRef;
 use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct Column {
@@ -108,12 +109,22 @@ pub struct PrimaryKey {
     pub comment: Option<String>,
 }
 
+/// What `CREATE TABLE` sets besides the columns and constraints.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableSettings {
+    pub unlogged: bool,
+    /// The `WITH (...)` options. The name of one for the TOAST table starts with
+    /// `toast.`.
+    pub storage_parameters: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Table {
     pub schema: String,
     pub name: String,
     pub columns: Vec<Column>,
     pub primary_key: Option<PrimaryKey>,
+    pub settings: TableSettings,
     pub comment: Option<String>,
 
     /// Row-level security is enabled on this table
@@ -173,6 +184,7 @@ impl Table {
             name,
             columns,
             primary_key,
+            settings: TableSettings::default(),
             comment,
             rls_enabled: false,
             rls_forced: false,
@@ -266,6 +278,7 @@ mod tests {
                 name: table_name,
                 columns,
                 primary_key,
+                ..
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(table_name, "users");
@@ -298,6 +311,7 @@ mod tests {
                 name: table_name,
                 columns,
                 primary_key,
+                ..
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(table_name, "logs");
@@ -467,6 +481,7 @@ mod tests {
                 name: table_name,
                 columns: _,
                 primary_key,
+                ..
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(table_name, "order_items");

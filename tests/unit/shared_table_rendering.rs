@@ -87,6 +87,7 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
         schema: table.schema.clone(),
         name: table.name.clone(),
         columns: table.columns.clone(),
+        settings: Default::default(),
         primary_key: table.primary_key.clone(),
     };
 
@@ -166,6 +167,7 @@ fn test_shared_table_rendering_simple() -> Result<()> {
         schema: table.schema.clone(),
         name: table.name.clone(),
         columns: table.columns.clone(),
+        settings: Default::default(),
         primary_key: None,
     };
     let diff_operation_sql = &table_operation.to_sql()[0].sql;
@@ -233,6 +235,7 @@ fn test_shared_table_rendering_compound_key() -> Result<()> {
         schema: table.schema.clone(),
         name: table.name.clone(),
         columns: table.columns.clone(),
+        settings: Default::default(),
         primary_key: table.primary_key.clone(),
     };
     let diff_operation_sql = &table_operation.to_sql()[0].sql;

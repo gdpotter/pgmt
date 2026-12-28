@@ -1,6 +1,7 @@
-use crate::catalog::table::Table;
+use crate::catalog::table::{Table, TableSettings};
 use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
 use crate::diff::{columns, diff_list};
+use std::collections::BTreeMap;
 
 pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
     match (old, new) {
@@ -10,6 +11,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 name: n.name.clone(),
                 columns: n.columns.clone(),
                 primary_key: n.primary_key.clone(),
+                settings: n.settings.clone(),
             })];
 
             // Add RLS settings if enabled
@@ -93,6 +95,8 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 }
             }
 
+            actions.extend(diff_settings(&o.settings, &n.settings));
+
             let mut steps = Vec::new();
 
             if !actions.is_empty() {
@@ -107,4 +111,33 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
         }
         _ => Vec::new(),
     }
+}
+
+fn diff_settings(old: &TableSettings, new: &TableSettings) -> Vec<ColumnAction> {
+    let TableSettings {
+        unlogged,
+        storage_parameters,
+    } = new;
+    let mut actions = Vec::new();
+    if old.unlogged != *unlogged {
+        actions.push(ColumnAction::SetUnlogged(*unlogged));
+    }
+    let removed: Vec<String> = old
+        .storage_parameters
+        .keys()
+        .filter(|name| !storage_parameters.contains_key(*name))
+        .cloned()
+        .collect();
+    if !removed.is_empty() {
+        actions.push(ColumnAction::ResetStorageParameters(removed));
+    }
+    let changed: BTreeMap<String, String> = storage_parameters
+        .iter()
+        .filter(|(name, value)| old.storage_parameters.get(*name) != Some(*value))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    if !changed.is_empty() {
+        actions.push(ColumnAction::SetStorageParameters(changed));
+    }
+    actions
 }

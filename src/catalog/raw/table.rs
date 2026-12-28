@@ -13,12 +13,15 @@ use tracing::info;
 
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::index::storage_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::constraint::{Deferral, Key};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::table::{Column, Generated, GeneratedStorage, IdentityKind, PrimaryKey, Table};
+use crate::catalog::table::{
+    Column, Generated, GeneratedStorage, IdentityKind, PrimaryKey, Table, TableSettings,
+};
 use crate::render::quote_ident;
 
 /// One `pg_class` row of `relkind = 'r'`, before names are resolved and OIDs are
@@ -30,6 +33,11 @@ pub struct RawTable {
     pub name: String,
     pub rls_enabled: bool,
     pub rls_forced: bool,
+    /// `pg_class.relpersistence`: 'p' permanent, 'u' unlogged.
+    pub persistence: String,
+    pub reloptions: Option<Vec<String>>,
+    /// The `reloptions` of the TOAST table.
+    pub toast_reloptions: Option<Vec<String>>,
 }
 
 /// One `pg_attribute` row of a table, with its default/generation expression.
@@ -244,6 +252,17 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         );
         table.rls_enabled = row.rls_enabled;
         table.rls_forced = row.rls_forced;
+        table.settings = TableSettings {
+            unlogged: row.persistence == "u",
+            storage_parameters: storage_parameters(&row.reloptions)
+                .into_iter()
+                .chain(
+                    storage_parameters(&row.toast_reloptions)
+                        .into_iter()
+                        .map(|(name, value)| (format!("toast.{name}"), value)),
+                )
+                .collect(),
+        };
 
         kept.insert(row.oid.0, converted.objects.len());
         converted.objects.push(ConvertedTable {
@@ -382,8 +401,12 @@ async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
             c.relnamespace AS "namespace!",
             c.relname AS "name!",
             c.relrowsecurity AS "rls_enabled!",
-            c.relforcerowsecurity AS "rls_forced!"
+            c.relforcerowsecurity AS "rls_forced!",
+            c.relpersistence::text AS "persistence!",
+            c.reloptions AS "reloptions?",
+            toast.reloptions AS "toast_reloptions?"
         FROM pg_class c
+        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid
         WHERE c.relkind = 'r'
         ORDER BY c.oid
         "#
@@ -399,6 +422,9 @@ async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
             name: row.name,
             rls_enabled: row.rls_enabled,
             rls_forced: row.rls_forced,
+            persistence: row.persistence,
+            reloptions: row.reloptions,
+            toast_reloptions: row.toast_reloptions,
         })
         .collect())
 }

@@ -13,6 +13,7 @@
 //! provides or requires from the new one.
 
 use crate::catalog::Catalog;
+use crate::catalog::constraint::ConstraintType;
 use crate::catalog::domain::Domain;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, Table};
@@ -354,7 +355,39 @@ impl<'a> AlteredTable<'a> {
             | ColumnAction::EnableRls
             | ColumnAction::DisableRls
             | ColumnAction::ForceRls
-            | ColumnAction::NoForceRls => {}
+            | ColumnAction::NoForceRls
+            | ColumnAction::SetStorageParameters(_)
+            | ColumnAction::ResetStorageParameters(_) => {}
+            ColumnAction::SetUnlogged(unlogged) => self.set_unlogged(*unlogged, effects),
+        }
+    }
+
+    /// PostgreSQL refuses a foreign key from a logged table to an unlogged one.
+    /// So of two tables that change, the one with the key becomes unlogged
+    /// first, and logged last. A key the plan drops goes before the last change,
+    /// and one it adds comes after both.
+    fn set_unlogged(&self, unlogged: bool, effects: &mut Effects) {
+        for constraint in self.old.constraints.iter().chain(&self.new.constraints) {
+            let ConstraintType::ForeignKey {
+                referenced_schema,
+                referenced_table,
+                ..
+            } = &constraint.constraint_type
+            else {
+                continue;
+            };
+            let is = |schema: &str, name: &str| matches!(&self.id, DbObjectId::Table { schema: s, name: n } if s == schema && n == name);
+            let has_key = is(&constraint.schema, &constraint.table_name);
+            let is_referenced = is(referenced_schema, referenced_table);
+            if !has_key && !is_referenced {
+                continue;
+            }
+            let key = AttrTarget::object(constraint.id());
+            let is_last = if unlogged { is_referenced } else { has_key };
+            if is_last {
+                effects.provides.insert(key.clone());
+            }
+            effects.destroys.insert(key);
         }
     }
 }
