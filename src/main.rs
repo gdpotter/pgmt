@@ -1,29 +1,10 @@
-mod baseline;
-mod catalog;
-mod commands;
-mod config;
-mod constants;
-mod db;
-mod diff;
-mod docker;
-mod migrate;
-mod migration;
-mod migration_tracking;
-mod modules;
-mod progress;
-mod prompts;
-mod render;
-mod schema_generator;
-mod schema_loader;
-mod schema_ops;
-mod validation;
-mod validation_output;
-
-use crate::commands::apply::ExecutionMode;
-use crate::commands::diff_output::DiffFormat;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use dotenvy::dotenv;
+use pgmt::commands::apply::ExecutionMode;
+use pgmt::commands::diff_output::DiffFormat;
+use pgmt::{commands, config, db, docker, modules, validation_output};
+use std::process::ExitCode;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
 
@@ -351,7 +332,7 @@ pub enum DebugOutputFormat {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     dotenv().ok();
     let cli = Cli::parse();
     initialize_logging(&cli);
@@ -359,7 +340,7 @@ async fn main() -> Result<()> {
         result = run_main(cli) => result,
         _ = wait_for_shutdown_signal() => {
             info!("Received shutdown signal, cleaning up...");
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
     };
 
@@ -429,9 +410,11 @@ fn initialize_logging(cli: &Cli) {
         .init();
 }
 
-async fn run_main(cli: Cli) -> Result<()> {
+/// Run the command, and say what to exit with. Only `main` exits, once it has
+/// cleaned up the containers and branches the command started.
+async fn run_main(cli: Cli) -> Result<ExitCode> {
     match &cli.command {
-        Commands::Init(args) => commands::cmd_init_with_args(args).await,
+        Commands::Init(args) => commands::cmd_init_with_args(args).await?,
         _ => {
             let (file_config, root_dir) = config::load_config(&cli.config_file)?;
 
@@ -472,12 +455,8 @@ async fn run_main(cli: Cli) -> Result<()> {
                             .await?
                     };
 
-                    // Return appropriate exit code based on outcome
-                    match outcome {
-                        ApplyOutcome::DestructiveRequired => {
-                            std::process::exit(2);
-                        }
-                        _ => Ok(()),
+                    if outcome == ApplyOutcome::DestructiveRequired {
+                        return Ok(ExitCode::from(2));
                     }
                 }
                 Commands::Migrate { command } => match command {
@@ -494,8 +473,13 @@ async fn run_main(cli: Cli) -> Result<()> {
                         };
 
                         info!("Checking target database for drift");
-                        commands::cmd_migrate_diff(&config, &root_dir, diff_args, &target, &shadow)
-                            .await
+                        if commands::cmd_migrate_diff(
+                            &config, &root_dir, diff_args, &target, &shadow,
+                        )
+                        .await?
+                        {
+                            return Ok(ExitCode::FAILURE);
+                        }
                     }
                     MigrateCommands::New {
                         description,
@@ -517,7 +501,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                             *empty,
                             &shadow,
                         )
-                        .await
+                        .await?
                     }
                     MigrateCommands::Update {
                         migration_version,
@@ -535,13 +519,13 @@ async fn run_main(cli: Cli) -> Result<()> {
                             commands::cmd_migrate_update_specific(
                                 &config, &root_dir, version, *backup, *dry_run, &shadow,
                             )
-                            .await
+                            .await?
                         } else {
                             info!("Updating latest migration");
                             commands::cmd_migrate_update_with_options(
                                 &config, &root_dir, *dry_run, &shadow,
                             )
-                            .await
+                            .await?
                         }
                     }
                     MigrateCommands::Apply {
@@ -559,7 +543,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                         commands::cmd_migrate_apply(
                             &config, &root_dir, &target, *dry_run, selection,
                         )
-                        .await
+                        .await?
                     }
                     MigrateCommands::Provision {
                         target,
@@ -576,7 +560,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                         commands::cmd_migrate_provision(
                             &config, &root_dir, &target, *dry_run, selection,
                         )
-                        .await
+                        .await?
                     }
                     MigrateCommands::Status { target, dev } => {
                         let config = config::ConfigBuilder::new()
@@ -597,7 +581,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                         };
 
                         info!("Checking migration status");
-                        commands::cmd_migrate_status(&config, &root_dir, label, &url).await
+                        commands::cmd_migrate_status(&config, &root_dir, label, &url).await?
                     }
                     MigrateCommands::Validate {
                         shadow,
@@ -626,7 +610,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                             &validation_options,
                             &shadow,
                         )
-                        .await
+                        .await?
                     }
                     MigrateCommands::Baseline(args) => {
                         let config = config::ConfigBuilder::new()
@@ -636,7 +620,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                         match &args.command {
                             Some(MigrateBaselineSubcommands::List) => {
                                 info!("Listing existing baselines");
-                                commands::cmd_baseline_list(&config, &root_dir).await
+                                commands::cmd_baseline_list(&config, &root_dir).await?
                             }
                             None => {
                                 let shadow = args.shadow.resolve(&file_config)?;
@@ -649,7 +633,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                                     args.dry_run,
                                     &shadow,
                                 )
-                                .await
+                                .await?
                             }
                         }
                     }
@@ -676,7 +660,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                             verb,
                             args.baseline,
                         )
-                        .await
+                        .await?
                     }
                 },
                 Commands::Diff(args) => {
@@ -692,7 +676,9 @@ async fn run_main(cli: Cli) -> Result<()> {
                     };
 
                     info!("Comparing schema files with dev database");
-                    commands::cmd_diff(&config, &root_dir, diff_args, &dev, &shadow).await
+                    if commands::cmd_diff(&config, &root_dir, diff_args, &dev, &shadow).await? {
+                        return Ok(ExitCode::FAILURE);
+                    }
                 }
                 Commands::Validate(args) => {
                     let config = config::ConfigBuilder::new()
@@ -702,7 +688,7 @@ async fn run_main(cli: Cli) -> Result<()> {
                     let shadow = args.shadow.resolve(&file_config)?;
 
                     info!("Validating schema consistency");
-                    commands::cmd_validate(&config, &root_dir, &dev, &shadow).await
+                    commands::cmd_validate(&config, &root_dir, &dev, &shadow).await?
                 }
                 Commands::Config { command } => {
                     match &command {
@@ -714,14 +700,14 @@ async fn run_main(cli: Cli) -> Result<()> {
                                 .resolve()?;
 
                             info!("Managing configuration");
-                            commands::cmd_config(&config, &file_config, command.clone()).await
+                            commands::cmd_config(&config, &file_config, command.clone()).await?
                         }
                         None => {
                             // Just show help for config command
                             let config = config::ConfigBuilder::new()
                                 .with_file(file_config.clone())
                                 .resolve()?;
-                            commands::cmd_config(&config, &file_config, None).await
+                            commands::cmd_config(&config, &file_config, None).await?
                         }
                     }
                 }
@@ -748,10 +734,11 @@ async fn run_main(cli: Cli) -> Result<()> {
                             object.as_deref(),
                             &shadow,
                         )
-                        .await
+                        .await?
                     }
                 },
             }
         }
     }
+    Ok(ExitCode::SUCCESS)
 }

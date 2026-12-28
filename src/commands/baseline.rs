@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::diff::operations::SqlRenderer;
 use crate::migration::{discover_baselines, discover_migrations, replay_history_for_checkpoint};
 use crate::modules::{ModulePartition, render_sectioned_migration, sectionize_steps};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::fs;
 use tracing::debug;
 
@@ -188,13 +188,12 @@ pub async fn cmd_migrate_baseline(
             })
             .await;
         if let Err(validation_error) = validation_result {
-            eprintln!("Baseline validation failed\n");
-            eprintln!("{:#}", validation_error);
-            eprintln!();
-            eprintln!("To fix: Add `-- require:` headers to ensure correct file ordering.");
-            eprintln!("   Use 'pgmt debug dependencies' to analyze dependency relationships.");
-            eprintln!("   Use 'pgmt migrate baseline --force' to skip this validation.");
-            std::process::exit(1);
+            return Err(anyhow!(
+                "Baseline validation failed\n\n{validation_error:#}\n\n\
+                 To fix: Add `-- require:` headers to ensure correct file ordering.\n   \
+                 Use 'pgmt debug dependencies' to analyze dependency relationships.\n   \
+                 Use 'pgmt migrate baseline --force' to skip this validation."
+            ));
         }
 
         println!("Baseline validation passed");

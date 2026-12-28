@@ -34,16 +34,14 @@ impl Default for MigrateDiffArgs {
 /// Compares your schema files (source of truth) against the target database
 /// to detect any drift - changes that were made outside of the migration process.
 ///
-/// Exit codes:
-/// - 0: No drift detected, target matches schema
-/// - 1: Drift detected, target differs from schema
+/// Returns whether the target has drifted.
 pub async fn cmd_migrate_diff(
     config: &Config,
     root_dir: &Path,
     args: MigrateDiffArgs,
     target: &crate::config::TargetUrl,
     shadow: &crate::config::ShadowDatabase,
-) -> Result<()> {
+) -> Result<bool> {
     eprintln!("Checking target database for drift...\n");
 
     // The target catalog does not depend on the shadow work, so the two load
@@ -74,13 +72,12 @@ pub async fn cmd_migrate_diff(
         args.output_sql.as_deref(),
     )?;
 
-    // Exit with code 1 if drift detected
-    if has_differences(&ordered_steps) {
+    let drifted = has_differences(&ordered_steps);
+    if drifted {
         eprintln!("\nDrift detected! Target database differs from schema files.");
-        std::process::exit(1);
     } else {
         eprintln!("No drift detected. Target database matches schema files.");
     }
 
-    Ok(())
+    Ok(drifted)
 }

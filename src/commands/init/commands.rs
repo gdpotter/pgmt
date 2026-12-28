@@ -443,8 +443,7 @@ async fn import_catalog_from_source(
                     Ok(None)
                 }
                 1 => {
-                    println!("❌ Setup cancelled. Run 'pgmt init' again when ready.");
-                    std::process::exit(1);
+                    anyhow::bail!("Setup cancelled. Run 'pgmt init' again when ready.")
                 }
                 _ => Ok(None),
             }

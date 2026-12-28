@@ -34,14 +34,15 @@ impl Default for DiffArgs {
 /// Compare schema files against development database
 ///
 /// This shows what `pgmt apply` would do - the differences between
-/// your schema files and the current state of the dev database.
+/// your schema files and the current state of the dev database. Returns whether
+/// there are any.
 pub async fn cmd_diff(
     config: &Config,
     root_dir: &Path,
     args: DiffArgs,
     dev: &crate::config::DevUrl,
     shadow: &crate::config::ShadowDatabase,
-) -> Result<()> {
+) -> Result<bool> {
     eprintln!("Comparing schema files with dev database...\n");
 
     // The dev catalog does not depend on the shadow work, so the two load at
@@ -73,10 +74,5 @@ pub async fn cmd_diff(
         args.output_sql.as_deref(),
     )?;
 
-    // Exit with code 1 if differences found
-    if has_differences(&ordered_steps) {
-        std::process::exit(1);
-    }
-
-    Ok(())
+    Ok(has_differences(&ordered_steps))
 }

@@ -51,3 +51,7 @@ insta = "1.46.1"
 # Interactive CLI testing - better support on Unix-like systems
 [target.'cfg(not(windows))'.dev-dependencies]
 expectrl = "0.9"
+
+[lints.clippy]
+# Exiting anywhere but `main` skips the cleanup of shadow containers.
+exit = "deny"

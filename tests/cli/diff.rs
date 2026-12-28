@@ -407,3 +407,51 @@ mod diff_exit_codes {
         .await
     }
 }
+
+mod diff_cleanup {
+    use super::*;
+    use pgmt::docker::DockerManager;
+    use std::process::Command;
+
+    fn containers_named(name: &str) -> Result<String> {
+        let filter = format!("name={name}");
+        let output = Command::new("docker")
+            .args(["ps", "--all", "--quiet", "--filter", &filter])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    /// `pgmt diff` exits with 1 when it finds differences, and still removes its
+    /// shadow container.
+    #[tokio::test]
+    async fn test_differences_do_not_leave_a_container() -> Result<()> {
+        if DockerManager::new().await.is_err() {
+            println!("Skipping Docker test - Docker daemon not available");
+            return Ok(());
+        }
+        with_cli_helper(async |helper| {
+            helper.init_project()?;
+            helper.write_schema_file("users.sql", "CREATE TABLE users (id INT);")?;
+            let name = format!("pgmt_test_diff_{}", uuid::Uuid::new_v4().simple());
+            std::fs::write(
+                helper.project_root.join("pgmt.yaml"),
+                format!(
+                    "databases:\n  dev_url: {}\n  shadow:\n    docker:\n      \
+                     image: postgres:18-alpine\n      container_name: {name}\n",
+                    helper.dev_database_url
+                ),
+            )?;
+
+            helper
+                .command()
+                .args(["diff", "--verbose"])
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains(&name));
+            assert_eq!(containers_named(&name)?, "");
+            Ok(())
+        })
+        .await
+    }
+}
