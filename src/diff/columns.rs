@@ -1,4 +1,4 @@
-use crate::catalog::table::Column;
+use crate::catalog::table::{Column, GeneratedStorage};
 use crate::diff::operations::ColumnAction;
 
 /// Diff a single column
@@ -17,9 +17,13 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
         // 3) existed in both →  type, default, or not null changed?
         (Some(o), Some(n)) => {
             // PostgreSQL can't make an existing column generated, nor change its
-            // expression before version 17, so the column is dropped and added
-            // in its new form.
-            if n.generated.is_some() && o.generated != n.generated {
+            // expression before version 17, nor make a virtual one ordinary, so
+            // the column is dropped and added in its new form.
+            let was_virtual = o
+                .generated
+                .as_ref()
+                .is_some_and(|g| g.storage == GeneratedStorage::Virtual);
+            if (n.generated.is_some() || was_virtual) && o.generated != n.generated {
                 return vec![
                     ColumnAction::Drop {
                         name: o.name.clone(),

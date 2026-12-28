@@ -170,6 +170,21 @@ async fn test_view_options() -> Result<()> {
     migrate_through(TABLES, &alternatives).await
 }
 
+#[tokio::test]
+async fn test_generated_column_settings() -> Result<()> {
+    let mut alternatives = vec![
+        "CREATE TABLE t (a int, b int)",
+        "CREATE TABLE t (a int, b int DEFAULT 1)",
+        "CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a + 1) STORED)",
+        "CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a + 2) STORED)",
+    ];
+    if MigrationTestHelper::new().await.pg_major_version().await >= 18 {
+        alternatives.push("CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a + 2) VIRTUAL)");
+        alternatives.push("CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a + 3))");
+    }
+    migrate_through(&[], &alternatives).await
+}
+
 /// PostgreSQL 18 can keep the periods of a key from overlapping.
 #[tokio::test]
 async fn test_keys_with_periods() -> Result<()> {

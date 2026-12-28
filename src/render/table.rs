@@ -70,7 +70,7 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             let not_null_clause = if column.not_null { " NOT NULL" } else { "" };
 
             let generated_clause = match &column.generated {
-                Some(expr) => format!(" GENERATED ALWAYS AS ({}) STORED", expr),
+                Some(generated) => format!(" {}", generated.as_sql()),
                 None => String::new(),
             };
 

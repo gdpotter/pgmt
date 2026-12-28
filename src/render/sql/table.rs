@@ -45,8 +45,8 @@ pub fn render_create_table(table: &Table) -> String {
         ));
 
         // Generated column expression (must come before default and not null)
-        if let Some(ref generated_expr) = column.generated {
-            col_def.push_str(&format!(" GENERATED ALWAYS AS ({}) STORED", generated_expr));
+        if let Some(ref generated) = column.generated {
+            col_def.push_str(&format!(" {}", generated.as_sql()));
         }
 
         // Identity column (mutually exclusive with generated and default)
@@ -89,6 +89,7 @@ mod tests {
     use super::*;
     use crate::catalog::constraint::Key;
     use crate::catalog::table::{Column, PrimaryKey};
+    use crate::catalog::table::{Generated, GeneratedStorage};
 
     #[test]
     fn test_render_basic_table() {
@@ -342,7 +343,10 @@ mod tests {
                     data_type: "text".to_string(),
                     default: None,
                     not_null: false,
-                    generated: Some("first_name || ' ' || last_name".to_string()),
+                    generated: Some(Generated {
+                        expression: "first_name || ' ' || last_name".to_string(),
+                        storage: GeneratedStorage::Stored,
+                    }),
                     identity: None,
                     collation: None,
                     comment: None,

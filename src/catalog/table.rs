@@ -14,7 +14,7 @@ pub struct Column {
     pub data_type: String,
     pub default: Option<String>,
     pub not_null: bool,
-    pub generated: Option<String>,
+    pub generated: Option<Generated>,
     /// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`. The identity-owned
     /// sequence is internal to the column (pg_depend 'i'), not a standalone
     /// catalog object.
@@ -31,6 +31,48 @@ pub struct Column {
     /// a DEFAULT can be dropped and set again around a change to something it
     /// uses, and a type can't.
     pub expression_depends_on: Vec<DbObjectId>,
+}
+
+/// `GENERATED ALWAYS AS (expression)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Generated {
+    pub expression: String,
+    pub storage: GeneratedStorage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedStorage {
+    /// Computed when the row is written.
+    Stored,
+    /// Computed when it is read. PostgreSQL 18 added it, as the default.
+    Virtual,
+}
+
+impl GeneratedStorage {
+    fn as_sql(&self) -> &'static str {
+        match self {
+            Self::Stored => "STORED",
+            Self::Virtual => "VIRTUAL",
+        }
+    }
+
+    pub(crate) fn from_attgenerated(attgenerated: Option<&str>) -> Option<Self> {
+        match attgenerated {
+            Some("s") => Some(Self::Stored),
+            Some("v") => Some(Self::Virtual),
+            _ => None,
+        }
+    }
+}
+
+impl Generated {
+    pub fn as_sql(&self) -> String {
+        format!(
+            "GENERATED ALWAYS AS ({}) {}",
+            self.expression,
+            self.storage.as_sql()
+        )
+    }
 }
 
 /// Which identity flavor a column uses (`pg_attribute.attidentity`)

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use pgmt::catalog::constraint::Key;
-use pgmt::catalog::table::{Column, PrimaryKey, Table};
+use pgmt::catalog::table::{Column, Generated, GeneratedStorage, PrimaryKey, Table};
 use pgmt::diff::operations::SqlRenderer;
 use pgmt::diff::operations::table::TableOperation;
 use pgmt::render::sql::render_create_table;
@@ -44,7 +44,10 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
                 data_type: "text".to_string(),
                 default: None,
                 not_null: false,
-                generated: Some("first_name || ' ' || last_name".to_string()),
+                generated: Some(Generated {
+                    expression: "first_name || ' ' || last_name".to_string(),
+                    storage: GeneratedStorage::Stored,
+                }),
                 identity: None,
                 collation: None,
                 comment: None,

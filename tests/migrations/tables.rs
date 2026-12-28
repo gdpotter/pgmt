@@ -683,7 +683,7 @@ async fn test_create_table_with_generated_columns_migration() -> Result<()> {
                     assert!(full_name_col.generated.is_some(),
                         "Expected full_name column to have generated expression in CREATE TABLE step");
                     // PostgreSQL normalizes the expression format, so just check it contains the key parts
-                    let generated_expr = full_name_col.generated.as_ref().unwrap();
+                    let generated_expr = &full_name_col.generated.as_ref().unwrap().expression;
                     assert!(generated_expr.contains("first_name"), "Generated expression should contain 'first_name'");
                     assert!(generated_expr.contains("last_name"), "Generated expression should contain 'last_name'");
                     assert!(generated_expr.contains("||"), "Generated expression should contain concatenation operator");
@@ -714,7 +714,7 @@ async fn test_create_table_with_generated_columns_migration() -> Result<()> {
             let table = &final_catalog.tables[0];
             let full_name_column = table.columns.iter().find(|c| c.name == "full_name").unwrap();
             assert!(full_name_column.generated.is_some());
-            let final_generated_expr = full_name_column.generated.as_ref().unwrap();
+            let final_generated_expr = &full_name_column.generated.as_ref().unwrap().expression;
             assert!(final_generated_expr.contains("first_name"), "Final catalog generated expression should contain 'first_name'");
             assert!(final_generated_expr.contains("last_name"), "Final catalog generated expression should contain 'last_name'");
             assert!(final_generated_expr.contains("||"), "Final catalog generated expression should contain concatenation operator");

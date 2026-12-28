@@ -18,7 +18,7 @@ use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
 use crate::catalog::constraint::{Deferral, Key};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::table::{Column, IdentityKind, PrimaryKey, Table};
+use crate::catalog::table::{Column, Generated, GeneratedStorage, IdentityKind, PrimaryKey, Table};
 use crate::render::quote_ident;
 
 /// One `pg_class` row of `relkind = 'r'`, before names are resolved and OIDs are
@@ -319,21 +319,23 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             depends_on.push(collation.id());
         }
 
-        let is_stored_generated = row.attgenerated.as_deref() == Some("s");
+        let storage = GeneratedStorage::from_attgenerated(row.attgenerated.as_deref());
+        let (default, generated) = match (row.expression.clone(), storage) {
+            (Some(expression), Some(storage)) => (
+                None,
+                Some(Generated {
+                    expression,
+                    storage,
+                }),
+            ),
+            (default, _) => (default, None),
+        };
         converted.objects[idx].table.columns.push(Column {
             name: row.name.clone(),
             data_type,
-            default: if is_stored_generated {
-                None
-            } else {
-                row.expression.clone()
-            },
+            default,
             not_null: row.not_null,
-            generated: if is_stored_generated {
-                row.expression.clone()
-            } else {
-                None
-            },
+            generated,
             identity: IdentityKind::from_attidentity(row.attidentity.as_deref()),
             collation,
             comment: None,
