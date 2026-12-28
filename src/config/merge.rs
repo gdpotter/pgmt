@@ -38,7 +38,6 @@ impl Merge<ConfigInput> for ConfigInput {
             modules: self.modules.merge(other.modules),
             migration: self.migration.merge(other.migration),
             schema: self.schema.merge(other.schema),
-            docker: self.docker.merge(other.docker),
         }
     }
 }
@@ -90,8 +89,6 @@ impl ShadowDockerInput {
             environment: other.environment.or(self.environment),
             container_name: other.container_name.or(self.container_name),
             auto_cleanup: other.auto_cleanup.or(self.auto_cleanup),
-            volumes: other.volumes.or(self.volumes),
-            network: other.network.or(self.network),
         }
     }
 }

@@ -38,7 +38,6 @@ mod config_integration_tests {
             }),
             migration: None,
             schema: None,
-            docker: None,
         };
 
         // A CLI flag beats the file; absent flags fall back to the file
@@ -90,7 +89,6 @@ mod config_integration_tests {
                 objects: None,
                 migration: None,
                 schema: None,
-                docker: None,
             };
 
             let shadow = ShadowUrlArgs::default().resolve(&config_input).unwrap();
@@ -144,7 +142,6 @@ mod config_integration_tests {
             objects: None,
             migration: None,
             schema: None,
-            docker: None,
         };
 
         let shadow = ShadowUrlArgs::default().resolve(&config_input)?;
@@ -182,7 +179,6 @@ mod config_integration_tests {
             }),
             migration: None,
             schema: None,
-            docker: None,
         };
 
         let config = ConfigBuilder::new().with_file(config_input).resolve()?;
@@ -233,12 +229,9 @@ mod config_integration_tests {
         );
 
         // Verify migration defaults
-        assert_eq!(config.migration.default_mode, "safe_only");
         assert!(config.migration.validate_baseline_consistency);
 
         // Verify docker defaults
-        assert!(config.docker.auto_cleanup);
-        assert!(config.docker.check_system_identifier);
 
         Ok(())
     }
@@ -264,7 +257,6 @@ mod config_integration_tests {
             }),
             migration: None, // Use defaults
             schema: None,
-            docker: None, // Use defaults
         };
 
         let dev = DevUrlArgs::default().resolve(&partial_config)?;
@@ -277,7 +269,6 @@ mod config_integration_tests {
 
         // Defaults should be used for unspecified values
         assert_eq!(config.directories.schema, "schema");
-        assert_eq!(config.migration.default_mode, "safe_only");
 
         Ok(())
     }
@@ -305,7 +296,6 @@ objects:
     exclude_schemas: ["temp_*", "test_*"]
 
 migration:
-  default_mode: force_all
   validate_baseline_consistency: false
 "#;
 
@@ -322,7 +312,6 @@ migration:
         assert_eq!(config.directories.schema, "custom_schema/");
         assert_eq!(config.directories.migrations, "custom_migrations/");
         assert_eq!(config.objects.exclude.schemas, vec!["temp_*", "test_*"]);
-        assert_eq!(config.migration.default_mode, "force_all");
         assert!(!config.migration.validate_baseline_consistency);
 
         // Verify shadow database configuration
@@ -351,7 +340,6 @@ migration:
             objects: None,
             migration: None,
             schema: None,
-            docker: None,
         };
 
         let dev = DevUrlArgs::default().resolve(&minimal_config)?;

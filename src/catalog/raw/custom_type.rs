@@ -132,7 +132,6 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<RawCustomTypes> {
 /// Fetch types and convert them into the logical catalog, with the type's own
 /// comment and its composite attributes' comments attached through the OID
 /// index.
-#[allow(dead_code)]
 pub async fn load(conn: &mut PgConnection, shared: &SharedCatalog) -> Result<Vec<CustomType>> {
     Ok(load_with_exclusions(conn, shared)
         .await?

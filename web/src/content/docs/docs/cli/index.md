@@ -387,7 +387,6 @@ pgmt migrate validate [OPTIONS]
 --format <FORMAT>             # human | json
 --verbose                     # Detailed output
 --quiet                       # Suppress verbose output (useful with --format=json)
---ignore-migrations <NAMES>   # Comma-separated migrations to skip during validation
 --shadow-url <URL>            # Shadow database [env: PGMT_SHADOW_URL]
 ```
 

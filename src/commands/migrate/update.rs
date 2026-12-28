@@ -1,8 +1,8 @@
-use crate::commands::migrate::pipeline::{
-    BaselinePolicy, GenerationRequest, StartingState, generate,
-};
+use crate::commands::migrate::pipeline::{BaselinePolicy, GenerationRequest, generate};
 use crate::config::Config;
+use crate::migration::StartingState;
 use crate::migration::find_latest_migration;
+use crate::migration::parsing::find_migration_by_version;
 use anyhow::{Result, anyhow};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,114 +15,22 @@ const REANCHOR_HINT: &str =
 
 const NO_CHANGES_SQL: &str = "-- No changes detected\n";
 
-pub async fn cmd_migrate_update_with_options(
+/// Regenerate a migration from the current schema files: the one `version` names,
+/// or the latest. An older one than the latest is renumbered.
+pub async fn cmd_migrate_update(
     config: &Config,
     root_dir: &Path,
+    version: Option<&str>,
+    backup: bool,
     dry_run: bool,
     shadow: &crate::config::ShadowDatabase,
 ) -> Result<()> {
     if dry_run {
         println!("🔍 Dry-run mode: previewing changes without applying them");
     }
-
-    println!("Updating latest migration with current changes");
-
-    let migrations_dir = root_dir.join(&config.directories.migrations);
-    let baselines_dir = root_dir.join(&config.directories.baselines);
-    std::fs::create_dir_all(&migrations_dir)?;
-    std::fs::create_dir_all(&baselines_dir)?;
-
-    let latest_migration = find_latest_migration(&migrations_dir)?.ok_or_else(|| {
-        anyhow!(
-            "No migrations found. Use 'pgmt migrate new <description>' to create the first migration."
-        )
-    })?;
-    println!("Updating migration: {}", latest_migration.path.display());
-
-    let generated = generate(
-        config,
-        root_dir,
-        shadow,
-        GenerationRequest {
-            version: latest_migration.version,
-            // The original description is kept; only the content is rewritten.
-            description: latest_migration.description.clone(),
-            starting_state: StartingState::Before(latest_migration.version),
-            baseline: BaselinePolicy::IfManaged,
-            reanchor_hint: REANCHOR_HINT,
-            dry_run,
-            stub_migration: false,
-        },
-    )
-    .await?;
-
-    if generated.is_empty() {
-        println!("No changes detected - updating migration to be empty");
-
-        if dry_run {
-            println!(
-                "🔄 Would update: {} (now empty)",
-                latest_migration.path.display()
-            );
-            println!("🔍 Dry-run complete! No changes were made.");
-        } else {
-            std::fs::write(&latest_migration.path, NO_CHANGES_SQL)?;
-            println!(
-                "Updated migration: {} (now empty)",
-                latest_migration.path.display()
-            );
-        }
-
-        return Ok(());
-    }
-
-    match &generated.baseline {
-        Some(baseline) if dry_run => {
-            println!("🔄 Would update baseline: {}", baseline.path.display())
-        }
-        Some(baseline) => println!("Updated baseline: {}", baseline.path.display()),
-        None => println!(
-            "Skipping baseline update (baseline does not exist and create_baselines_by_default is false)"
-        ),
-    }
-
-    let migration_sql = generated
-        .migration_sql
-        .unwrap_or_else(|| NO_CHANGES_SQL.to_string());
-    if dry_run {
-        println!(
-            "📝 Preview: Generated migration content ({} chars)",
-            migration_sql.len()
-        );
-        println!("🔄 Would update: {}", latest_migration.path.display());
-        println!("\n📋 Migration preview:\n{}", migration_sql);
-        println!("🔍 Dry-run complete! No changes were made.");
-    } else {
-        std::fs::write(&latest_migration.path, &migration_sql)?;
-        println!("Updated migration: {}", latest_migration.path.display());
-        println!("Migration update complete!");
-    }
-    Ok(())
-}
-
-/// Update a specific migration with current changes (renumbers if not latest)
-pub async fn cmd_migrate_update_specific(
-    config: &Config,
-    root_dir: &Path,
-    version_str: &str,
-    backup: bool,
-    dry_run: bool,
-    shadow: &crate::config::ShadowDatabase,
-) -> Result<()> {
-    use crate::migration::parsing::find_migration_by_version;
-
-    if dry_run {
-        println!(
-            "🔍 Dry-run mode: previewing migration update for: {}",
-            version_str
-        );
-    } else {
-        println!("Updating migration: {}", version_str);
+    match version {
+        Some(version) => println!("Updating migration: {version}"),
+        None => println!("Updating latest migration with current changes"),
     }
 
     let migrations_dir = root_dir.join(&config.directories.migrations);
@@ -130,13 +38,20 @@ pub async fn cmd_migrate_update_specific(
     std::fs::create_dir_all(&migrations_dir)?;
     std::fs::create_dir_all(&baselines_dir)?;
 
-    let target_migration =
-        find_migration_by_version(&migrations_dir, version_str)?.ok_or_else(|| {
+    let latest = find_latest_migration(&migrations_dir)?;
+    let latest_version = latest.as_ref().map(|m| m.version);
+    let target_migration = match version {
+        None => latest.ok_or_else(|| {
             anyhow!(
-                "Migration '{}' not found. Use 'pgmt migrate status' to see available migrations.",
-                version_str
+                "No migrations found. Use 'pgmt migrate new <description>' to create the first migration."
             )
-        })?;
+        })?,
+        Some(version) => find_migration_by_version(&migrations_dir, version)?.ok_or_else(|| {
+            anyhow!(
+                "Migration '{version}' not found. Use 'pgmt migrate status' to see available migrations."
+            )
+        })?,
+    };
 
     println!(
         "Found migration: {} ({})",
@@ -154,9 +69,7 @@ pub async fn cmd_migrate_update_specific(
         }
     }
 
-    let is_latest = find_latest_migration(&migrations_dir)?
-        .map(|latest| latest.version == target_migration.version)
-        .unwrap_or(false);
+    let is_latest = latest_version == Some(target_migration.version);
 
     // The latest migration keeps its version; an older one is renumbered to the
     // head of the log, since its replacement has to apply after everything that

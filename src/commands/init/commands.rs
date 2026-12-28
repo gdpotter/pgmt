@@ -145,7 +145,6 @@ pub struct InitOptions {
     pub import_source: Option<ImportSource>,
     pub object_config: ObjectManagementConfig,
     pub baseline_config: BaselineCreationConfig,
-    #[allow(dead_code)]
     pub tracking_table: crate::config::types::TrackingTable,
     /// Path to roles file (None means no roles file, Some("roles.sql") means auto-detected or explicit)
     pub roles_file: Option<String>,

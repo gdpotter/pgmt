@@ -15,4 +15,4 @@ pub use new::cmd_migrate_new;
 pub use provision::cmd_migrate_provision;
 pub use resolve::{ResolveVerb, cmd_migrate_resolve};
 pub use status::{cmd_migrate_status, cmd_migrate_validate};
-pub use update::{cmd_migrate_update_specific, cmd_migrate_update_with_options};
+pub use update::cmd_migrate_update;

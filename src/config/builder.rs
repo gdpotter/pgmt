@@ -31,7 +31,6 @@ impl ConfigBuilder {
             modules: self.resolve_modules()?,
             migration: self.resolve_migration(&defaults.migration),
             schema: self.resolve_schema(&defaults.schema),
-            docker: self.resolve_docker(&defaults.docker),
         };
 
         if config.modules.is_enabled() {
@@ -189,10 +188,6 @@ impl ConfigBuilder {
             .unwrap_or_else(|| defaults.tracking_table.clone());
 
         Migration {
-            default_mode: mig_input
-                .and_then(|m| m.default_mode.as_ref())
-                .cloned()
-                .unwrap_or_else(|| defaults.default_mode.clone()),
             validate_baseline_consistency: mig_input
                 .and_then(|m| m.validate_baseline_consistency)
                 .unwrap_or(defaults.validate_baseline_consistency),
@@ -217,22 +212,6 @@ impl ConfigBuilder {
             augment_dependencies_from_files: schema_input
                 .and_then(|s| s.augment_dependencies_from_files)
                 .unwrap_or(defaults.augment_dependencies_from_files),
-            validate_file_dependencies: schema_input
-                .and_then(|s| s.validate_file_dependencies)
-                .unwrap_or(defaults.validate_file_dependencies),
-        }
-    }
-
-    fn resolve_docker(&self, defaults: &Docker) -> Docker {
-        let docker_input = self.config_input.docker.as_ref();
-
-        Docker {
-            auto_cleanup: docker_input
-                .and_then(|d| d.auto_cleanup)
-                .unwrap_or(defaults.auto_cleanup),
-            check_system_identifier: docker_input
-                .and_then(|d| d.check_system_identifier)
-                .unwrap_or(defaults.check_system_identifier),
         }
     }
 }

@@ -149,7 +149,7 @@ mod migration_reconstruction_tests {
                 .assert()
                 .success()
                 .stdout(predicate::str::contains(
-                    "Applying 1 existing migration(s) before ",
+                    "Applying 1 existing migration(s) to reconstruct state",
                 ));
 
             // Verify the updated migration includes both posts table changes and NOT users table

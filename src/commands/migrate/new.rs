@@ -1,8 +1,7 @@
-use crate::commands::migrate::pipeline::{
-    BaselinePolicy, GenerationRequest, StartingState, generate,
-};
+use crate::commands::migrate::pipeline::{BaselinePolicy, GenerationRequest, generate};
 use crate::config::Config;
 use crate::migrate::migration_filename;
+use crate::migration::StartingState;
 use crate::prompts::prompt_required_string_with_validation;
 use anyhow::Result;
 use std::path::Path;

@@ -91,7 +91,6 @@ pub struct NamespaceMap {
 
 impl NamespaceMap {
     /// A map of the given `(oid, name)` pairs.
-    #[allow(dead_code)]
     pub fn from_pairs(pairs: impl IntoIterator<Item = (Oid, String)>) -> Self {
         Self {
             by_oid: pairs.into_iter().map(|(oid, name)| (oid.0, name)).collect(),
@@ -102,13 +101,11 @@ impl NamespaceMap {
         self.by_oid.get(&oid.0).map(String::as_str)
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.by_oid.len()
     }
 
     /// Nothing calls this; a public `len` without it is a clippy lint.
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.by_oid.is_empty()
     }
@@ -136,7 +133,6 @@ impl ExtensionOwnership {
         self.owners.get(&(class, oid.0)).map(String::as_str)
     }
 
-    #[allow(dead_code)]
     pub fn is_owned(&self, class: Class, oid: Oid) -> bool {
         self.owner(class, oid).is_some()
     }
@@ -152,7 +148,6 @@ impl ExtensionOwnership {
         self.owner(Class::PgClass, parent_relation)
     }
 
-    #[allow(dead_code)]
     pub fn is_relation_subobject_owned(&self, parent_relation: Oid) -> bool {
         self.owner_of_relation_subobject(parent_relation).is_some()
     }

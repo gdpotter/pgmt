@@ -363,6 +363,16 @@ pub async fn validate_baseline_against_catalog(
     Ok(())
 }
 
+/// Which state a generated migration is a delta from.
+#[derive(Clone, Copy)]
+pub enum StartingState {
+    /// The whole log replayed: what `migrate new` appends to.
+    FullHistory,
+    /// History replayed up to, but not including, this version: what
+    /// `migrate update` rewrites on top of.
+    Before(u64),
+}
+
 /// Get the starting catalog state for migration generation: the latest
 /// baseline (or empty schema) plus every migration after it.
 ///
@@ -376,6 +386,7 @@ pub async fn validate_baseline_against_catalog(
 #[allow(clippy::too_many_arguments)]
 pub async fn get_migration_starting_state(
     shadow_pool: &PgPool,
+    state: StartingState,
     baselines_dir: &Path,
     migrations_dir: &Path,
     roles_file: &Path,
@@ -383,9 +394,16 @@ pub async fn get_migration_starting_state(
     config: &Config,
     mut attribution: Option<&mut HistoricalAttribution>,
 ) -> Result<Catalog> {
-    let all_migrations = discover_migrations(migrations_dir)?;
+    let mut migrations = discover_migrations(migrations_dir)?;
+    let baseline = match state {
+        StartingState::FullHistory => find_latest_baseline(baselines_dir)?,
+        StartingState::Before(version) => {
+            migrations.retain(|m| m.version < version);
+            find_baseline_for_version(baselines_dir, version)?
+        }
+    };
 
-    let migrations_to_replay = if let Some(baseline) = find_latest_baseline(baselines_dir)? {
+    if let Some(baseline) = baseline {
         if baseline_config.verbose {
             info!("Loading baseline: {}", baseline.path.display());
         }
@@ -397,119 +415,33 @@ pub async fn get_migration_starting_state(
             attribution.as_deref_mut(),
         )
         .await?;
-        warn_pre_baseline_migrations(&all_migrations, baseline.version);
-
-        let after_baseline: Vec<_> = all_migrations
-            .into_iter()
-            .filter(|m| m.version > baseline.version)
-            .collect();
-        if baseline_config.verbose && !after_baseline.is_empty() {
-            println!(
-                "Applying {} migration(s) after baseline",
-                after_baseline.len()
-            );
+        if matches!(state, StartingState::FullHistory) {
+            warn_pre_baseline_migrations(&migrations, baseline.version);
         }
-        after_baseline
+
+        migrations.retain(|m| m.version > baseline.version);
+        if baseline_config.verbose && !migrations.is_empty() {
+            println!("Applying {} migration(s) after baseline", migrations.len());
+        }
     } else {
         if baseline_config.verbose {
-            info!("No existing baseline found, reconstructing from existing migrations");
+            info!("No baseline found, reconstructing from existing migrations");
         }
         prepare_shadow_for_replay(shadow_pool, roles_file, config).await?;
 
-        if all_migrations.is_empty() {
+        if migrations.is_empty() {
             println!("No existing migrations found, starting from empty schema");
         } else {
             println!(
                 "Applying {} existing migration(s) to reconstruct state",
-                all_migrations.len()
+                migrations.len()
             );
         }
-        all_migrations
-    };
+    }
 
     replay_migrations(
         shadow_pool,
-        &migrations_to_replay,
-        config,
-        baseline_config.verbose,
-        attribution,
-    )
-    .await?;
-    load_managed_catalog(shadow_pool, config).await
-}
-
-/// Get the starting catalog state for updating a specific migration version:
-/// the baseline before the target version (or empty schema) plus the
-/// migrations between them.
-#[allow(clippy::too_many_arguments)]
-pub async fn get_migration_update_starting_state(
-    shadow_pool: &PgPool,
-    baselines_dir: &Path,
-    migrations_dir: &Path,
-    target_version: u64,
-    roles_file: &Path,
-    baseline_config: &BaselineConfig,
-    config: &Config,
-    mut attribution: Option<&mut HistoricalAttribution>,
-) -> Result<Catalog> {
-    let all_migrations = discover_migrations(migrations_dir)?;
-
-    let migrations_to_replay =
-        if let Some(baseline) = find_baseline_for_version(baselines_dir, target_version)? {
-            if baseline_config.verbose {
-                info!("Loading previous baseline: {}", baseline.path.display());
-            }
-            load_baseline_into_shadow_inner(
-                shadow_pool,
-                &baseline.path,
-                roles_file,
-                config,
-                attribution.as_deref_mut(),
-            )
-            .await?;
-
-            let in_range: Vec<_> = all_migrations
-                .into_iter()
-                .filter(|m| m.version > baseline.version && m.version < target_version)
-                .collect();
-            if baseline_config.verbose && !in_range.is_empty() {
-                println!(
-                    "Applying {} migration(s) between baseline and target",
-                    in_range.len()
-                );
-            }
-            in_range
-        } else {
-            if baseline_config.verbose {
-                info!(
-                    "No previous baseline found, reconstructing from migrations before {}",
-                    target_version
-                );
-            }
-            prepare_shadow_for_replay(shadow_pool, roles_file, config).await?;
-
-            let before_target: Vec<_> = all_migrations
-                .into_iter()
-                .filter(|m| m.version < target_version)
-                .collect();
-            if before_target.is_empty() {
-                println!(
-                    "No existing migrations found before {}, starting from empty schema",
-                    target_version
-                );
-            } else {
-                println!(
-                    "Applying {} existing migration(s) before {}",
-                    before_target.len(),
-                    target_version
-                );
-            }
-            before_target
-        };
-
-    replay_migrations(
-        shadow_pool,
-        &migrations_to_replay,
+        &migrations,
         config,
         baseline_config.verbose,
         attribution,

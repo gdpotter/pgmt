@@ -32,8 +32,6 @@ async fn test_docker_postgres_container() -> Result<()> {
             environment,
             container_name: Some(container_name),
             auto_cleanup: true,
-            volumes: None,
-            network: None,
         };
 
         // Start container - RAII pattern automatically cleans up when scope ends
@@ -79,8 +77,6 @@ async fn test_shadow_database_failure_includes_logs() -> Result<()> {
             environment,
             container_name: Some(container_name),
             auto_cleanup: true,
-            volumes: None,
-            network: None,
         };
 
         let result = docker_manager.start_shadow_database(&config).await;
@@ -116,8 +112,6 @@ async fn test_shadow_database_config_docker() -> Result<()> {
         environment: Some(environment),
         container_name: Some("test_container".to_string()),
         auto_cleanup: Some(false),
-        volumes: None,
-        network: None,
     };
 
     let shadow_input = ShadowDatabaseInput {
@@ -141,7 +135,6 @@ async fn test_shadow_database_config_docker() -> Result<()> {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     // Test configuration building (without actually creating containers)
@@ -190,8 +183,6 @@ async fn test_shadow_branches_from_pristine_source_on_reuse() -> Result<()> {
             environment,
             container_name: Some(container_name),
             auto_cleanup: false,
-            volumes: None,
-            network: None,
         };
 
         let url = docker_manager

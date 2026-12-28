@@ -2,27 +2,29 @@ use crate::validation::ValidationResult as CoreValidationResult;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// How `pgmt migrate validate` prints its result
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationFormat {
+    Human,
+    Json,
+}
+
 /// Options for validation output formatting
 #[derive(Debug, Clone)]
 pub struct ValidationOutputOptions {
-    /// Output format: "human" or "json"
-    pub format: String,
+    pub format: ValidationFormat,
     /// Suppress verbose output (useful with JSON)
     pub quiet: bool,
     /// Show detailed validation information
     pub verbose: bool,
-    /// Ignore specific migrations during validation
-    #[allow(dead_code)]
-    pub ignore_migrations: Vec<String>,
 }
 
 impl Default for ValidationOutputOptions {
     fn default() -> Self {
         Self {
-            format: "human".to_string(),
+            format: ValidationFormat::Human,
             quiet: false,
             verbose: false,
-            ignore_migrations: vec![],
         }
     }
 }
@@ -95,8 +97,8 @@ pub fn format_validation_output(
     unapplied_migrations: &[u64],
     baseline_info: Option<&BaselineInfo>,
 ) -> Result<String> {
-    match options.format.as_str() {
-        "json" => {
+    match options.format {
+        ValidationFormat::Json => {
             let json_output = create_json_output(
                 result,
                 applied_migrations,
@@ -105,8 +107,7 @@ pub fn format_validation_output(
             )?;
             Ok(serde_json::to_string_pretty(&json_output)?)
         }
-        "human" => Ok(format_human_output(result, options)),
-        _ => Ok(format_human_output(result, options)),
+        ValidationFormat::Human => Ok(format_human_output(result, options)),
     }
 }
 
@@ -454,10 +455,9 @@ mod tests {
         });
 
         let options = ValidationOutputOptions {
-            format: "json".to_string(),
+            format: ValidationFormat::Json,
             quiet: true,
             verbose: false,
-            ignore_migrations: vec![],
         };
 
         let output = format_validation_output(
@@ -493,10 +493,9 @@ mod tests {
         });
 
         let options = ValidationOutputOptions {
-            format: "json".to_string(),
+            format: ValidationFormat::Json,
             quiet: true,
             verbose: false,
-            ignore_migrations: vec![],
         };
 
         let output = format_validation_output(
@@ -530,10 +529,9 @@ mod tests {
         let baseline_info: Option<BaselineInfo> = None;
 
         let options = ValidationOutputOptions {
-            format: "human".to_string(),
+            format: ValidationFormat::Human,
             quiet: true,
             verbose: false,
-            ignore_migrations: vec![],
         };
 
         let output = format_validation_output(

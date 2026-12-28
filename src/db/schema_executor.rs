@@ -17,17 +17,12 @@ pub struct SqlExecutorConfig {
     pub content_truncation: usize,
     /// Type of source context for error messages
     pub source_context: SourceContextStyle,
-    /// Whether to continue on certain types of errors (reserved for future implementation)
-    #[allow(dead_code)]
-    pub continue_on_error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceContextStyle {
     File, // Display as file context
     Step, // Display as step context
-    #[allow(dead_code)]
-    Custom(String), // Custom context label
 }
 
 impl Default for SqlExecutorConfig {
@@ -35,7 +30,6 @@ impl Default for SqlExecutorConfig {
         Self {
             content_truncation: 300,
             source_context: SourceContextStyle::File,
-            continue_on_error: false,
         }
     }
 }
@@ -78,7 +72,6 @@ impl SqlExecutionError {
         let context_label = match context_style {
             SourceContextStyle::File => "schema file",
             SourceContextStyle::Step => "migration step",
-            SourceContextStyle::Custom(label) => label,
         };
 
         error_msg.push_str(&format!(
@@ -343,7 +336,6 @@ impl SchemaFileExecutor {
         let config = SqlExecutorConfig {
             content_truncation: 400,
             source_context: SourceContextStyle::File,
-            continue_on_error: false,
         };
 
         Self {

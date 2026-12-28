@@ -646,34 +646,6 @@ pub fn prompt_project_confirmation(options: &InitOptions) -> Result<bool> {
     Ok(selection == 0)
 }
 
-/// Prompt to customize directories
-/// Returns (schema_dir, migrations_dir, baselines_dir)
-#[allow(dead_code)]
-pub fn prompt_directory_customization(
-    current_schema: &str,
-    current_migrations: &str,
-    current_baselines: &str,
-) -> Result<(String, String, String)> {
-    println!("\n📁 Directory Configuration:");
-
-    let schema_dir: String = Input::new()
-        .with_prompt("Schema directory")
-        .default(current_schema.to_string())
-        .interact_text()?;
-
-    let migrations_dir: String = Input::new()
-        .with_prompt("Migrations directory")
-        .default(current_migrations.to_string())
-        .interact_text()?;
-
-    let baselines_dir: String = Input::new()
-        .with_prompt("Baselines directory")
-        .default(current_baselines.to_string())
-        .interact_text()?;
-
-    Ok((schema_dir, migrations_dir, baselines_dir))
-}
-
 /// Mask sensitive parts of database URL for display
 fn mask_sensitive_url(url: &str) -> String {
     // Handle case where URL doesn't contain ://

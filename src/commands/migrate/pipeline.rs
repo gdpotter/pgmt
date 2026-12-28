@@ -13,9 +13,8 @@ use crate::baseline::operations::{BaselineCreationRequest, create_baseline};
 use crate::config::{Config, ShadowDatabase};
 use crate::migrate::{MigrationGenerationInput, generate_migration};
 use crate::migration::{
-    BaselineConfig, generate_baseline_filename, get_migration_starting_state,
-    get_migration_update_starting_state, should_manage_baseline_for_migration,
-    validate_baseline_against_catalog,
+    BaselineConfig, StartingState, generate_baseline_filename, get_migration_starting_state,
+    should_manage_baseline_for_migration, validate_baseline_against_catalog,
 };
 use crate::modules::{
     HistoricalAttribution, evaluate_module_generation, render_generated_migration,
@@ -24,16 +23,6 @@ use crate::modules::{
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use tracing::debug;
-
-/// Which state a generated migration is a delta from.
-#[derive(Clone, Copy)]
-pub enum StartingState {
-    /// The whole log replayed: what `migrate new` appends to.
-    FullHistory,
-    /// History replayed up to, but not including, this version: what
-    /// `migrate update` rewrites on top of.
-    Before(u64),
-}
 
 /// Whether the run also regenerates the baseline paired with the migration.
 #[derive(Clone, Copy)]
@@ -126,33 +115,17 @@ pub async fn generate(
     let starting_state = request.starting_state;
     let old_catalog = shadow
         .with_fresh(|pool| async move {
-            match starting_state {
-                StartingState::FullHistory => {
-                    get_migration_starting_state(
-                        &pool,
-                        baselines,
-                        migrations,
-                        roles,
-                        cfg,
-                        config,
-                        attribution,
-                    )
-                    .await
-                }
-                StartingState::Before(version) => {
-                    get_migration_update_starting_state(
-                        &pool,
-                        baselines,
-                        migrations,
-                        version,
-                        roles,
-                        cfg,
-                        config,
-                        attribution,
-                    )
-                    .await
-                }
-            }
+            get_migration_starting_state(
+                &pool,
+                starting_state,
+                baselines,
+                migrations,
+                roles,
+                cfg,
+                config,
+                attribution,
+            )
+            .await
         })
         .await?;
 

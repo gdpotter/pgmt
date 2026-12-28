@@ -11,7 +11,6 @@ pub struct SqlErrorContext {
     /// Line number in the SQL file (converted from character position)
     pub line_number: Option<usize>,
     /// Character position in the SQL content (1-indexed)
-    #[allow(dead_code)]
     pub position: Option<usize>,
     /// Additional detail from PostgreSQL
     pub detail: Option<String>,
@@ -20,7 +19,6 @@ pub struct SqlErrorContext {
     /// Context (e.g., PL/pgSQL function context)
     pub context: Option<String>,
     /// PostgreSQL error code (e.g., "42P01" for undefined_table)
-    #[allow(dead_code)]
     pub code: Option<String>,
 }
 

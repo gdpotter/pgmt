@@ -141,13 +141,8 @@ objects:
   extensions: true
 
 migration:
-  default_mode: safe_only
   validate_baseline_consistency: true
   create_baselines_by_default: false
-
-docker:
-  auto_cleanup: true
-  check_system_identifier: true
 "#,
             self.dev_database_url, self.shadow_database_url
         );

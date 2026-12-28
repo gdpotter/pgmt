@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Removed
+
+- Options that never did anything: `migration.default_mode`, `schema.validate_file_dependencies`, the top-level `docker:` block, `databases.shadow.docker.volumes`, `databases.shadow.docker.network`, and `pgmt migrate validate --ignore-migrations`. A `pgmt.yaml` that still has one of the settings keeps working; the flag is now an error.
+
 ### Bug Fixes
 
 - `objects.include` and `objects.exclude` now apply to domains, aggregates, operators, casts, and row-level security policies. pgmt treated those as managed whatever schema or table they were on, so a migration could drop them from a schema the project excludes.
@@ -26,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a `non-transactional` or `autocommit` section fails because it holds several statements, the error now says to put each in a section of its own. The advice for an invalid index left by `CREATE INDEX CONCURRENTLY`, and the examples in the docs, put a `DROP INDEX CONCURRENTLY` in the same section, which Postgres rejects.
 - Choosing "Refresh" at the `pgmt apply` prompt more than once could go back to the first plan, and apply it. Every refresh now makes a new plan. With `--watch`, "Refresh" printed an error and did nothing.
 - `pgmt diff` and `pgmt migrate diff` no longer leave their shadow container running when they find differences. The same goes for `pgmt migrate baseline` when validation fails, `pgmt init` when you exit after a failed import, and `pgmt apply` when it stops at a destructive change.
+- `pgmt migrate update --backup` without a version now makes the backup. The flag was ignored.
+- `pgmt migrate validate --format` rejects a format it doesn't know. A typo such as `jsno` printed the human format.
 - `pgmt init` counts every kind of object when it lists the schemas to import. A schema holding only domains, aggregates, or operators was shown as empty and left unselected.
 - `pgmt init` writes a grant to the file of the type, domain or view it is on. Grants on types and domains went to separate `types.sql` and `domains.sql` files, and column grants on a view went under `tables/`.
 

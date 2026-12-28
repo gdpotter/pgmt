@@ -1,11 +1,14 @@
 use crate::config::Config;
 use crate::migration::{
-    BaselineConfig, discover_migrations, find_latest_baseline, get_migration_starting_state,
+    BaselineConfig, StartingState, discover_migrations, find_latest_baseline,
+    get_migration_starting_state,
 };
 use crate::migration_tracking::TrackingStore;
 use crate::modules::{UNMODULED_DISPLAY, display_module};
 use crate::validation::{ValidationConfig, validate_catalogs};
-use crate::validation_output::{BaselineInfo, ValidationOutputOptions, format_validation_output};
+use crate::validation_output::{
+    BaselineInfo, ValidationFormat, ValidationOutputOptions, format_validation_output,
+};
 use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -278,6 +281,7 @@ pub async fn cmd_migrate_validate(
         .with_fresh(|pool| async move {
             get_migration_starting_state(
                 &pool,
+                StartingState::FullHistory,
                 baselines,
                 migrations_from,
                 roles,
@@ -310,7 +314,7 @@ pub async fn cmd_migrate_validate(
         );
     }
     let validation_config = ValidationConfig {
-        show_differences: validation_options.format == "human", // Only show differences in human format
+        show_differences: validation_options.format == ValidationFormat::Human,
         verbose: false,
     };
 

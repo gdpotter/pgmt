@@ -1,5 +1,5 @@
 use crate::config::types::{
-    ColumnOrderMode, Directories, Docker, Migration, ObjectExclude, Schema, ShadowDockerConfig,
+    ColumnOrderMode, Directories, Migration, ObjectExclude, Schema, ShadowDockerConfig,
     TrackingTable,
 };
 use std::collections::HashMap;
@@ -35,7 +35,6 @@ impl Default for ObjectExclude {
 impl Default for Migration {
     fn default() -> Self {
         Self {
-            default_mode: "safe_only".to_string(),
             validate_baseline_consistency: true,
             create_baselines_by_default: false,
             tracking_table: TrackingTable::default(),
@@ -58,16 +57,6 @@ impl Default for Schema {
     fn default() -> Self {
         Self {
             augment_dependencies_from_files: true,
-            validate_file_dependencies: true,
-        }
-    }
-}
-
-impl Default for Docker {
-    fn default() -> Self {
-        Self {
-            auto_cleanup: true,
-            check_system_identifier: true,
         }
     }
 }
@@ -88,8 +77,6 @@ impl Default for ShadowDockerConfig {
             },
             container_name: None,
             auto_cleanup: true,
-            volumes: None,
-            network: None,
         }
     }
 }

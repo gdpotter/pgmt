@@ -56,7 +56,6 @@ pub struct ShadowDatabase {
 
 impl ShadowDatabase {
     /// Get the connection string for this shadow database
-    #[allow(dead_code)] // Used by integration tests in tests/component/docker.rs
     pub fn connection_string(&self) -> String {
         self.container_info.connection_string()
     }
@@ -1383,8 +1382,6 @@ mod tests {
             environment,
             container_name: Some(container_name.clone()),
             auto_cleanup: true, // RAII removes the container (with v: true) on drop
-            volumes: None,
-            network: None,
         };
 
         let shadow = manager.start_shadow_database(&config).await.unwrap();

@@ -50,17 +50,12 @@ impl AttrTarget {
         self.object.clone()
     }
 
-    // The following accessors are part of the public API and exercised by the
-    // integration test crate; the binary target re-declares the modules and so
-    // does not see that usage (matching the project's existing dead_code allows).
-
     /// The owning object's schema (empty for schema-less objects).
     pub fn schema(&self) -> String {
         self.schema_and_name().0
     }
 
     /// The owning object's own name.
-    #[allow(dead_code)]
     pub fn name(&self) -> String {
         self.schema_and_name().1
     }
@@ -74,7 +69,6 @@ impl AttrTarget {
     }
 
     /// The table the object is on, if it is a constraint, trigger or policy.
-    #[allow(dead_code)]
     pub fn table(&self) -> Option<&str> {
         match self.object.object_name() {
             ObjectName::OnTable { table, .. } => Some(table),

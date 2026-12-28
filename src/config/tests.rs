@@ -26,7 +26,6 @@ fn test_config_input_merge() {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     let cli_config = ConfigInput {
@@ -52,7 +51,6 @@ fn test_config_input_merge() {
         }),
         migration: None,
         schema: None,
-        docker: None,
     };
 
     let merged = file_config.merge(cli_config);
@@ -120,7 +118,6 @@ fn test_config_builder_resolve() {
         }),
         migration: None, // Use defaults
         schema: None,    // Use defaults
-        docker: None,    // Use defaults
     };
 
     // Database connections resolve separately from project config
@@ -148,12 +145,7 @@ fn test_config_builder_resolve() {
     assert_eq!(config.objects.exclude.tables, vec!["temp_*".to_string()]);
 
     // Check migration defaults
-    assert_eq!(config.migration.default_mode, "safe_only");
     assert!(config.migration.validate_baseline_consistency);
-
-    // Check docker defaults
-    assert!(config.docker.auto_cleanup);
-    assert!(config.docker.check_system_identifier);
 }
 
 #[tokio::test]
@@ -264,8 +256,6 @@ fn test_shadow_docker_version_resolution() {
         environment: Default::default(),
         container_name: None,
         auto_cleanup: true,
-        volumes: None,
-        network: None,
     };
     assert_eq!(config.resolved_image(), "postgres:16-alpine");
 
@@ -277,8 +267,6 @@ fn test_shadow_docker_version_resolution() {
         environment: Default::default(),
         container_name: None,
         auto_cleanup: true,
-        volumes: None,
-        network: None,
     };
     assert_eq!(config_with_both.resolved_image(), "postgres:14-bullseye");
 
@@ -307,8 +295,6 @@ fn test_config_builder_shadow_docker_version() {
                     environment: None,
                     container_name: None,
                     auto_cleanup: None,
-                    volumes: None,
-                    network: None,
                 }),
             }),
         }),
@@ -316,7 +302,6 @@ fn test_config_builder_shadow_docker_version() {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     // Verify version was set correctly
@@ -349,8 +334,6 @@ fn test_config_builder_shadow_docker_explicit_image() {
                     environment: None,
                     container_name: None,
                     auto_cleanup: None,
-                    volumes: None,
-                    network: None,
                 }),
             }),
         }),
@@ -358,7 +341,6 @@ fn test_config_builder_shadow_docker_explicit_image() {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     // Verify explicit image takes precedence
@@ -400,8 +382,6 @@ fn test_config_builder_shadow_docker_platform() {
                     environment: None,
                     container_name: None,
                     auto_cleanup: None,
-                    volumes: None,
-                    network: None,
                 }),
             }),
         }),
@@ -409,7 +389,6 @@ fn test_config_builder_shadow_docker_platform() {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     match ShadowUrlArgs::default().resolve(&config_input).unwrap() {
@@ -472,10 +451,10 @@ fn test_shadow_merge_mode_switch_to_auto_clears_docker() {
         }),
     };
     let overlay = ShadowDatabaseInput {
+        docker: None,
         auto: Some(true),
         reset: None,
         url: None,
-        docker: None,
     };
 
     let merged = base.merge_with(overlay);
@@ -499,10 +478,10 @@ fn test_shadow_merge_mode_switch_to_url_clears_docker() {
         }),
     };
     let overlay = ShadowDatabaseInput {
+        docker: None,
         auto: Some(false),
         reset: None,
         url: Some("postgres://localhost/shadow".to_string()),
-        docker: None,
     };
 
     let merged = base.merge_with(overlay);
@@ -516,10 +495,10 @@ fn test_shadow_merge_mode_switch_to_url_clears_docker() {
 #[test]
 fn test_shadow_merge_mode_switch_url_to_docker_clears_url() {
     let base = ShadowDatabaseInput {
+        docker: None,
         auto: Some(false),
         reset: None,
         url: Some("postgres://localhost/shadow".to_string()),
-        docker: None,
     };
     let overlay = ShadowDatabaseInput {
         auto: None,

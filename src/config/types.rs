@@ -16,8 +16,6 @@ pub struct ConfigInput {
     pub migration: Option<MigrationInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<SchemaInput>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub docker: Option<DockerInput>,
 }
 
 /// Resolved configuration with all defaults applied.
@@ -33,7 +31,6 @@ pub struct Config {
     pub modules: Modules,
     pub migration: Migration,
     pub schema: Schema,
-    pub docker: Docker,
 }
 
 /// One module declaration as written in `pgmt.yaml`.
@@ -135,10 +132,6 @@ pub struct ShadowDockerInput {
     pub container_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_cleanup: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub network: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -232,10 +225,6 @@ pub struct ShadowDockerConfig {
     pub environment: HashMap<String, String>,
     pub container_name: Option<String>,
     pub auto_cleanup: bool,
-    #[allow(dead_code)] // Future feature: Docker volume mounting
-    pub volumes: Option<Vec<String>>,
-    #[allow(dead_code)] // Future feature: Docker network configuration
-    pub network: Option<String>,
 }
 
 impl ShadowDockerConfig {
@@ -335,8 +324,6 @@ pub struct ObjectExclude {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct MigrationInput {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub validate_baseline_consistency: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub create_baselines_by_default: Option<bool>,
@@ -358,7 +345,6 @@ pub struct TrackingTableInput {
 
 #[derive(Debug, Clone)]
 pub struct Migration {
-    pub default_mode: String,
     pub validate_baseline_consistency: bool,
     pub create_baselines_by_default: bool,
     pub tracking_table: TrackingTable,
@@ -385,32 +371,14 @@ pub enum ColumnOrderMode {
     Relaxed,
 }
 
-// Docker configuration
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-pub struct DockerInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_cleanup: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub check_system_identifier: Option<bool>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Docker {
-    pub auto_cleanup: bool,
-    pub check_system_identifier: bool,
-}
-
 // Schema configuration
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct SchemaInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub augment_dependencies_from_files: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub validate_file_dependencies: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Schema {
     pub augment_dependencies_from_files: bool,
-    pub validate_file_dependencies: bool,
 }

@@ -76,18 +76,15 @@ impl OidIndex {
         self.by_key.get(&(class, oid.0))
     }
 
-    #[allow(dead_code)]
     pub fn contains(&self, class: Class, oid: Oid) -> bool {
         self.by_key.contains_key(&(class, oid.0))
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.by_key.len()
     }
 
     /// Nothing calls this; a public `len` without it is a clippy lint.
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.by_key.is_empty()
     }

@@ -17,7 +17,6 @@ fn test_tracking_table_configuration_parsing() -> Result<()> {
         directories: None,
         objects: None,
         migration: Some(MigrationInput {
-            default_mode: None,
             validate_baseline_consistency: None,
             create_baselines_by_default: None,
             tracking_table: Some(TrackingTableInput {
@@ -28,7 +27,6 @@ fn test_tracking_table_configuration_parsing() -> Result<()> {
             filename_prefix: None,
         }),
         schema: None,
-        docker: None,
     };
 
     let config = ConfigBuilder::new().with_file(config_input).resolve()?;
@@ -48,7 +46,6 @@ fn test_tracking_table_partial_configuration() -> Result<()> {
         directories: None,
         objects: None,
         migration: Some(MigrationInput {
-            default_mode: None,
             validate_baseline_consistency: None,
             create_baselines_by_default: None,
             tracking_table: Some(TrackingTableInput {
@@ -59,7 +56,6 @@ fn test_tracking_table_partial_configuration() -> Result<()> {
             filename_prefix: None,
         }),
         schema: None,
-        docker: None,
     };
 
     let config = ConfigBuilder::new().with_file(config_input).resolve()?;
@@ -80,7 +76,6 @@ fn test_tracking_table_fallback_to_defaults() -> Result<()> {
         objects: None,
         migration: None, // No migration config at all
         schema: None,
-        docker: None,
     };
 
     let config = ConfigBuilder::new().with_file(config_input).resolve()?;

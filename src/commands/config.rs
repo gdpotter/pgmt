@@ -126,7 +126,6 @@ fn get_config_value(config: &Config, file_input: &ConfigInput, key: &str) -> Res
         ["directories", "baselines"] => Ok(config.directories.baselines.clone()),
         ["directories", "roles"] => Ok(config.directories.roles.clone()),
 
-        ["migration", "default_mode"] => Ok(config.migration.default_mode.clone()),
         ["migration", "validate_baseline_consistency"] => {
             Ok(config.migration.validate_baseline_consistency.to_string())
         }
@@ -137,13 +136,6 @@ fn get_config_value(config: &Config, file_input: &ConfigInput, key: &str) -> Res
             Ok(config.migration.tracking_table.schema.clone())
         }
         ["migration", "tracking_table", "name"] => Ok(config.migration.tracking_table.name.clone()),
-
-        // Note: objects.comments, objects.grants, objects.triggers, objects.extensions
-        // have been removed. Schema files are now the source of truth.
-        ["docker", "auto_cleanup"] => Ok(config.docker.auto_cleanup.to_string()),
-        ["docker", "check_system_identifier"] => {
-            Ok(config.docker.check_system_identifier.to_string())
-        }
 
         _ => Err(anyhow!("Unknown configuration key: {}", key)),
     }
@@ -198,12 +190,6 @@ fn set_config_value(config_file: &str, key: &str, value: &str) -> Result<()> {
                 .baselines_dir = Some(value.to_string());
         }
 
-        ["migration", "default_mode"] => {
-            config_input
-                .migration
-                .get_or_insert_with(Default::default)
-                .default_mode = Some(value.to_string());
-        }
         ["migration", "validate_baseline_consistency"] => {
             let bool_val = value
                 .parse::<bool>()
@@ -239,27 +225,6 @@ fn set_config_value(config_file: &str, key: &str, value: &str) -> Result<()> {
                 .name = Some(value.to_string());
         }
 
-        // Note: objects.comments, objects.grants, objects.triggers, objects.extensions
-        // have been removed. Schema files are now the source of truth.
-        ["docker", "auto_cleanup"] => {
-            let bool_val = value
-                .parse::<bool>()
-                .map_err(|_| anyhow!("Invalid boolean value: {}", value))?;
-            config_input
-                .docker
-                .get_or_insert_with(Default::default)
-                .auto_cleanup = Some(bool_val);
-        }
-        ["docker", "check_system_identifier"] => {
-            let bool_val = value
-                .parse::<bool>()
-                .map_err(|_| anyhow!("Invalid boolean value: {}", value))?;
-            config_input
-                .docker
-                .get_or_insert_with(Default::default)
-                .check_system_identifier = Some(bool_val);
-        }
-
         _ => return Err(anyhow!("Unknown or unsupported configuration key: {}", key)),
     }
 
@@ -289,7 +254,6 @@ fn list_config_values(
             "roles": config.directories.roles,
         },
         "migration": {
-            "default_mode": config.migration.default_mode,
             "validate_baseline_consistency": config.migration.validate_baseline_consistency,
             "create_baselines_by_default": config.migration.create_baselines_by_default,
             "tracking_table": {
@@ -306,10 +270,6 @@ fn list_config_values(
                 "schemas": config.objects.exclude.schemas,
                 "tables": config.objects.exclude.tables,
             }
-        },
-        "docker": {
-            "auto_cleanup": config.docker.auto_cleanup,
-            "check_system_identifier": config.docker.check_system_identifier,
         }
     });
 

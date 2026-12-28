@@ -118,7 +118,6 @@ every target gets. `conflicts_with` is accepted but not yet used. See the
 
 ```yaml
 migration:
-  default_mode: safe_only # safe_only | confirm_all | force_all
   validate_baseline_consistency: true
   create_baselines_by_default: false # On-demand (recommended)
   column_order: strict # strict | warn | relaxed
@@ -134,20 +133,11 @@ migration:
 ```yaml
 schema:
   augment_dependencies_from_files: true # Use -- require: directives for ordering
-  validate_file_dependencies: true
 ```
 
 These settings apply uniformly to every command that loads your schema files
 (`apply`, `diff`, `migrate new/update/validate/diff`, `migrate baseline`) —
 they all build the desired state through the same path.
-
-### docker
-
-```yaml
-docker:
-  auto_cleanup: true
-  check_system_identifier: true
-```
 
 ## Environment Variables
 
@@ -192,7 +182,6 @@ pgmt migrate apply --target-url postgres://staging-host/db
 | `directories.baselines_dir`               | `schema_baselines`               |
 | `directories.roles_file`                  | `roles.sql`                      |
 | `objects.exclude.schemas`                 | `["pg_*", "information_schema"]` |
-| `migration.default_mode`                  | `safe_only`                      |
 | `migration.validate_baseline_consistency` | `true`                           |
 | `migration.create_baselines_by_default`   | `false`                          |
 | `migration.column_order`                  | `strict`                         |
@@ -200,6 +189,3 @@ pgmt migrate apply --target-url postgres://staging-host/db
 | `migration.tracking_table.schema`         | `public`                         |
 | `migration.tracking_table.name`           | `pgmt_migrations`                |
 | `schema.augment_dependencies_from_files`  | `true`                           |
-| `schema.validate_file_dependencies`       | `true`                           |
-| `docker.auto_cleanup`                     | `true`                           |
-| `docker.check_system_identifier`          | `true`                           |

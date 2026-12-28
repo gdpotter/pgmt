@@ -60,7 +60,6 @@ fn test_apply_command_signature() {
             objects: None,
             migration: None,
             schema: None,
-            docker: None,
         };
 
         let config = ConfigBuilder::new()
@@ -114,7 +113,6 @@ async fn test_apply_command_error_handling() -> Result<()> {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     let config = ConfigBuilder::new()
@@ -166,7 +164,6 @@ fn test_apply_command_configuration_requirements() -> Result<()> {
         objects: None,
         migration: None,
         schema: None,
-        docker: None,
     };
 
     // Verify config and connections can be resolved successfully

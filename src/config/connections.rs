@@ -160,8 +160,6 @@ impl ShadowUrlArgs {
                         .unwrap_or_else(|| defaults.environment.clone()),
                     container_name: docker_input.container_name.clone(),
                     auto_cleanup: docker_input.auto_cleanup.unwrap_or(defaults.auto_cleanup),
-                    volumes: docker_input.volumes.clone(),
-                    network: docker_input.network.clone(),
                 };
                 return Ok(ShadowDatabase::Docker(docker_config));
             }

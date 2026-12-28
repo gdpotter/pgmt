@@ -225,9 +225,9 @@ enum MigrateCommands {
         #[command(flatten)]
         shadow: config::ShadowUrlArgs,
 
-        /// Output format: human (default), json
-        #[arg(long, default_value = "human")]
-        format: String,
+        /// Output format
+        #[arg(long, value_enum, default_value = "human")]
+        format: validation_output::ValidationFormat,
 
         /// Suppress verbose output (useful with --format=json)
         #[arg(long)]
@@ -236,10 +236,6 @@ enum MigrateCommands {
         /// Show detailed validation information
         #[arg(long)]
         verbose: bool,
-
-        /// Ignore specific migrations during validation
-        #[arg(long, value_delimiter = ',')]
-        ignore_migrations: Vec<String>,
     },
 
     /// Create a baseline and optionally consolidate old migrations
@@ -514,19 +510,16 @@ async fn run_main(cli: Cli) -> Result<ExitCode> {
                             .resolve()?;
                         let shadow = shadow.resolve(&file_config)?;
 
-                        if let Some(version) = migration_version {
-                            info!("Updating migration: {}", version);
-                            commands::cmd_migrate_update_specific(
-                                &config, &root_dir, version, *backup, *dry_run, &shadow,
-                            )
-                            .await?
-                        } else {
-                            info!("Updating latest migration");
-                            commands::cmd_migrate_update_with_options(
-                                &config, &root_dir, *dry_run, &shadow,
-                            )
-                            .await?
-                        }
+                        info!("Updating migration");
+                        commands::cmd_migrate_update(
+                            &config,
+                            &root_dir,
+                            migration_version.as_deref(),
+                            *backup,
+                            *dry_run,
+                            &shadow,
+                        )
+                        .await?
                     }
                     MigrateCommands::Apply {
                         target,
@@ -588,7 +581,6 @@ async fn run_main(cli: Cli) -> Result<ExitCode> {
                         format,
                         quiet,
                         verbose,
-                        ignore_migrations,
                     } => {
                         let config = config::ConfigBuilder::new()
                             .with_file(file_config.clone())
@@ -598,10 +590,9 @@ async fn run_main(cli: Cli) -> Result<ExitCode> {
                         info!("Validating migration consistency");
 
                         let validation_options = validation_output::ValidationOutputOptions {
-                            format: format.clone(),
+                            format: *format,
                             quiet: *quiet,
                             verbose: *verbose,
-                            ignore_migrations: ignore_migrations.clone(),
                         };
 
                         commands::cmd_migrate_validate(

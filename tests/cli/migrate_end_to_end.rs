@@ -1322,12 +1322,6 @@ COMMENT ON COLUMN users.email IS 'Email address for login';"#,
                 .success();
 
             let migration_files = helper.list_migration_files()?;
-            let version = migration_files[0]
-                .split('_')
-                .next()
-                .unwrap()
-                .trim_start_matches('V');
-
             // Store original content
             let original_content = helper.read_migration_file(&migration_files[0])?;
 
@@ -1339,7 +1333,7 @@ COMMENT ON COLUMN users.email IS 'Email address for login';"#,
 
             helper
                 .command()
-                .args(["migrate", "update", &format!("V{}", version), "--backup"])
+                .args(["migrate", "update", "--backup"])
                 .assert()
                 .success()
                 .stdout(predicate::str::contains("Backup created:"));

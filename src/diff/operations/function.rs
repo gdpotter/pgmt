@@ -6,13 +6,9 @@ pub enum FunctionOperation {
         schema: String,
         name: String,
         arguments: String,
-        #[allow(dead_code)]
         kind: String,
-        #[allow(dead_code)]
         parameters: String,
-        #[allow(dead_code)]
         returns: String,
-        #[allow(dead_code)]
         attributes: String,
         definition: String,
     },
@@ -20,13 +16,9 @@ pub enum FunctionOperation {
         schema: String,
         name: String,
         arguments: String,
-        #[allow(dead_code)]
         kind: String,
-        #[allow(dead_code)]
         parameters: String,
-        #[allow(dead_code)]
         returns: String,
-        #[allow(dead_code)]
         attributes: String,
         definition: String,
     },
