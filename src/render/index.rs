@@ -106,6 +106,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -139,6 +140,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: true,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -159,7 +161,7 @@ mod tests {
         let rendered = render_create_index(&index);
         assert_eq!(
             rendered.sql,
-            "CREATE UNIQUE INDEX \"idx_users_created_desc\" ON \"public\".\"users\" USING btree (created_at DESC NULLS FIRST);"
+            "CREATE UNIQUE INDEX \"idx_users_created_desc\" ON \"public\".\"users\" USING btree (created_at DESC);"
         );
     }
 
@@ -173,6 +175,7 @@ mod tests {
             table_name: "orders".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -207,6 +210,7 @@ mod tests {
             table_name: "documents".to_string(),
             index_type: IndexType::Gin,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {

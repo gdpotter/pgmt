@@ -28,10 +28,14 @@ pub(super) fn render_index_column(col: &IndexColumn) -> String {
     }
 
     // Add nulls ordering for btree indexes
+    let default_nulls = if col.ordering.as_deref() == Some("DESC") {
+        "NULLS FIRST"
+    } else {
+        "NULLS LAST"
+    };
     if let Some(ref nulls_ordering) = col.nulls_ordering
-        && nulls_ordering != "NULLS LAST"
+        && nulls_ordering != default_nulls
     {
-        // NULLS LAST is default for ASC
         spec.push_str(&format!(" {}", nulls_ordering));
     }
 
@@ -85,6 +89,10 @@ pub fn render_create_index(index: &Index) -> String {
         sql.push(')');
     }
 
+    if index.nulls_not_distinct {
+        sql.push_str(" NULLS NOT DISTINCT");
+    }
+
     // WITH storage parameters
     if !index.storage_parameters.is_empty() {
         sql.push_str(" WITH (");
@@ -126,6 +134,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -159,6 +168,7 @@ mod tests {
             table_name: "customers".to_string(),
             index_type: IndexType::Gist,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -192,6 +202,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -228,6 +239,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: true,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -261,6 +273,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {
@@ -295,6 +308,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: false,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {

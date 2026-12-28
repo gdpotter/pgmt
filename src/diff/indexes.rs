@@ -109,39 +109,38 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
     }
 }
 
-/// Check if two indexes are structurally different (requiring drop/recreate)
+/// Whether an index has to be dropped and created to become the other. What can
+/// be changed on its own is compared elsewhere.
 fn indexes_structurally_different(old: &Index, new: &Index) -> bool {
-    // Check basic properties
-    if old.name != new.name
-        || old.table_schema != new.table_schema
-        || old.table_name != new.table_name
-        || old.index_type != new.index_type
-        || old.is_unique != new.is_unique
-        || old.predicate != new.predicate
-        || old.tablespace != new.tablespace
-        || old.storage_parameters != new.storage_parameters
-        || old.include_columns != new.include_columns
-    {
-        return true;
-    }
-
-    // Check if columns are different
-    if old.columns.len() != new.columns.len() {
-        return true;
-    }
-
-    for (old_col, new_col) in old.columns.iter().zip(new.columns.iter()) {
-        if old_col.expression != new_col.expression
-            || old_col.collation != new_col.collation
-            || old_col.opclass != new_col.opclass
-            || old_col.ordering != new_col.ordering
-            || old_col.nulls_ordering != new_col.nulls_ordering
-        {
-            return true;
-        }
-    }
-
-    false
+    let Index {
+        schema: _,
+        name,
+        table_schema,
+        table_name,
+        index_type,
+        is_unique,
+        nulls_not_distinct,
+        is_clustered: _,
+        is_valid: _,
+        columns,
+        include_columns,
+        predicate,
+        tablespace,
+        storage_parameters,
+        comment: _,
+        depends_on: _,
+    } = old;
+    name != &new.name
+        || table_schema != &new.table_schema
+        || table_name != &new.table_name
+        || index_type != &new.index_type
+        || is_unique != &new.is_unique
+        || nulls_not_distinct != &new.nulls_not_distinct
+        || columns != &new.columns
+        || include_columns != &new.include_columns
+        || predicate != &new.predicate
+        || tablespace != &new.tablespace
+        || storage_parameters != &new.storage_parameters
 }
 
 #[cfg(test)]
@@ -158,6 +157,7 @@ mod tests {
             table_name: "users".to_string(),
             index_type: IndexType::Btree,
             is_unique: unique,
+            nulls_not_distinct: false,
             is_clustered: false,
             is_valid: true,
             columns: vec![IndexColumn {

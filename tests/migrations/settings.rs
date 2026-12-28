@@ -136,6 +136,25 @@ async fn test_exclusion_constraint_settings() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn test_index_settings() -> Result<()> {
+    let mut alternatives = vec![
+        "CREATE INDEX i ON child (a)",
+        "CREATE INDEX i ON child (a NULLS FIRST)",
+        "CREATE INDEX i ON child (a DESC)",
+        "CREATE INDEX i ON child (a DESC NULLS LAST)",
+        "CREATE UNIQUE INDEX i ON child (a)",
+        "CREATE UNIQUE INDEX i ON child (a) INCLUDE (b)",
+    ];
+    if MigrationTestHelper::new().await.pg_major_version().await >= 15 {
+        alternatives.push(
+            "CREATE UNIQUE INDEX i ON child (a) INCLUDE (b) NULLS NOT DISTINCT \
+             WITH (fillfactor = 70) WHERE a > 0",
+        );
+    }
+    migrate_through(TABLES, &alternatives).await
+}
+
 /// PostgreSQL 18 can keep the periods of a key from overlapping.
 #[tokio::test]
 async fn test_keys_with_periods() -> Result<()> {

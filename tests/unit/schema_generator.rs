@@ -233,6 +233,7 @@ fn test_no_self_referential_dependencies() {
         table_name: "users".to_string(),
         index_type: pgmt::catalog::index::IndexType::Btree,
         is_unique: false,
+        nulls_not_distinct: false,
         is_clustered: false,
         is_valid: true,
         columns: vec![pgmt::catalog::index::IndexColumn {
@@ -353,6 +354,7 @@ fn test_gist_index_rendering() {
         table_name: "customers".to_string(),
         index_type: pgmt::catalog::index::IndexType::Gist,
         is_unique: false,
+        nulls_not_distinct: false,
         is_clustered: false,
         is_valid: true,
         columns: vec![pgmt::catalog::index::IndexColumn {

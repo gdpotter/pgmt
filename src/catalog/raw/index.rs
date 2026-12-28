@@ -37,6 +37,8 @@ pub struct RawIndex {
     /// extension-provided method.
     pub access_method: String,
     pub is_unique: bool,
+    /// `pg_index.indnullsnotdistinct`, from PostgreSQL 15.
+    pub nulls_not_distinct: bool,
     pub is_clustered: bool,
     pub is_valid: bool,
     /// `pg_get_expr(indpred, indrelid)` — the WHERE clause of a partial index.
@@ -200,6 +202,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
                 table_name: row.table_name.clone(),
                 index_type: IndexType::from_string(&row.access_method),
                 is_unique: row.is_unique,
+                nulls_not_distinct: row.nulls_not_distinct,
                 is_clustered: row.is_clustered,
                 is_valid: row.is_valid,
                 columns: Vec::new(),
@@ -328,6 +331,7 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
             t.relname AS "table_name!",
             am.amname AS "access_method!",
             idx.indisunique AS "is_unique!",
+            COALESCE((to_jsonb(idx)->>'indnullsnotdistinct')::boolean, false) AS "nulls_not_distinct!",
             idx.indisclustered AS "is_clustered!",
             idx.indisvalid AS "is_valid!",
             pg_catalog.pg_get_expr(idx.indpred, idx.indrelid) AS "predicate?",
@@ -363,6 +367,7 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
             table_name: row.table_name,
             access_method: row.access_method,
             is_unique: row.is_unique,
+            nulls_not_distinct: row.nulls_not_distinct,
             is_clustered: row.is_clustered,
             is_valid: row.is_valid,
             predicate: row.predicate,

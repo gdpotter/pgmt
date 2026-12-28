@@ -333,9 +333,9 @@ const ROWS: &[Rows] = &[
         catalog: "pg_index",
         of: "indexes",
         loaded: "indexrelid indrelid indisunique indisclustered indisvalid indkey indclass \
-                 indcollation indoption indpred indnatts indnkeyatts",
+                 indcollation indoption indpred indnatts indnkeyatts indnullsnotdistinct",
         printed: "indexprs",
-        left_out: &[("indnullsnotdistinct indisreplident", UNSUPPORTED)],
+        left_out: &[("indisreplident", UNSUPPORTED)],
     },
     Rows {
         catalog: "pg_index",

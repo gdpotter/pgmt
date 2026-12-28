@@ -69,6 +69,8 @@ pub struct Index {
     pub table_name: String,
     pub index_type: IndexType,
     pub is_unique: bool,
+    /// `NULLS NOT DISTINCT`, which PostgreSQL 15 added.
+    pub nulls_not_distinct: bool,
     pub is_clustered: bool,
     pub is_valid: bool,
     pub columns: Vec<IndexColumn>,
