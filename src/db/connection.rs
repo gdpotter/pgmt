@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{ConnectOptions, PgPool};
+use sqlx::{ConnectOptions, Connection, PgPool};
 use std::str::FromStr;
 use std::time::Duration;
 use tracing::info;
@@ -52,7 +52,11 @@ fn pgmt_pool_options() -> PgPoolOptions {
 /// The `label` describes the database role (e.g., "development database", "target database")
 /// and is included in error messages along with the masked URL.
 pub async fn connect_to_database(url: &str, label: &str) -> Result<PgPool> {
-    pgmt_pool_options()
+    connect_with(pgmt_pool_options(), url, label).await
+}
+
+async fn connect_with(options: PgPoolOptions, url: &str, label: &str) -> Result<PgPool> {
+    options
         .acquire_timeout(Duration::from_secs(5))
         .connect(url)
         .await
@@ -63,6 +67,26 @@ pub async fn connect_to_database(url: &str, label: &str) -> Result<PgPool> {
                 mask_url_password(url)
             )
         })
+}
+
+/// Connect to a database so that nothing done through the pool lasts.
+///
+/// The pool has a single connection, inside a transaction that is never
+/// committed: Postgres rolls it back when the connection closes. A transaction
+/// begun on the pool is a savepoint in that one.
+pub async fn connect_for_dry_run(url: &str, label: &str) -> Result<PgPool> {
+    let options = pgmt_pool_options()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                // Dropping the transaction would roll it back right away.
+                std::mem::forget(conn.begin().await?);
+                Ok(())
+            })
+        });
+    connect_with(options, url, label).await
 }
 
 const SHADOW_CONNECT_RETRIES: u32 = 5;

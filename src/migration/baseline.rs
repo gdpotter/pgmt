@@ -9,11 +9,13 @@ use crate::commands::migrate::section_executor::{ExecutionMode, SectionExecutor}
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
 use crate::config::types::TrackingTable;
+use crate::migration::parsing::ParsedBaseline;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration::{
     ParsedMigration, discover_migrations, find_baseline_for_version, find_latest_baseline,
     parse_migration_sections, validate_sections,
 };
+use crate::migration_tracking::calculate_checksum;
 use crate::modules::HistoricalAttribution;
 use crate::progress::SectionReporter;
 use crate::validation::validate_baseline_consistency;
@@ -41,6 +43,44 @@ impl Default for BaselineConfig {
 async fn load_managed_catalog(shadow_pool: &PgPool, config: &Config) -> Result<Catalog> {
     let filter = ObjectFilter::from_config(config);
     Catalog::load_managed(shadow_pool, &filter).await
+}
+
+/// A baseline file, read and parsed.
+pub struct BaselineFile {
+    pub version: u64,
+    /// The file's name, for messages.
+    pub name: String,
+    pub checksum: String,
+    pub sections: Vec<MigrationSection>,
+}
+
+impl BaselineFile {
+    pub fn read(baseline: &ParsedBaseline) -> Result<Self> {
+        let path = &baseline.path;
+        let sql = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read baseline file: {}", path.display()))?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Ok(Self {
+            version: baseline.version,
+            sections: parse_baseline_sections(&sql, &name)?,
+            checksum: calculate_checksum(&sql),
+            name: name.into_owned(),
+        })
+    }
+
+    /// The sections `select` accepts, each with its position in the whole file:
+    /// a file's sections can be recorded over several runs, and must keep the
+    /// same order whichever run records them.
+    pub fn select(
+        &self,
+        select: impl Fn(&MigrationSection) -> bool,
+    ) -> Vec<(i32, MigrationSection)> {
+        let sections = self.sections.iter().enumerate();
+        sections
+            .filter(|(_, section)| select(section))
+            .map(|(i, section)| (i as i32, section.clone()))
+            .collect()
+    }
 }
 
 /// Parse baseline SQL into its sections.

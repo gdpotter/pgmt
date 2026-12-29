@@ -1,13 +1,13 @@
-use crate::commands::migrate::apply::apply_pending_migrations;
+use crate::commands::migrate::apply::{apply_pending_migrations, preview_pending_migrations};
+use crate::commands::migrate::target::with_target;
 use crate::config::Config;
-use crate::migration::baseline::apply_baseline_to_target;
+use crate::migration::baseline::{BaselineFile, apply_baseline_to_target};
+use crate::migration::section_parser::MigrationSection;
 use crate::migration::{discover_migrations, find_latest_baseline};
-use crate::migration_tracking::{
-    MigrationLock, calculate_checksum, ensure_section_tracking_table, ensure_tracking_table_exists,
-    register_baseline_start,
-};
-use crate::modules::{ModuleRuntime, ModuleSelection, parse_section_files};
-use anyhow::{Context, Result};
+use crate::migration_tracking::section_tracking::fetch_section_rows;
+use crate::migration_tracking::{TrackingStore, register_baseline_start};
+use crate::modules::{ModuleRuntime, ModuleSelection, parse_section_files, remap_source_held};
+use anyhow::Result;
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -29,19 +29,10 @@ pub async fn cmd_migrate_provision(
     dry_run: bool,
     selection: ModuleSelection,
 ) -> Result<()> {
-    let pool =
-        crate::db::connection::connect_to_database(target.as_str(), "target database").await?;
-
-    // Serialize concurrent apply/provision runs against the same tracking table
-    // before reading the tracking table or applying anything. Shares its key with
-    // `migrate apply` (both derive it from the tracking table name), so the two
-    // commands exclude each other. Held on a dedicated connection for the whole
-    // run; released explicitly on every exit path (and on drop otherwise).
-    let lock = MigrationLock::acquire(target.as_str(), &config.migration.tracking_table).await?;
-
-    let result = provision_inner(config, root_dir, &pool, dry_run, selection).await;
-    lock.release().await?;
-    result
+    with_target(config, target, dry_run, async |pool| {
+        provision_inner(config, root_dir, pool, dry_run, selection).await
+    })
+    .await
 }
 
 async fn provision_inner(
@@ -54,12 +45,7 @@ async fn provision_inner(
     let migrations_dir = root_dir.join(&config.directories.migrations);
     let baselines_dir = root_dir.join(&config.directories.baselines);
 
-    // Ensure the tracking tables exist so we can read the target's state.
-    ensure_tracking_table_exists(pool, &config.migration.tracking_table).await?;
-    ensure_section_tracking_table(pool, &config.migration.tracking_table).await?;
-
-    let store =
-        crate::migration_tracking::TrackingStore::new(pool, &config.migration.tracking_table)?;
+    let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
     let established = store.target_is_established().await?;
     let migrations = discover_migrations(&migrations_dir)?;
     let latest_baseline = find_latest_baseline(&baselines_dir)?;
@@ -185,14 +171,7 @@ async fn provision_inner(
                 needs_baseline.join(", "),
                 baseline.version
             );
-            let baseline_sql = std::fs::read_to_string(&baseline.path).with_context(|| {
-                format!("Failed to read baseline file: {}", baseline.path.display())
-            })?;
-            let source = baseline
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("baseline.sql");
+            let baseline = BaselineFile::read(&baseline)?;
 
             // Only the adopted modules' sections: the target's base (and any
             // previously established modules) already exist here — re-running
@@ -202,7 +181,7 @@ async fn provision_inner(
             // everything else (plain sections, remap sections whose source the
             // target lacks) runs.
             let adopted: BTreeSet<&str> = needs_baseline.iter().map(String::as_str).collect();
-            let is_adopted = |section: &crate::migration::section_parser::MigrationSection| {
+            let is_adopted = |section: &MigrationSection| {
                 section
                     .module
                     .as_deref()
@@ -211,31 +190,19 @@ async fn provision_inner(
             register_and_apply_baseline(
                 pool,
                 config,
-                baseline.version,
-                &baseline_sql,
-                source,
-                |section| {
-                    is_adopted(section)
-                        && !crate::modules::remap_source_held(section, runtime.established())
-                },
+                &baseline,
+                &baseline.select(|section| {
+                    is_adopted(section) && !remap_source_held(section, runtime.established())
+                }),
             )
             .await?;
 
             // Record the source-covered remap sections as `satisfied`:
             // nothing ran for them, but they are accounted for so the crossing
             // and the incomplete-baseline guard see them as covered.
-            let satisfied: Vec<(i32, crate::migration::section_parser::MigrationSection)> =
-                crate::migration::parse_migration_sections(
-                    std::path::Path::new(source),
-                    &baseline_sql,
-                )?
-                .into_iter()
-                .enumerate()
-                .map(|(i, s)| (i as i32, s))
-                .filter(|(_, s)| {
-                    is_adopted(s) && crate::modules::remap_source_held(s, runtime.established())
-                })
-                .collect();
+            let satisfied = baseline.select(|section| {
+                is_adopted(section) && remap_source_held(section, runtime.established())
+            });
             crate::migration_tracking::section_tracking::record_sections_satisfied(
                 pool,
                 &config.migration.tracking_table,
@@ -246,10 +213,9 @@ async fn provision_inner(
             .await?;
             println!("✅ Adopted module(s) {}.", needs_baseline.join(", "));
         } else if dry_run {
-            println!(
-                "Database is already provisioned. Pending migrations would be applied (use `migrate apply`)."
-            );
-            return Ok(());
+            println!("Database is already provisioned; previewing any pending migrations.");
+            return preview_pending_migrations(pool, config, &migrations, &selection, &runtime)
+                .await;
         } else {
             println!("Database is already provisioned; applying any pending migrations.");
         }
@@ -270,14 +236,7 @@ async fn provision_inner(
 
     match latest_baseline {
         Some(baseline) => {
-            let baseline_sql = std::fs::read_to_string(&baseline.path).with_context(|| {
-                format!("Failed to read baseline file: {}", baseline.path.display())
-            })?;
-            let source = baseline
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("baseline.sql");
+            let baseline = BaselineFile::read(&baseline)?;
             let post_baseline: Vec<_> = migrations
                 .iter()
                 .filter(|m| m.version > baseline.version)
@@ -298,19 +257,12 @@ async fn provision_inner(
             // the baseline sections of modules it wasn't asked for. Name them so
             // the run isn't silent about what it left out — those modules are
             // genuinely not established on this fresh target.
-            report_unselected_baseline_modules(
-                &baseline_sql,
-                &baseline.path,
-                &selection,
-                baseline.version,
-            )?;
+            report_unselected_baseline_modules(&baseline, &selection);
             register_and_apply_baseline(
                 pool,
                 config,
-                baseline.version,
-                &baseline_sql,
-                source,
-                |section| selection.selects(section.module.as_deref()),
+                &baseline,
+                &baseline.select(|section| selection.selects(section.module.as_deref())),
             )
             .await?;
 
@@ -359,127 +311,49 @@ async fn provision_inner(
 /// module, in the same shape as `apply`'s "not established here" notice. Only
 /// module sections the selection excludes are reported; the unmoduled base
 /// always provisions and is never named.
-fn report_unselected_baseline_modules(
-    baseline_sql: &str,
-    baseline_path: &Path,
-    selection: &ModuleSelection,
-    version: u64,
-) -> Result<()> {
-    let sections = crate::migration::parse_migration_sections(baseline_path, baseline_sql)?;
-    let mut skipped: BTreeSet<String> = BTreeSet::new();
-    for section in &sections {
-        if let Some(module) = section.module.as_deref()
-            && !selection.selects(Some(module))
-        {
-            skipped.insert(module.to_string());
-        }
-    }
+fn report_unselected_baseline_modules(baseline: &BaselineFile, selection: &ModuleSelection) {
+    let modules = baseline.sections.iter().filter_map(|s| s.module.as_deref());
+    let skipped: BTreeSet<&str> = modules
+        .filter(|module| !selection.selects(Some(module)))
+        .collect();
     for module in skipped {
         println!(
             "Skipping module '{}' sections in baseline {} (not established here)",
-            module, version
+            module, baseline.version
         );
     }
-    Ok(())
 }
 
-/// Register the baseline row + selected Pending section rows (first-touch,
-/// idempotent), then execute the selected sections. The registration-first
-/// order gives baselines the same resume semantics as migrations.
+/// Register the baseline row + Pending rows for the `selected` sections
+/// (first-touch, idempotent), then execute them. The registration-first order
+/// gives baselines the same resume semantics as migrations.
 async fn register_and_apply_baseline(
     pool: &PgPool,
     config: &Config,
-    version: u64,
-    baseline_sql: &str,
-    source: &str,
-    select_section: impl Fn(&crate::migration::section_parser::MigrationSection) -> bool + Copy,
+    baseline: &BaselineFile,
+    selected: &[(i32, MigrationSection)],
 ) -> Result<()> {
-    let new_checksum = calculate_checksum(baseline_sql);
-
-    // Immutability at section granularity (parity with the migration path):
-    // an already-applied baseline section is pinned, but an unapplied one may
-    // be fixed in the repo and re-run. Validate the current file's sections
-    // against the registered rows and sync any unapplied ones.
-    let full_sections =
-        crate::migration::parse_migration_sections(Path::new(source), baseline_sql)?;
-    crate::migration::validate_sections(&full_sections)
-        .with_context(|| format!("Invalid section configuration in baseline ({})", source))?;
-    let recorded = crate::migration_tracking::section_tracking::fetch_section_rows(
-        pool,
-        &config.migration.tracking_table,
-        version,
-        true,
-    )
-    .await?;
-    let had_checksummed =
-        crate::migration_tracking::section_tracking::validate_and_sync_section_checksums(
-            pool,
-            &config.migration.tracking_table,
+    let tracking_table = &config.migration.tracking_table;
+    let version = baseline.version;
+    let store = TrackingStore::new(pool, tracking_table)?;
+    store
+        .check_file_unchanged(
             version,
             true,
-            &full_sections,
-            &recorded,
+            &baseline.sections,
+            &baseline.checksum,
+            &fetch_section_rows(pool, tracking_table, version, true).await?,
+            store.baseline_stored_checksum(version).await?.as_deref(),
         )
         .await?;
-
-    // The whole-file checksum is a fallback guard only for legacy baseline rows
-    // with no per-section checksums.
-    let store =
-        crate::migration_tracking::TrackingStore::new(pool, &config.migration.tracking_table)?;
-    let existing_checksum = store.baseline_stored_checksum(version).await?;
-    if let Some(stored) = existing_checksum
-        && stored != new_checksum
-    {
-        if !had_checksummed {
-            anyhow::bail!(
-                "Baseline {} was modified after being partially applied!\n\
-                 Expected checksum: {}\n\
-                 Actual checksum:   {}\n\n\
-                 A previous provision recorded some of this baseline's sections from \
-                 different content; resuming from the edited file would leave the target \
-                 matching neither version. Restore the baseline to the applied content to \
-                 resume, or reset the target and re-provision from the current baseline.",
-                version,
-                stored,
-                new_checksum,
-            );
-        }
-        // Sections validated; keep the main-row fingerprint current.
-        crate::migration_tracking::update_stored_file_checksum(
-            pool,
-            &config.migration.tracking_table,
-            version,
-            true,
-            &new_checksum,
-        )
-        .await?;
-    }
-
-    // Pair each selected section with its index in the full baseline file
-    // (enumerate before filtering) so section_order stays stable per version
-    // across the separate registration calls a subset provision makes. Reuse
-    // the sections already parsed above — no second (or third) parse.
-    let selected: Vec<(i32, crate::migration::section_parser::MigrationSection)> = full_sections
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| select_section(s))
-        .map(|(i, s)| (i as i32, s.clone()))
-        .collect();
     register_baseline_start(
         pool,
-        &config.migration.tracking_table,
+        tracking_table,
         version,
         "baseline",
-        &new_checksum,
-        &selected,
+        &baseline.checksum,
+        selected,
     )
     .await?;
-    apply_baseline_to_target(
-        pool,
-        &config.migration.tracking_table,
-        version,
-        &selected,
-        source,
-    )
-    .await
+    apply_baseline_to_target(pool, tracking_table, version, selected, &baseline.name).await
 }

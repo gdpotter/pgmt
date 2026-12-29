@@ -382,7 +382,8 @@ pub struct StoredSection {
 /// error.
 const STORED_SECTION_COLUMNS: &str = "section_name, status, checksum, mode, section_order, module";
 
-/// The recorded section rows for one `(version, is_baseline)` coordinate.
+/// The recorded section rows for one `(version, is_baseline)` coordinate, in
+/// file order.
 ///
 /// For a caller that walks every migration version, use
 /// [`RecordedSections::load_migrations`] instead — this issues one query per
@@ -395,7 +396,8 @@ pub async fn fetch_section_rows(
 ) -> Result<Vec<StoredSection>> {
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {STORED_SECTION_COLUMNS}
-             FROM {} WHERE migration_version = $1 AND is_baseline = $2",
+             FROM {} WHERE migration_version = $1 AND is_baseline = $2
+             ORDER BY section_order",
         format_sections_table_name(tracking_table)
     )))
     .bind(version_to_db(version)?)
@@ -468,15 +470,14 @@ impl RecordedSections {
 /// `rows` are the recorded rows for this `(version, is_baseline)` coordinate,
 /// supplied by the caller ([`fetch_section_rows`] for a single coordinate,
 /// [`RecordedSections`] when walking many).
-pub async fn validate_and_sync_section_checksums(
+pub(super) async fn validate_and_sync_section_checksums(
     pool: &PgPool,
-    tracking_table: &TrackingTable,
+    sections_table: &str,
     version: u64,
     is_baseline: bool,
     file_sections: &[MigrationSection],
     rows: &[StoredSection],
 ) -> Result<bool> {
-    let sections_table = format_sections_table_name(tracking_table);
     let kind = if is_baseline { "baseline" } else { "migration" };
     // Recovery hints must carry --baseline when the drifted row IS a baseline
     // section — the bare coordinate targets the migration row space and the

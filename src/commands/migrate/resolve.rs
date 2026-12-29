@@ -18,14 +18,14 @@
 //! Every mutation runs under the same advisory lock `apply`/`provision` take,
 //! so resolve can't race a concurrent deploy.
 
+use crate::commands::migrate::target::with_target;
 use crate::config::Config;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration::{discover_baselines, discover_migrations, parse_migration_sections};
-use crate::migration_tracking::section_tracking::{SectionStatus, format_sections_table_name};
-use crate::migration_tracking::{
-    MigrationLock, calculate_checksum, ensure_section_tracking_table, ensure_tracking_table_exists,
-    update_stored_file_checksum, version_to_db,
+use crate::migration_tracking::section_tracking::{
+    SectionStatus, StoredSection, fetch_section_rows,
 };
+use crate::migration_tracking::{TrackingStore, calculate_checksum};
 use anyhow::{Context, Result, anyhow, bail};
 use sqlx::PgPool;
 use std::path::Path;
@@ -46,32 +46,7 @@ pub async fn cmd_migrate_resolve(
     verb: ResolveVerb,
     is_baseline: bool,
 ) -> Result<()> {
-    let pool =
-        crate::db::connection::connect_to_database(target.as_str(), "target database").await?;
-
-    // Resolve mutates tracking state and must exclude concurrent apply/provision
-    // runs — take the same advisory lock they do, on a dedicated connection, and
-    // release it on every exit path (drop releases it otherwise).
-    let lock = MigrationLock::acquire(target.as_str(), &config.migration.tracking_table).await?;
-
-    let result = resolve_inner(config, root_dir, &pool, verb, is_baseline).await;
-    lock.release().await?;
-    result
-}
-
-async fn resolve_inner(
-    config: &Config,
-    root_dir: &Path,
-    pool: &PgPool,
-    verb: ResolveVerb,
-    is_baseline: bool,
-) -> Result<()> {
-    // Bring the tracking tables to the current shape before reading/writing them
-    // (the target may predate per-section tracking).
-    ensure_tracking_table_exists(pool, &config.migration.tracking_table).await?;
-    ensure_section_tracking_table(pool, &config.migration.tracking_table).await?;
-
-    match verb {
+    with_target(config, target, false, async |pool| match verb {
         ResolveVerb::MarkCompleted(coord) => {
             let (version, section) = parse_coord_required_section(&coord)?;
             mark_completed(config, root_dir, pool, version, &section, is_baseline).await
@@ -88,7 +63,8 @@ async fn resolve_inner(
             )
             .await
         }
-    }
+    })
+    .await
 }
 
 /// The human label for which row space we operate on, for messages.
@@ -104,10 +80,14 @@ async fn mark_completed(
     section: &str,
     is_baseline: bool,
 ) -> Result<()> {
-    let sections_table = format_sections_table_name(&config.migration.tracking_table);
+    let tracking_table = &config.migration.tracking_table;
+    let store = TrackingStore::new(pool, tracking_table)?;
 
-    let status = fetch_section_status(pool, &sections_table, version, section, is_baseline)
+    let status = fetch_section_rows(pool, tracking_table, version, is_baseline)
         .await?
+        .into_iter()
+        .find(|row| row.section_name == section)
+        .map(|row| row.status)
         .ok_or_else(|| {
             anyhow!(
                 "no section row exists for {} {}/{}; `resolve` never creates rows — apply the \
@@ -134,36 +114,20 @@ async fn mark_completed(
     // Re-stamp stored metadata from the current file when it (and the section)
     // still exist, so a manual fix followed by --mark-completed leaves the row
     // self-consistent. If the file or section is pruned, leave metadata as-is.
-    let file_section = load_file_sections(config, root_dir, version, is_baseline)?
-        .and_then(|(sections, _checksum)| sections.into_iter().find(|s| s.name == section));
+    let file_section =
+        load_file_sections(config, root_dir, version, is_baseline)?.and_then(|(sections, _)| {
+            let mut sections = sections.into_iter().enumerate();
+            sections.find(|(_, s)| s.name == section)
+        });
 
-    if let Some(fs) = &file_section {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET status = 'completed', completed_at = NOW(), last_error = NULL, \
-                 checksum = $1, mode = $2, module = $3 \
-             WHERE migration_version = $4 AND is_baseline = $5 AND section_name = $6",
-            sections_table
-        )))
-        .bind(calculate_checksum(&fs.checksum_content()))
-        .bind(fs.mode.as_str())
-        .bind(fs.module.as_deref())
-        .bind(version_to_db(version)?)
-        .bind(is_baseline)
-        .bind(section)
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET status = 'completed', completed_at = NOW(), last_error = NULL \
-             WHERE migration_version = $1 AND is_baseline = $2 AND section_name = $3",
-            sections_table
-        )))
-        .bind(version_to_db(version)?)
-        .bind(is_baseline)
-        .bind(section)
-        .execute(pool)
-        .await?;
+    if let Some((order, file_section)) = &file_section {
+        store
+            .restamp_section(version, is_baseline, *order as i32, file_section)
+            .await?;
     }
+    store
+        .mark_section_completed(version, is_baseline, section)
+        .await?;
 
     println!(
         "Marked {} section {}/{} completed:",
@@ -192,7 +156,8 @@ async fn restamp(
     section: Option<&str>,
     is_baseline: bool,
 ) -> Result<()> {
-    let sections_table = format_sections_table_name(&config.migration.tracking_table);
+    let tracking_table = &config.migration.tracking_table;
+    let store = TrackingStore::new(pool, tracking_table)?;
 
     // The file must be present — re-stamping recomputes from its content.
     let (file_sections, file_checksum) =
@@ -205,51 +170,43 @@ async fn restamp(
             )
         })?;
 
-    // All recorded section rows for this version:
-    // (name, status, stored checksum, stored section_order).
-    let rows: Vec<(String, String, Option<String>, i32)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT section_name, status, checksum, section_order FROM {} \
-         WHERE migration_version = $1 AND is_baseline = $2 ORDER BY section_order",
-            sections_table
-        )))
-        .bind(version_to_db(version)?)
-        .bind(is_baseline)
-        .fetch_all(pool)
-        .await?;
+    let rows = fetch_section_rows(pool, tracking_table, version, is_baseline).await?;
 
     // Which sections to re-stamp: the named one (must exist + be covered), or
     // every covered section of the version. A `satisfied` row is covered and
     // immutable exactly like `completed`, so it is restampable too — a
     // consciously edited source-covered section re-stamps like any other.
-    let is_covered = |s: &str| {
-        s.parse::<SectionStatus>()
-            .map(|st| st.is_covered())
-            .unwrap_or(false)
+    let is_covered = |row: &StoredSection| {
+        row.status
+            .parse::<SectionStatus>()
+            .is_ok_and(|status| status.is_covered())
     };
-    let targets: Vec<&(String, String, Option<String>, i32)> = match section {
+    let targets: Vec<&StoredSection> = match section {
         Some(name) => {
-            let row = rows.iter().find(|(n, _, _, _)| n == name).ok_or_else(|| {
-                anyhow!(
-                    "no section row exists for {} {}/{}",
-                    kind(is_baseline),
-                    version,
-                    name
-                )
-            })?;
-            if !is_covered(&row.1) {
+            let row = rows
+                .iter()
+                .find(|row| row.section_name == name)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no section row exists for {} {}/{}",
+                        kind(is_baseline),
+                        version,
+                        name
+                    )
+                })?;
+            if !is_covered(row) {
                 bail!(
                     "section {}/{} is {} (not covered); --restamp only re-stamps covered \
                      (completed/satisfied) sections. To re-run an unapplied section, fix it in \
                      the repo and apply (the next apply re-runs failed/stale sections).",
                     version,
                     name,
-                    row.1
+                    row.status
                 );
             }
             vec![row]
         }
-        None => rows.iter().filter(|(_, s, _, _)| is_covered(s)).collect(),
+        None => rows.iter().filter(|row| is_covered(row)).collect(),
     };
 
     if targets.is_empty() {
@@ -268,7 +225,8 @@ async fn restamp(
         version
     );
 
-    for (name, _status, stored_checksum, stored_order) in targets {
+    for row in targets {
+        let name = &row.section_name;
         // The section's index in the CURRENT file is its new section_order —
         // restamping a consciously reordered section syncs the stored order too,
         // otherwise the immutability reorder bail would keep blocking it forever.
@@ -287,66 +245,28 @@ async fn restamp(
             })?;
         let new_order = new_order as i32;
 
-        let new_checksum = calculate_checksum(&fs.checksum_content());
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET checksum = $1, mode = $2, module = $3, section_order = $4 \
-             WHERE migration_version = $5 AND is_baseline = $6 AND section_name = $7",
-            sections_table
-        )))
-        .bind(&new_checksum)
-        .bind(fs.mode.as_str())
-        .bind(fs.module.as_deref())
-        .bind(new_order)
-        .bind(version_to_db(version)?)
-        .bind(is_baseline)
-        .bind(name)
-        .execute(pool)
-        .await?;
+        store
+            .restamp_section(version, is_baseline, new_order, fs)
+            .await?;
 
         println!(
             "  {}: {} -> {}",
             name,
-            stored_checksum.as_deref().unwrap_or("(none)"),
-            new_checksum
+            row.checksum.as_deref().unwrap_or("(none)"),
+            calculate_checksum(&fs.checksum_content())
         );
-        if *stored_order != new_order {
-            println!("    section_order: {stored_order} -> {new_order}");
+        if row.section_order != new_order {
+            println!("    section_order: {} -> {new_order}", row.section_order);
         }
     }
 
     // Keep the main-row whole-file fingerprint current too.
-    update_stored_file_checksum(
-        pool,
-        &config.migration.tracking_table,
-        version,
-        is_baseline,
-        &file_checksum,
-    )
-    .await?;
+    store
+        .update_file_checksum(version, is_baseline, &file_checksum)
+        .await?;
     println!("  refreshed the main row's file checksum");
 
     Ok(())
-}
-
-/// Fetch a single section row's status, or `None` if the row doesn't exist.
-async fn fetch_section_status(
-    pool: &PgPool,
-    sections_table: &str,
-    version: u64,
-    section: &str,
-    is_baseline: bool,
-) -> Result<Option<String>> {
-    let row: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT status FROM {} \
-         WHERE migration_version = $1 AND is_baseline = $2 AND section_name = $3",
-        sections_table
-    )))
-    .bind(version_to_db(version)?)
-    .bind(is_baseline)
-    .bind(section)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|(status,)| status))
 }
 
 /// Load and parse the sections of the migration (or baseline) file for a

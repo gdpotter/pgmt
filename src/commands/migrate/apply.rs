@@ -1,16 +1,15 @@
 use crate::commands::migrate::section_executor::{ExecutionMode, SectionExecutor};
+use crate::commands::migrate::target::with_target;
 use crate::config::Config;
-use crate::config::types::TrackingTable;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration::{
     ParsedMigration, discover_migrations, parse_migration_sections, validate_sections,
 };
 use crate::migration_tracking::section_tracking::{
-    RecordedSections, SectionStatus, section_statuses, validate_and_sync_section_checksums,
+    RecordedSections, SectionStatus, section_statuses,
 };
 use crate::migration_tracking::{
-    MigrationLock, calculate_checksum, ensure_section_tracking_table, ensure_tracking_table_exists,
-    format_tracking_table_name, initialize_sections, register_migration_start, version_from_db,
+    TrackingStore, calculate_checksum, initialize_sections, register_migration_start,
 };
 use crate::modules::{ModuleRuntime, ModuleSelection, SectionClassification, SkipNotice};
 use crate::progress::SectionReporter;
@@ -51,23 +50,22 @@ pub async fn cmd_migrate_apply(
         return Ok(());
     }
 
-    let pool =
-        crate::db::connection::connect_to_database(target.as_str(), "target database").await?;
-
-    // Serialize concurrent apply/provision runs against the same tracking table
-    // before reading the tracking table or applying anything. Held on a dedicated
-    // connection for the whole run; released explicitly on success (and on drop
-    // otherwise).
-    let lock = MigrationLock::acquire(target.as_str(), &config.migration.tracking_table).await?;
-
-    let result =
-        apply_with_module_guard(config, root_dir, &pool, &migrations, dry_run, &selection).await;
-    lock.release().await?;
-    result
+    with_target(config, target, dry_run, async |pool| {
+        apply_with_module_guard(
+            config,
+            root_dir,
+            pool,
+            &migrations,
+            has_baselines,
+            dry_run,
+            &selection,
+        )
+        .await
+    })
+    .await
 }
 
-/// The module-aware body of `migrate apply`, split out so the advisory lock
-/// wraps every path (including the guards' refusals) with a single release.
+/// The module-aware body of `migrate apply`.
 ///
 /// Under `dry_run` every guard still runs — a refusal is exactly what a preview
 /// must surface — but nothing is subscribed, recorded or executed: the run ends
@@ -77,6 +75,7 @@ async fn apply_with_module_guard(
     root_dir: &Path,
     pool: &PgPool,
     migrations: &[ParsedMigration],
+    has_committed_baseline: bool,
     dry_run: bool,
     selection: &ModuleSelection,
 ) -> Result<()> {
@@ -102,10 +101,7 @@ async fn apply_with_module_guard(
     //   the watermark past content the base already has. So a base-only (or
     //   any-unaffected-module) apply is safe to proceed; only refuse when the
     //   selection actually names one of the half-built modules.
-    ensure_tracking_table_exists(pool, &config.migration.tracking_table).await?;
-    ensure_section_tracking_table(pool, &config.migration.tracking_table).await?;
-    let store =
-        crate::migration_tracking::TrackingStore::new(pool, &config.migration.tracking_table)?;
+    let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
 
     // First-contact guard: in a repo that ships committed baselines, a fresh
     // target must be provisioned, not applied to. A bare `apply` against a
@@ -115,8 +111,6 @@ async fn apply_with_module_guard(
     // genuinely-empty target so it can't fire on a mid-flight one, and skipped
     // entirely when the repo ships no baselines — that is the legitimate
     // apply-from-empty flow (fresh replay), which must keep working.
-    let baselines_dir = root_dir.join(&config.directories.baselines);
-    let has_committed_baseline = !crate::migration::discover_baselines(&baselines_dir)?.is_empty();
     if has_committed_baseline && store.main_table_is_empty().await? {
         anyhow::bail!(
             "this target has no baseline established; provision it first:\n  \
@@ -274,29 +268,18 @@ struct AppliedState {
 }
 
 impl AppliedState {
-    async fn load(pool: &PgPool, tracking_table: &TrackingTable) -> Result<Self> {
-        let tracking_table_name = format_tracking_table_name(tracking_table)?;
-        let rows: Vec<(i64, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT version, checksum, is_baseline FROM {}",
-            tracking_table_name
-        )))
-        .fetch_all(pool)
-        .await?;
-
-        let baseline_version = rows
-            .iter()
-            .filter(|(_, _, is_baseline)| *is_baseline)
-            .map(|(version, _, _)| version_from_db(*version))
-            .max();
-        let applied_migrations = rows
+    async fn load(store: &TrackingStore) -> Result<Self> {
+        let (baselines, migrations): (Vec<_>, Vec<_>) = store
+            .recorded_files()
+            .await?
             .into_iter()
-            .filter(|(_, _, is_baseline)| !*is_baseline)
-            .map(|(v, checksum, _)| (version_from_db(v), checksum))
-            .collect();
-
+            .partition(|(_, _, is_baseline)| *is_baseline);
         Ok(Self {
-            baseline_version,
-            applied_migrations,
+            baseline_version: baselines.iter().map(|(version, _, _)| *version).max(),
+            applied_migrations: migrations
+                .into_iter()
+                .map(|(version, checksum, _)| (version, checksum))
+                .collect(),
         })
     }
 
@@ -363,14 +346,15 @@ fn classify_migration(
 /// re-anchor is crossed — so the preview describes the run as it stands now,
 /// with each migration judged against the target's current state rather than
 /// the state its predecessors would have left behind.
-async fn preview_pending_migrations(
+pub(super) async fn preview_pending_migrations(
     pool: &PgPool,
     config: &Config,
     migrations: &[ParsedMigration],
     selection: &ModuleSelection,
     runtime: &ModuleRuntime,
 ) -> Result<()> {
-    let applied = AppliedState::load(pool, &config.migration.tracking_table).await?;
+    let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
+    let applied = AppliedState::load(&store).await?;
     let recorded_sections =
         RecordedSections::load_migrations(pool, &config.migration.tracking_table).await?;
 
@@ -474,10 +458,8 @@ async fn preview_pending_migrations(
 /// consider (e.g. provision passes only those after the baseline it just
 /// applied) and is responsible for connecting to the target.
 ///
-/// **Precondition:** the tracking tables already exist. Both command entry
-/// points (`cmd_migrate_apply` → `apply_with_module_guard`, and
-/// `cmd_migrate_provision` → `provision_inner`) ensure them once up front, so
-/// this shared loop does not.
+/// **Precondition:** the tracking tables already exist, which [`with_target`]
+/// sees to.
 ///
 /// The `runtime` carries the target's stored subscription and the committed
 /// re-anchors; this loop interleaves the **crossing loop** with section
@@ -499,7 +481,8 @@ pub(crate) async fn apply_pending_migrations(
     runtime: &mut ModuleRuntime,
 ) -> Result<bool> {
     let mut applied_any = false;
-    let applied = AppliedState::load(pool, &config.migration.tracking_table).await?;
+    let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
+    let applied = AppliedState::load(&store).await?;
 
     // Every recorded migration section row in one query, rather than one read
     // per migration file. The snapshot's precondition holds here: the loop
@@ -575,9 +558,8 @@ pub(crate) async fn apply_pending_migrations(
         // which (module, source) acquisition sections this migration carries:
         // a remap section is satisfiable when it will run in this apply.
         //
-        // The gate runs before the immutability/checksum-sync step below: a
-        // membrane refusal must abort before `update_stored_file_checksum`
-        // mutates the stored fingerprint, and both need only the parsed
+        // The gate runs before `check_file_unchanged` below: a membrane refusal
+        // must abort before that updates the stored checksums, and both need only the parsed
         // sections — no work is lost by deciding the refusal first.
         let acquirable = crate::modules::acquisition_pairs(&sections);
         let mut pending_crossing = runtime
@@ -593,48 +575,16 @@ pub(crate) async fn apply_pending_migrations(
             };
         }
 
-        // Immutability is enforced at section granularity (the unit of resume):
-        // an already-applied section may never change, but an unapplied one may
-        // be fixed in the repo and re-run. Validate the current file's sections
-        // against the registered rows; the whole-file checksum is only a
-        // fallback guard for legacy rows with no per-section checksums.
-        if let Some(stored_file_checksum) = registered {
-            let had_checksummed = validate_and_sync_section_checksums(
-                pool,
-                &config.migration.tracking_table,
+        store
+            .check_file_unchanged(
                 migration.version,
                 false,
                 &sections,
+                &checksum,
                 recorded_sections.for_version(migration.version),
+                registered.map(String::as_str),
             )
             .await?;
-            if stored_file_checksum != &checksum {
-                if !had_checksummed {
-                    // Legacy safety: no per-section checksums exist to validate,
-                    // so keep the original whole-file immutability bail.
-                    anyhow::bail!(
-                        "Migration {} has been modified after being applied!\n\
-                         Expected checksum: {}\n\
-                         Actual checksum:   {}\n\n\
-                         Migrations must be immutable once applied. If you need to make changes:\n\
-                         • Create a new migration with the changes\n\
-                         • Or roll back and recreate this migration (dangerous in production)",
-                        migration.version,
-                        stored_file_checksum,
-                        checksum
-                    );
-                }
-                // Sections validated; keep the main-row fingerprint current.
-                crate::migration_tracking::update_stored_file_checksum(
-                    pool,
-                    &config.migration.tracking_table,
-                    migration.version,
-                    false,
-                    &checksum,
-                )
-                .await?;
-            }
-        }
 
         // Version V's own selection and warnings see the post-crossing
         // vocabulary the gate computed — a split at V tags V's sections

@@ -6,6 +6,7 @@ pub mod provision;
 pub mod resolve;
 pub mod section_executor;
 pub mod status;
+pub mod target;
 pub mod update;
 
 // Re-export all command functions

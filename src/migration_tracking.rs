@@ -75,6 +75,12 @@ pub fn format_tracking_table_name(tracking_table: &TrackingTable) -> Result<Stri
     ))
 }
 
+/// Create the tracking tables, or bring older ones up to their current shape.
+pub async fn ensure_tracking_tables(pool: &PgPool, tracking_table: &TrackingTable) -> Result<()> {
+    ensure_tracking_table_exists(pool, tracking_table).await?;
+    ensure_section_tracking_table(pool, tracking_table).await
+}
+
 /// Initialize the migration tracking table in the database.
 ///
 /// This is the single source of truth for the tracking table's shape. All
@@ -428,29 +434,4 @@ pub async fn register_migration_start(
 /// Calculate checksum for migration content
 pub fn calculate_checksum(content: &str) -> String {
     format!("{:x}", md5::compute(content))
-}
-
-/// Update the stored whole-file checksum on a main tracking row. Called after
-/// per-section validation passes on a file whose bytes changed (e.g. an
-/// unapplied section was fixed in the repo) so the main-row fingerprint stays
-/// current — section rows remain authoritative for immutability.
-pub async fn update_stored_file_checksum(
-    pool: &PgPool,
-    tracking_table: &TrackingTable,
-    version: u64,
-    is_baseline: bool,
-    checksum: &str,
-) -> Result<()> {
-    let tracking_table_name = format_tracking_table_name(tracking_table)?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET checksum = $1 WHERE version = $2 AND is_baseline = $3",
-        tracking_table_name
-    )))
-    .bind(checksum)
-    .bind(version_to_db(version)?)
-    .bind(is_baseline)
-    .execute(pool)
-    .await
-    .with_context(|| format!("Failed to update stored checksum for version {}", version))?;
-    Ok(())
 }

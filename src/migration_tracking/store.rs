@@ -1,7 +1,9 @@
 //! The migration-tracking query surface.
 //!
-//! Every SQL statement that reads or writes pgmt's tracking tables is a
-//! method on [`TrackingStore`]. Three tables:
+//! Commands read and write pgmt's tracking tables through [`TrackingStore`]. The
+//! SQL that creates the tables, and that records a section as it runs, is in
+//! [`migration_tracking`](super) and [`section_tracking`](super::section_tracking).
+//! Three tables:
 //!
 //! - the main table (`pgmt_migrations` by default) — version anchors: one row
 //!   per applied migration/baseline with its whole-file checksum. A baseline
@@ -38,8 +40,12 @@
 
 use crate::config::types::TrackingTable;
 use crate::migration::section_parser::MigrationSection;
-use crate::migration_tracking::section_tracking::SectionStatus;
-use crate::migration_tracking::{format_tracking_table_name, version_from_db, version_to_db};
+use crate::migration_tracking::section_tracking::{
+    SectionStatus, StoredSection, validate_and_sync_section_checksums,
+};
+use crate::migration_tracking::{
+    calculate_checksum, format_tracking_table_name, version_from_db, version_to_db,
+};
 use crate::modules::{Subscription, SubscriptionSource};
 use anyhow::{Context, Result};
 use sqlx::PgPool;
@@ -152,6 +158,146 @@ impl TrackingStore {
         .await
         .context("Failed to check whether the tracking table is empty")?;
         Ok(!has_row)
+    }
+
+    /// Every recorded migration and baseline: its version, the checksum of its
+    /// whole file, and whether it is a baseline.
+    pub async fn recorded_files(&self) -> Result<Vec<(u64, String, bool)>> {
+        let rows: Vec<(i64, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT version, checksum, is_baseline FROM {}",
+            self.main
+        )))
+        .fetch_all(&self.pool)
+        .await?;
+        let rows = rows.into_iter();
+        Ok(rows
+            .map(|(version, checksum, is_baseline)| {
+                (version_from_db(version), checksum, is_baseline)
+            })
+            .collect())
+    }
+
+    /// Check that a migration or baseline file still holds what this target
+    /// already applied from it.
+    ///
+    /// The unit is the section: an applied one may never change, while one that
+    /// hasn't run yet may be fixed in the repo, and its row is updated to match.
+    /// `recorded` holds the file's section rows and `stored_checksum` the
+    /// checksum of the whole file as registered (`None` if it never was). The
+    /// whole-file checksum only decides for rows from before sections had their
+    /// own.
+    pub async fn check_file_unchanged(
+        &self,
+        version: u64,
+        is_baseline: bool,
+        sections: &[MigrationSection],
+        checksum: &str,
+        recorded: &[StoredSection],
+        stored_checksum: Option<&str>,
+    ) -> Result<()> {
+        let had_checksummed = validate_and_sync_section_checksums(
+            &self.pool,
+            &self.sections,
+            version,
+            is_baseline,
+            sections,
+            recorded,
+        )
+        .await?;
+
+        let Some(stored) = stored_checksum.filter(|stored| *stored != checksum) else {
+            return Ok(());
+        };
+        if had_checksummed {
+            return self
+                .update_file_checksum(version, is_baseline, checksum)
+                .await;
+        }
+        if is_baseline {
+            anyhow::bail!(
+                "Baseline {version} was modified after being partially applied!\n\
+                 Expected checksum: {stored}\n\
+                 Actual checksum:   {checksum}\n\n\
+                 A previous provision recorded some of this baseline's sections from \
+                 different content; resuming from the edited file would leave the target \
+                 matching neither version. Restore the baseline to the applied content to \
+                 resume, or reset the target and re-provision from the current baseline."
+            );
+        }
+        anyhow::bail!(
+            "Migration {version} has been modified after being applied!\n\
+             Expected checksum: {stored}\n\
+             Actual checksum:   {checksum}\n\n\
+             Migrations must be immutable once applied. If you need to make changes:\n\
+             • Create a new migration with the changes\n\
+             • Or roll back and recreate this migration (dangerous in production)"
+        );
+    }
+
+    /// Replace the recorded checksum of a whole migration or baseline file. The
+    /// section rows decide what may change; this only keeps the file's current.
+    pub async fn update_file_checksum(
+        &self,
+        version: u64,
+        is_baseline: bool,
+        checksum: &str,
+    ) -> Result<()> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {} SET checksum = $1 WHERE version = $2 AND is_baseline = $3",
+            self.main
+        )))
+        .bind(checksum)
+        .bind(version_to_db(version)?)
+        .bind(is_baseline)
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("Failed to update stored checksum for version {version}"))?;
+        Ok(())
+    }
+
+    /// Record a section as completed without running it.
+    pub async fn mark_section_completed(
+        &self,
+        version: u64,
+        is_baseline: bool,
+        section: &str,
+    ) -> Result<()> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {} SET status = 'completed', completed_at = NOW(), last_error = NULL
+             WHERE migration_version = $1 AND is_baseline = $2 AND section_name = $3",
+            self.sections
+        )))
+        .bind(version_to_db(version)?)
+        .bind(is_baseline)
+        .bind(section)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Make a recorded section describe `section`, found at `order` in its file.
+    pub async fn restamp_section(
+        &self,
+        version: u64,
+        is_baseline: bool,
+        order: i32,
+        section: &MigrationSection,
+    ) -> Result<()> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {} SET checksum = $1, mode = $2, module = $3, section_order = $4
+             WHERE migration_version = $5 AND is_baseline = $6 AND section_name = $7",
+            self.sections
+        )))
+        .bind(calculate_checksum(&section.checksum_content()))
+        .bind(section.mode.as_str())
+        .bind(section.module.as_deref())
+        .bind(order)
+        .bind(version_to_db(version)?)
+        .bind(is_baseline)
+        .bind(&section.name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// The stored whole-file checksum of the baseline row at `version`, if any.
