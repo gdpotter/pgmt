@@ -352,6 +352,18 @@ async fn test_sequence_outlives_the_table_that_owned_it() -> Result<()> {
     .await
 }
 
+/// A generated column goes before the columns it reads, whatever their order in
+/// the table.
+#[tokio::test]
+async fn test_generated_column_is_dropped_before_what_it_reads() -> Result<()> {
+    let generated = "integer GENERATED ALWAYS AS (a * 2) STORED";
+    let before = format!("CREATE TABLE public.t (a integer, twice {generated}, n integer)");
+    let after = format!("CREATE TABLE public.t (twice {generated}, a integer, n integer)");
+    let neither = "CREATE TABLE public.t (n integer)";
+    assert_applies_and_converges(&[&before], &[neither]).await?;
+    assert_applies_and_converges(&[&after], &[neither]).await
+}
+
 /// A sequence goes with the column or the table that owns it. Dropping it as well
 /// would fail, whether or not a primary key, another DEFAULT or a view uses it.
 #[tokio::test]

@@ -5,7 +5,7 @@
 //! `format_type` for a column's rendered type, and `pg_get_expr` for defaults and
 //! generation expressions.
 
-use crate::catalog::dependency::Dependency;
+use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::target::SubObject;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
@@ -334,12 +334,15 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
                 column: row.name.clone(),
             },
         };
-        // A DEFAULT can only name its own table through a constant such as
-        // `'t'::regclass`, and a generation expression reads its own columns;
-        // neither is a dependency on anything else.
+        // Of its own table, a generation expression reads other columns. The rest
+        // says nothing: that the expression goes with its own column, and that it
+        // uses the table as a whole, as a DEFAULT does through a constant such as
+        // `'t'::regclass`.
         let own = table.id();
         let mut used = shared.column_references(Class::PgAttrdef, row.attrelid, row.attnum);
-        used.retain(|dep| dep.on.object != own);
+        used.retain(|dep| {
+            dep.on.object != own || (dep.on.sub.is_some() && dep.hold == Hold::Blocks)
+        });
         dedup_preserving_order(&mut used);
         let used = used.into_iter().map(|dep| dep.of_part(expression.clone()));
         table.depends_on.extend(used);

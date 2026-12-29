@@ -462,8 +462,9 @@ async fn test_recorded_dependencies_match_pg_depend() -> Result<()> {
             .await?;
         let actual: BTreeSet<Edge> = rows
             .into_iter()
-            // A table's default on its own column, or a view's own rule.
-            .filter(|(from, to, ..)| from != to)
+            // What a table or a view has on itself: a column's NOT NULL or identity,
+            // a view's own rule. Only a generated column uses another column.
+            .filter(|(from, to, _, goes_with)| from != to || !goes_with)
             .flat_map(|(from, to, column, goes_with)| {
                 let hold = if goes_with {
                     Hold::GoesWith
@@ -473,6 +474,7 @@ async fn test_recorded_dependencies_match_pg_depend() -> Result<()> {
                 let column = column.map(|column| (from.clone(), column, hold));
                 std::iter::once((from, to, hold)).chain(column)
             })
+            .filter(|(from, to, _)| from != to)
             .collect();
 
         let missing = unexplained(&actual.difference(&recorded).cloned().collect(), NOT_NEEDED);

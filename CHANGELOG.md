@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recreating a view no longer loses its `INSTEAD OF` triggers. pgmt recreates a view when a column it reads changes type, for example, and Postgres drops the view's triggers with it.
 - A primary key can now be changed or renamed while a foreign key references it or a view groups by it. Postgres rejected the migration before with `cannot drop constraint ... because other objects depend on it`. The migration now drops the foreign keys and views first and creates them again afterwards.
 - Changing a primary key no longer loses its comment.
+- A column can now be dropped together with a generated column that reads it. The migration could drop them in the wrong order and fail with `cannot drop column ... because other objects depend on it`.
 - A `serial` column can now be dropped. The migration dropped its sequence as well, after Postgres had already removed it with the column, and failed with `sequence ... does not exist`. Dropping a table also works if another table's default used its sequence.
 - Dropping a primary key is no longer marked as destructive, the same as any other constraint: it removes no data.
 - A migration that drops a table or a view no longer drops its constraints, indexes, triggers, and policies first, unless something has to happen in between. Postgres removes them with it.
