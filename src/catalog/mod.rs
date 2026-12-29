@@ -26,6 +26,7 @@ pub mod sequence;
 pub mod table;
 pub mod target;
 pub mod triggers;
+pub mod unmanaged;
 pub mod utils;
 pub mod view;
 
@@ -92,6 +93,9 @@ pub struct Catalog {
     /// databases with the same schema can differ here, so it orders a plan and
     /// is never compared.
     pub creation_order: BTreeMap<DbObjectId, usize>,
+
+    /// What else is in the database, that no field here holds.
+    pub unmanaged: Vec<unmanaged::Unmanaged>,
 }
 
 impl Catalog {
@@ -216,6 +220,7 @@ impl Catalog {
         // cross-database comparison, so it dies here, at the firewall.
         let oid_index = raw::merge_indexes(oid_indexes)?;
         let grants = raw::grant::load(&mut tx, &oid_index).await?;
+        let unmanaged = raw::unmanaged::load(&mut tx, &oid_index).await?;
 
         tx.commit().await?;
 
@@ -241,6 +246,7 @@ impl Catalog {
             forward_deps: BTreeMap::new(),
             reverse_deps: BTreeMap::new(),
             creation_order: oid_index.creation_order(),
+            unmanaged,
         };
         catalog.rebuild_dependencies();
 
@@ -413,6 +419,7 @@ impl Catalog {
             forward_deps: _,
             reverse_deps: _,
             creation_order: _,
+            unmanaged: _,
         } = self;
 
         fn list<T: CatalogObject>(objects: &[T]) -> impl Iterator<Item = &dyn CatalogObject> {

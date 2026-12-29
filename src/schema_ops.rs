@@ -1,6 +1,7 @@
 use crate::catalog::Catalog;
 use crate::catalog::file_dependencies::{FileDependencyAugmentation, FileToObjectMapping};
 use crate::catalog::id::DependsOn;
+use crate::catalog::unmanaged::{self, Unmanaged};
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
 use crate::db::cleaner;
@@ -125,6 +126,13 @@ pub async fn build_desired_state(
             .await
         })
         .await?;
+    if !settled.unmanaged.is_empty() {
+        eprintln!(
+            "⚠️  Your schema files create objects pgmt doesn't support yet. It won't create \
+             or change them in any other database:\n{}",
+            unmanaged::list(&settled.unmanaged)
+        );
+    }
 
     Ok(DesiredState {
         base: settled.base,
@@ -150,6 +158,9 @@ pub struct Settled {
     pub base: Catalog,
     /// The same database after the plan.
     pub catalog: Catalog,
+    /// What was made on top of the base that pgmt has no support for, and so is
+    /// in neither the plan nor `catalog`.
+    pub unmanaged: Vec<Unmanaged>,
 }
 
 /// Apply pgmt's plan for `written` to `pool`, a pristine database, and load
@@ -179,6 +190,23 @@ pub async fn settle(
 
     let base = load(pool).await?;
 
+    let in_base = |object: &&Unmanaged| {
+        let mut base = base.unmanaged.iter();
+        base.any(|o| o.description == object.description)
+    };
+    let created = written.unmanaged.iter().filter(|o| !in_base(o)).cloned();
+    let (needed, others): (Vec<Unmanaged>, Vec<Unmanaged>) =
+        created.partition(|object| !object.needed_by.is_empty());
+    if !needed.is_empty() {
+        anyhow::bail!(
+            "pgmt doesn't support some objects that others need, so it can't create \
+             those correctly:\n{}\n\nTo manage them yourself, exclude their tables or \
+             schemas, and those of the objects that need them, under `objects.exclude` in \
+             pgmt.yaml.",
+            unmanaged::list(&needed)
+        );
+    }
+
     let sections = render_sections(&crate::modules::sectionize_unmoduled(&base, written)?);
     execute_sections(pool, &sections, |_| {})
         .await
@@ -200,7 +228,11 @@ pub async fn settle(
         );
     }
 
-    Ok(Settled { base, catalog })
+    Ok(Settled {
+        base,
+        catalog,
+        unmanaged: others,
+    })
 }
 
 /// Every object, column, attribute and constraint in the catalog, as messages

@@ -20,6 +20,7 @@
 //! A converter also accounts for what it drops: every raw row that does not
 //! become a logical object carries an [`exclusion::ExclusionReason`], so the
 //! rows a converter deliberately excludes can be told apart from rows it lost.
+//! What no fetch looks at is found by [`unmanaged`].
 
 use anyhow::{Context, Result};
 use std::collections::HashSet;
@@ -96,6 +97,7 @@ pub mod shared;
 pub mod snapshot;
 pub mod table;
 pub mod trigger;
+pub mod unmanaged;
 pub mod view;
 
 #[cfg(test)]

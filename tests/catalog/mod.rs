@@ -25,4 +25,5 @@ pub mod sequences;
 pub mod settings_audit;
 pub mod tables;
 pub mod triggers;
+pub mod unmanaged;
 pub mod views;

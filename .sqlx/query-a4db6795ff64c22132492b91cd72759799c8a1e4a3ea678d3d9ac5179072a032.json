@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.oid AS \"oid!\", c.relname AS \"name!\"\n        FROM pg_class c\n        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'oid'\n        WHERE c.relnamespace = 'pg_catalog'::regnamespace\n          AND c.relkind = 'r'\n          AND NOT c.relisshared\n          AND c.relname <> ALL($1::text[]::name[])\n        ORDER BY c.oid\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "oid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "a4db6795ff64c22132492b91cd72759799c8a1e4a3ea678d3d9ac5179072a032"
+}

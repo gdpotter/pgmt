@@ -57,7 +57,24 @@ decides, pgmt follows the order your schema files create things in. So write a
 function after what its body uses, and if that is in another file, add a
 [`-- require:` header](/docs/concepts/dependency-tracking).
 
+## Objects pgmt Doesn't Support
+
+If your schema files create an object pgmt doesn't support, pgmt names it:
+
+- It **warns** when nothing else depends on the object, such as an event trigger
+  or a publication. Everything else is applied, and you create that object
+  yourself.
+- It **stops** when an object pgmt manages needs it, such as a partition of a
+  partitioned table, or a view on a materialized view.
+
+To manage these yourself, exclude their tables or schemas, and those of the
+objects that need them, under
+[`objects.exclude`](/docs/reference/configuration).
+
 ## Known Issues and Sharp Edges
+
+- **Table inheritance isn't detected** — tables created with `INHERITS` are
+  managed as separate tables, without the link between them.
 
 - **Function body dependencies** — PostgreSQL doesn't track them (including
   `COLLATE` clauses inside a body), so the order of your files matters (see

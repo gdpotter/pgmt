@@ -39,6 +39,8 @@ pub struct RawDomain {
     /// is the converter's call.
     pub collation_namespace: Option<Oid>,
     pub collation_name: Option<String>,
+    /// The constraint behind `not_null`, which PostgreSQL has from version 17 on.
+    pub not_null_oid: Option<Oid>,
 }
 
 /// One CHECK constraint on a domain, already rendered by
@@ -91,7 +93,7 @@ pub async fn load_with_exclusions(
 
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
-    let index = OidIndex::from_pairs(
+    let mut index = OidIndex::from_pairs(
         Class::PgType,
         converted
             .objects
@@ -103,6 +105,14 @@ pub async fn load_with_exclusions(
         domain.comment = comments.get(&domain.id()).map(|text| text.to_string());
     }
 
+    let checks = raw.check_constraints.iter().map(|c| (c.domain_oid, c.oid));
+    let not_null = raw.domains.iter();
+    let not_null = not_null.filter_map(|d| Some((d.oid, d.not_null_oid?)));
+    for (domain, constraint) in checks.chain(not_null) {
+        if let Some(id) = index.get(Class::PgType, domain).cloned() {
+            index.insert(Class::PgConstraint, constraint, id)?;
+        }
+    }
     converted.index = index;
 
     Ok(converted.map(|(_, domain)| domain))
@@ -258,8 +268,10 @@ async fn fetch_domains(conn: &mut PgConnection) -> Result<Vec<RawDomain>> {
             t.typnotnull AS "not_null!",
             pg_catalog.pg_get_expr(t.typdefaultbin, 0) AS "default?",
             coll.collnamespace AS "collation_namespace?",
-            coll.collname AS "collation_name?"
+            coll.collname AS "collation_name?",
+            nn.oid AS "not_null_oid?"
         FROM pg_type t
+        LEFT JOIN pg_constraint nn ON nn.contypid = t.oid AND nn.contype = 'n'
         LEFT JOIN pg_collation coll ON coll.oid = t.typcollation AND t.typcollation != 0
         WHERE t.typtype = 'd'
         ORDER BY t.oid
@@ -280,6 +292,7 @@ async fn fetch_domains(conn: &mut PgConnection) -> Result<Vec<RawDomain>> {
             default: row.default,
             collation_namespace: row.collation_namespace,
             collation_name: row.collation_name,
+            not_null_oid: row.not_null_oid,
         })
         .collect())
 }

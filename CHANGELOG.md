@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Bug Fixes
 
 - Functions that call each other are now created in the order your schema files create them ([#7](https://github.com/gdpotter/pgmt/issues/7)). Postgres doesn't record which functions a SQL function calls, so pgmt went by name, and creating a function before one it calls failed with `function ... does not exist`. A migration now follows the order of your schema files for everything that no dependency puts in order, so a new migration can list its statements in another order than before.
+- Objects pgmt doesn't support are no longer left out silently. If your schema files create one, such as a materialized view, an event trigger, or a publication, pgmt now names it in a warning. If an object pgmt does manage needs one, pgmt stops: a partition used to be created as an ordinary table, without its partitioned table. `pgmt init` lists what it can't import. To keep managing such objects yourself, exclude their tables or schemas under `objects.exclude`.
 
 ## 0.6.8 - 2026-12-28
 

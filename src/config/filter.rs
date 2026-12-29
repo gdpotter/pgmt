@@ -135,6 +135,7 @@ impl ObjectFilter {
             forward_deps: _,
             reverse_deps: _,
             creation_order: _,
+            unmanaged,
         } = &mut catalog;
 
         schemas.retain(|x| self.should_include_schema(&x.name));
@@ -167,6 +168,12 @@ impl ObjectFilter {
             _ => self.should_include_schema(&grant.target.schema()),
         });
 
+        unmanaged.retain(|x| match (&x.schema, &x.relation) {
+            (Some(schema), Some(relation)) => self.should_include_table(schema, relation),
+            (Some(schema), None) => self.should_include_schema(schema),
+            (None, _) => true,
+        });
+
         // Keep the dependency maps consistent with the filtered object set —
         // consumers like `pgmt debug dependencies` iterate them directly.
         let present = catalog.object_ids();
@@ -174,6 +181,11 @@ impl ObjectFilter {
             .forward_deps
             .retain(|id, _| catalog::Catalog::id_present_in(&present, id));
         catalog.rebuild_reverse_deps();
+        for object in &mut catalog.unmanaged {
+            object
+                .needed_by
+                .retain(|id| catalog::Catalog::id_present_in(&present, id));
+        }
 
         catalog
     }

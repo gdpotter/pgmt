@@ -412,6 +412,18 @@ async fn import_catalog_from_source(
     {
         Ok(catalog) => {
             println!("✅ Schema import completed");
+            if !catalog.unmanaged.is_empty() {
+                println!(
+                    "⚠️  Left out, because pgmt doesn't support them yet:\n{}",
+                    crate::catalog::unmanaged::list(&catalog.unmanaged)
+                );
+                if catalog.unmanaged.iter().any(|o| !o.needed_by.is_empty()) {
+                    println!(
+                        "   What needs one of these was imported without it, so check its \
+                         schema file."
+                    );
+                }
+            }
             Ok(Some((catalog, substrate_exclusions)))
         }
         Err(e) => {

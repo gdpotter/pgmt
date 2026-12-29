@@ -8,6 +8,8 @@ use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::catalog::id::DbObjectId;
+use pgmt::config::filter::ObjectFilter;
+use pgmt::config::types::{Objects, TrackingTable};
 use pgmt::config::{Config, ShadowDatabase, ShadowResetMode};
 use pgmt::schema_ops::{build_desired_state, settle};
 
@@ -131,6 +133,73 @@ async fn test_settle_names_the_statement_that_fails() -> Result<()> {
             let error = format!("{:#}", result.err().expect("settle should fail"));
             assert!(error.contains("could not apply its own plan"), "{error}");
             assert!(error.contains("missing_table"), "{error}");
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+const PARTITIONED: &[&str] = &[
+    "CREATE TABLE kept (id int)",
+    "CREATE PUBLICATION feed FOR TABLE kept",
+    "CREATE TABLE events (at date) PARTITION BY RANGE (at)",
+    "CREATE TABLE events_2026 PARTITION OF events
+       FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+];
+
+/// The partition loads as a table of its own, which it must not become.
+#[tokio::test]
+async fn test_settle_stops_when_an_object_needs_an_unsupported_one() -> Result<()> {
+    with_test_db(async |written_db| {
+        with_test_db(async |settle_db| {
+            for statement in PARTITIONED {
+                written_db.execute(statement).await;
+            }
+            let written = Catalog::load_unfiltered(written_db.pool()).await?;
+            let result = settle(settle_db.pool(), &written, async |pool| {
+                Catalog::load_unfiltered(pool).await
+            })
+            .await;
+
+            let error = format!("{:#}", result.err().expect("settle should fail"));
+            let named = "table public.events (needed by table public.events_2026)";
+            assert!(error.contains(named), "{error}");
+            assert!(!error.contains("feed"), "{error}");
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn test_settle_ignores_unsupported_objects_that_are_excluded_or_in_the_base() -> Result<()> {
+    with_test_db(async |written_db| {
+        with_test_db(async |settle_db| {
+            for statement in PARTITIONED {
+                written_db.execute(statement).await;
+            }
+            let event_trigger = [
+                "CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'",
+                "CREATE EVENT TRIGGER audit ON ddl_command_end EXECUTE FUNCTION on_ddl()",
+            ];
+            for statement in event_trigger {
+                written_db.execute(statement).await;
+                settle_db.execute(statement).await;
+            }
+            let mut objects = Objects::default();
+            objects.exclude.tables.push("events*".to_string());
+            let filter = ObjectFilter::new(&objects, &TrackingTable::default());
+            let written = Catalog::load_managed(written_db.pool(), &filter).await?;
+            let settled = settle(settle_db.pool(), &written, async |pool| {
+                Catalog::load_managed(pool, &filter).await
+            })
+            .await?;
+
+            let unmanaged: Vec<String> =
+                settled.unmanaged.iter().map(ToString::to_string).collect();
+            assert_eq!(unmanaged, ["publication feed"]);
             Ok(())
         })
         .await

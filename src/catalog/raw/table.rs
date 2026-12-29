@@ -68,6 +68,10 @@ pub struct RawColumn {
     /// `attcollation`'s namespace and name, unresolved.
     pub collation_namespace: Option<Oid>,
     pub collation_name: Option<String>,
+    /// The `pg_attrdef` row that `expression` is from.
+    pub expression_oid: Option<Oid>,
+    /// The constraint behind `not_null`, which PostgreSQL has from version 18 on.
+    pub not_null_oid: Option<Oid>,
 }
 
 /// The sequence behind an identity column.
@@ -193,6 +197,17 @@ pub async fn load_with_exclusions(
         }
     }
 
+    for column in &raw.columns {
+        let Some(id) = index.get(Class::PgClass, column.attrelid).cloned() else {
+            continue;
+        };
+        if let Some(oid) = column.expression_oid {
+            index.insert(Class::PgAttrdef, oid, id.clone())?;
+        }
+        if let Some(oid) = column.not_null_oid {
+            index.insert(Class::PgConstraint, oid, id)?;
+        }
+    }
     converted.index = index;
 
     Ok(converted.map(|entry| entry.table))
@@ -474,13 +489,19 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             a.attcollation AS "attcollation!",
             t.typcollation AS "type_collation!",
             coll.collnamespace AS "collation_namespace?",
-            coll.collname AS "collation_name?"
+            coll.collname AS "collation_name?",
+            ad.oid AS "expression_oid?",
+            nn.oid AS "not_null_oid?"
         FROM pg_attribute a
         JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
         JOIN pg_type t ON t.oid = a.atttypid
         LEFT JOIN pg_attrdef ad
           ON ad.adrelid = a.attrelid
          AND ad.adnum = a.attnum
+        LEFT JOIN pg_constraint nn
+          ON nn.conrelid = a.attrelid
+         AND nn.contype = 'n'
+         AND nn.conkey = ARRAY[a.attnum]
         LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation != 0
         WHERE a.attnum > 0
           AND NOT a.attisdropped
@@ -507,6 +528,8 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             type_collation: row.type_collation,
             collation_namespace: row.collation_namespace,
             collation_name: row.collation_name,
+            expression_oid: row.expression_oid,
+            not_null_oid: row.not_null_oid,
         })
         .collect())
 }
