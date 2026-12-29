@@ -1,19 +1,23 @@
 //! What a step does to the objects around it, and the order that follows.
 //!
-//! A step stops using some things, removes some, creates some, and uses some.
-//! Two steps have to run in a certain order only when those overlap, so
-//! [`ordering_edges`] derives every dependency edge of a plan from the
+//! A step stops using some things, removes or changes some, creates some, and
+//! uses some. Two steps have to run in a certain order only when those overlap,
+//! so [`ordering_edges`] derives every dependency edge of a plan from the
 //! [`Effects`] of its steps:
 //!
 //! 1. a step that stops using something runs before the one that removes it;
 //! 2. something is removed before it is created again;
 //! 3. something is created before a step that uses it.
 //!
-//! What a step releases or destroys is read from the old catalog, and what it
+//! What a step releases or removes is read from the old catalog, and what it
 //! provides or requires from the new one.
+//!
+//! What a step removes or changes is also what the cascade starts from (see
+//! [`super::cascade`]).
 
 use crate::catalog::Catalog;
 use crate::catalog::constraint::ConstraintType;
+use crate::catalog::dependency::Hold;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::{AttrTarget, SubObject};
 use crate::diff::operations::{
@@ -26,9 +30,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub struct Effects {
     /// What the step stops using.
     releases: BTreeSet<AttrTarget>,
-    /// What the step removes, or changes in a way PostgreSQL refuses while
-    /// something uses it.
-    destroys: BTreeSet<AttrTarget>,
+    /// What the step removes, with what goes with it.
+    pub(super) removes: BTreeSet<AttrTarget>,
+    /// What the step changes in a way PostgreSQL refuses while something uses it.
+    pub(super) changes: BTreeSet<AttrTarget>,
+    /// What is no longer as it was once the step has run, though what uses it can
+    /// stay. This only orders the step.
+    replaces: BTreeSet<AttrTarget>,
     /// What exists, in its new form, once the step has run.
     provides: BTreeSet<AttrTarget>,
     /// What has to exist in its new form for the step to run.
@@ -37,7 +45,7 @@ pub struct Effects {
 
 impl Effects {
     /// `new_ids` are the [`Catalog::object_ids`] of `new`.
-    fn of(
+    pub(super) fn of(
         step: &MigrationStep,
         old: &Catalog,
         new: &Catalog,
@@ -53,7 +61,12 @@ impl Effects {
                     schema: schema.clone(),
                     name: name.clone(),
                 };
-                let table = AlteredTable { id, old, new };
+                let table = AlteredTable {
+                    id,
+                    old,
+                    new,
+                    new_ids,
+                };
                 let mut effects = Self::default();
                 for action in actions {
                     table.apply(action, &mut effects);
@@ -86,6 +99,20 @@ impl Effects {
                     ..Self::default()
                 }
             }
+            // The owner is set by the step above. A sequence is created before
+            // it, since the column's DEFAULT usually uses the sequence, and for
+            // the same reason doesn't have to be dropped before it.
+            MigrationStep::Sequence(_) => {
+                let mut effects = Self::of_object(step, old, new, new_ids);
+                let owner = |catalog: &Catalog| -> BTreeSet<AttrTarget> {
+                    let dependencies = catalog.dependencies_of(&step.id()).iter();
+                    let owner = dependencies.filter(|d| d.hold == Hold::GoesWith);
+                    owner.map(|d| d.on.clone()).collect()
+                };
+                effects.releases = &effects.releases - &owner(old);
+                effects.requires = &effects.requires - &owner(new);
+                effects
+            }
             MigrationStep::Index(IndexOperation::SetWithoutCluster { .. }) => Self {
                 requires: BTreeSet::from([AttrTarget::object(step.id())]),
                 ..Self::default()
@@ -95,10 +122,10 @@ impl Effects {
             }
             // The objects of the extension lose their old names.
             MigrationStep::Extension(ExtensionOperation::SetSchema { .. }) => Self {
-                destroys: BTreeSet::from([AttrTarget::object(step.id())]),
-                ..Self::of_object(step, old, new)
+                replaces: BTreeSet::from([AttrTarget::object(step.id())]),
+                ..Self::of_object(step, old, new, new_ids)
             },
-            _ => Self::of_object(step, old, new),
+            _ => Self::of_object(step, old, new, new_ids),
         }
     }
 
@@ -139,7 +166,12 @@ impl Effects {
     }
 
     /// A step that creates, drops or changes one whole object.
-    fn of_object(step: &MigrationStep, old: &Catalog, new: &Catalog) -> Self {
+    fn of_object(
+        step: &MigrationStep,
+        old: &Catalog,
+        new: &Catalog,
+        new_ids: &HashSet<DbObjectId>,
+    ) -> Self {
         let id = step.id();
         let object = AttrTarget::object(id.clone());
         match step.operation_kind() {
@@ -150,7 +182,7 @@ impl Effects {
             },
             OperationKind::Drop => Self {
                 releases: recorded_dependencies(&id, old),
-                destroys: BTreeSet::from([object]),
+                removes: removed_with(object, old, new_ids),
                 ..Self::default()
             },
             OperationKind::Alter => {
@@ -193,7 +225,7 @@ impl Effects {
             Self {
                 releases,
                 requires,
-                destroys: grant,
+                removes: grant,
                 ..Self::default()
             }
         } else {
@@ -213,6 +245,7 @@ struct AlteredTable<'a> {
     id: DbObjectId,
     old: &'a Catalog,
     new: &'a Catalog,
+    new_ids: &'a HashSet<DbObjectId>,
 }
 
 impl AlteredTable<'_> {
@@ -244,11 +277,12 @@ impl AlteredTable<'_> {
                 effects.requires.extend(uses(&self.id, None, self.new));
             }
             ColumnAction::Drop { name } => {
-                effects.destroys.insert(self.column(name));
+                let removed = removed_with(self.column(name), self.old, self.new_ids);
+                effects.removes.extend(removed);
                 effects.releases.extend(self.column_uses(name, self.old));
             }
             ColumnAction::AlterType { name, .. } => {
-                effects.destroys.insert(self.column(name));
+                effects.changes.insert(self.column(name));
                 effects.provides.insert(self.column(name));
                 let part = SubObject::Column { name: name.clone() };
                 let requires = uses(&self.id, Some(&part), self.new);
@@ -338,9 +372,33 @@ impl AlteredTable<'_> {
             if is_last {
                 effects.provides.insert(key.clone());
             }
-            effects.destroys.insert(key);
+            effects.replaces.insert(key);
         }
     }
+}
+
+/// What is gone once `target` is removed: also what goes with it, and with that
+/// in turn. Something the new catalog still has isn't in here, since a step of
+/// its own takes it out of the way first.
+fn removed_with(
+    target: AttrTarget,
+    old: &Catalog,
+    new_ids: &HashSet<DbObjectId>,
+) -> BTreeSet<AttrTarget> {
+    let mut removed = BTreeSet::new();
+    let mut to_visit = vec![target];
+    while let Some(target) = to_visit.pop() {
+        for (dependent, hold) in old.reverse_deps.get(&target).into_iter().flatten() {
+            if *hold == Hold::GoesWith
+                && !new_ids.contains(&dependent.object)
+                && !removed.contains(dependent)
+            {
+                to_visit.push(dependent.clone());
+            }
+        }
+        removed.insert(target);
+    }
+    removed
 }
 
 /// Everything an object uses.
@@ -381,15 +439,18 @@ pub fn ordering_edges(
 ) -> Vec<(usize, usize)> {
     type ByObject = BTreeMap<DbObjectId, Vec<(AttrTarget, usize)>>;
     let mut releases = ByObject::new();
-    let mut destroys = ByObject::new();
+    let mut removes = ByObject::new();
     let mut provides = ByObject::new();
     let mut requires = ByObject::new();
     let new_ids = new.object_ids();
     for (i, step) in steps.iter().enumerate() {
         let effects = Effects::of(step, old, new, &new_ids);
+        let mut removed = effects.removes;
+        removed.extend(effects.changes);
+        removed.extend(effects.replaces);
         for (targets, by_object) in [
             (effects.releases, &mut releases),
-            (effects.destroys, &mut destroys),
+            (removed, &mut removes),
             (effects.provides, &mut provides),
             (effects.requires, &mut requires),
         ] {
@@ -404,8 +465,8 @@ pub fn ordering_edges(
 
     let mut edges = Vec::new();
     for (earlier, later) in [
-        (&releases, &destroys),
-        (&destroys, &provides),
+        (&releases, &removes),
+        (&removes, &provides),
         (&provides, &requires),
     ] {
         for (object, befores) in earlier {

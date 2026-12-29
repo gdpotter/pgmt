@@ -12,7 +12,7 @@ use tracing::info;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
-use crate::catalog::dependency::Dependency;
+use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::{Sequence, SequenceSettings};
 use crate::catalog::target::AttrTarget;
@@ -176,14 +176,17 @@ pub fn convert(raw: &RawSequences, shared: &SharedCatalog) -> Result<Converted<(
             Some(AttrTarget::column(table, &owner.column_name))
         });
 
-        // A sequence's dependency is its schema alone. The table an owned
-        // sequence belongs to is deliberately not a dependency: the table
-        // depends on the sequence through its column default, and the reverse
-        // edge would close a cycle. Ownership is restated by its own
-        // `ALTER SEQUENCE ... OWNED BY` step.
-        let depends_on = vec![Dependency::on(DbObjectId::Schema {
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
+        if let Some(owner) = &owned_by {
+            for on in [owner.clone(), owner.object.clone().into()] {
+                depends_on.push(Dependency {
+                    hold: Hold::GoesWith,
+                    ..Dependency::on(on)
+                });
+            }
+        }
 
         converted.objects.push((
             row.oid,

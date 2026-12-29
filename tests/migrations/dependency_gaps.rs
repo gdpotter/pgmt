@@ -6,7 +6,7 @@
 
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
-use pgmt::diff::operations::{DomainOperation, MigrationStep, TableOperation};
+use pgmt::diff::operations::{DomainOperation, MigrationStep, OperationKind, TableOperation};
 
 const F_INT: &str = "CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$";
 const F_BIGINT: &str = "CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql AS $$ SELECT 1 $$";
@@ -350,6 +350,75 @@ async fn test_sequence_outlives_the_table_that_owned_it() -> Result<()> {
         &["CREATE SEQUENCE public.q"],
     )
     .await
+}
+
+/// A sequence goes with the column or the table that owns it. Dropping it as well
+/// would fail, whether or not a primary key, another DEFAULT or a view uses it.
+#[tokio::test]
+async fn test_owned_sequence_goes_with_its_column() -> Result<()> {
+    let serial = "CREATE TABLE public.t (id serial PRIMARY KEY, n int)";
+    let plain = "CREATE TABLE public.t (n int)";
+    let grant = "GRANT USAGE ON SEQUENCE public.t_id_seq TO PUBLIC";
+    let comment = "COMMENT ON SEQUENCE public.t_id_seq IS 'ids'";
+    let view = "CREATE VIEW public.v AS SELECT last_value FROM public.t_id_seq";
+    let shares = "CREATE TABLE public.u (id int DEFAULT nextval('public.t_id_seq'))";
+    let shares_no_more = "CREATE TABLE public.u (id int)";
+    let default = "ALTER TABLE public.t ALTER n SET DEFAULT nextval('public.t_id_seq')";
+    let renamed = "CREATE TABLE public.t (n int, key serial)";
+
+    assert_applies_and_converges(&[serial, grant, comment], &[plain]).await?;
+    assert_applies_and_converges(&[serial, view], &[plain]).await?;
+    assert_applies_and_converges(&[serial, default], &[plain]).await?;
+    assert_applies_and_converges(&[serial, shares], &[plain, shares_no_more]).await?;
+    assert_applies_and_converges(&[serial, shares], &[shares_no_more]).await?;
+    assert_applies_and_converges(&[serial], &[renamed]).await
+}
+
+/// A sequence that moves to another column is released before its old one is
+/// dropped. Recreating it would lose its position.
+#[tokio::test]
+async fn test_sequence_moves_off_a_dropped_column() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    helper
+        .run_migration_test(
+            &["CREATE SEQUENCE public.q"],
+            &[
+                "CREATE TABLE public.t (a int, b int)",
+                "ALTER SEQUENCE public.q OWNED BY public.t.a",
+            ],
+            &[
+                "CREATE TABLE public.t (b int)",
+                "ALTER SEQUENCE public.q OWNED BY public.t.b",
+            ],
+            |steps, _| {
+                let touched = steps.iter().filter(|s| s.id().kind() == "sequence");
+                let kinds: Vec<_> = touched.map(|s| s.operation_kind()).collect();
+                assert_eq!(kinds, [OperationKind::Alter], "{steps:#?}");
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// PostgreSQL rebuilds a foreign key when the type of its own column changes, so
+/// only one whose referenced column changes has to go first.
+#[tokio::test]
+async fn test_foreign_key_stays_when_only_its_own_column_is_retyped() -> Result<()> {
+    let child = |id: &str| format!("CREATE TABLE public.c (p {id} REFERENCES public.p)");
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &["CREATE TABLE public.p (id int PRIMARY KEY)"],
+            &[&child("int")],
+            &[&child("bigint")],
+            |steps, _| {
+                assert_eq!(steps.len(), 1, "{steps:#?}");
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 /// A default moves to a new function that calls the recreated one the old

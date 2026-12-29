@@ -44,11 +44,6 @@ const NOT_NEEDED: &[Known] = &[
         &["schema public"],
         "public is in every database, so nothing has to create it first",
     ),
-    known(
-        "sequence *",
-        &["table *", "column *"],
-        "OWNED BY is set in a step of its own, after the sequence and the table",
-    ),
 ];
 
 /// Every `pg_depend` edge out of an object that isn't an extension's, with both

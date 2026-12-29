@@ -178,12 +178,13 @@ fn goes_along(u: &Use, dropped: &AttrTarget) -> bool {
             || !matches!(u.part, Some(SubObject::GeneratedExpression { .. }));
     }
     // An index or constraint goes with a column it covers, and is rebuilt when
-    // the column's type changes. A trigger or policy stands in the way.
-    let rebuilt = matches!(
+    // the column's type changes. A sequence goes with the column that owns it,
+    // and doesn't care about its type. A trigger or policy stands in the way.
+    let goes_with_column = matches!(
         u.by,
-        DbObjectId::Index { .. } | DbObjectId::Constraint { .. }
+        DbObjectId::Index { .. } | DbObjectId::Constraint { .. } | DbObjectId::Sequence { .. }
     );
-    u.on.as_ref() == Some(&dropped.object) && (dropped.sub.is_none() || rebuilt)
+    u.on.as_ref() == Some(&dropped.object) && (dropped.sub.is_none() || goes_with_column)
 }
 
 /// The table or view an object is part of. A sequence is part of the one whose
