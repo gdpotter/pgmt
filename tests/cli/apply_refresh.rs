@@ -44,7 +44,7 @@ async fn refresh_twice_then_apply(
         refresh(&mut session)?;
         session.expect(MENU)?;
         session.send("\r")?;
-        session.expect("Applied 1 changes")?;
+        session.expect("Applied 1 change")?;
         stop(&mut session)?;
 
         let tables: Vec<String> = sqlx::query_scalar(

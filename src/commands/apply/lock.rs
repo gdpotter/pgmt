@@ -1,52 +1,66 @@
-use crate::constants::LOCK_FILE_STALE_TIMEOUT;
-use anyhow::Result;
-use std::fs;
+use anyhow::{Context, Result, bail};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
-use tracing::warn;
 
-/// Concurrent run protection using a lock file
+/// Keeps a second `pgmt apply` from working on the same project at once.
+///
+/// The operating system holds the lock, for as long as the process keeps the
+/// file open. A file left behind by an apply that was killed is not locked.
 pub struct ApplyLock {
-    lock_file_path: PathBuf,
+    path: PathBuf,
+    _file: File,
 }
 
 impl ApplyLock {
-    pub fn new(root_dir: &Path) -> Self {
-        Self {
-            lock_file_path: root_dir.join(".pgmt_apply.lock"),
-        }
-    }
-
-    pub fn acquire(&self) -> Result<()> {
-        if let Ok(metadata) = fs::metadata(&self.lock_file_path)
-            && let Ok(modified) = metadata.modified()
-            && let Ok(elapsed) = modified.elapsed()
-        {
-            if elapsed > LOCK_FILE_STALE_TIMEOUT {
-                warn!("Removing stale lock file (older than 10 minutes)");
-                let _ = fs::remove_file(&self.lock_file_path);
-            } else {
-                return Err(anyhow::anyhow!(
-                    "Another pgmt apply operation is currently running.\n\n💡 If you're sure no other apply is running, remove: {}",
-                    self.lock_file_path.display()
-                ));
+    pub fn acquire(root_dir: &Path) -> Result<Self> {
+        let path = root_dir.join(".pgmt_apply.lock");
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("Failed to open lock file: {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { path, _file: file }),
+            Err(TryLockError::WouldBlock) => {
+                bail!("Another pgmt apply operation is currently running in this project.")
+            }
+            Err(TryLockError::Error(e)) => {
+                Err(e).with_context(|| format!("Failed to lock {}", path.display()))
             }
         }
-
-        let lock_content = format!(
-            "PID: {}\nStarted: {}",
-            std::process::id(),
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
-        );
-
-        fs::write(&self.lock_file_path, lock_content)
-            .map_err(|e| anyhow::anyhow!("Failed to create lock file: {}", e))?;
-
-        Ok(())
     }
 }
 
 impl Drop for ApplyLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_file_path);
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_lock_holds_however_long_the_apply_runs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let lock = ApplyLock::acquire(dir.path())?;
+        let day_ago = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        lock._file.set_modified(day_ago)?;
+        assert!(ApplyLock::acquire(dir.path()).is_err());
+
+        drop(lock);
+        ApplyLock::acquire(dir.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_left_behind_does_not_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(".pgmt_apply.lock"), "")?;
+        ApplyLock::acquire(dir.path())?;
+        Ok(())
     }
 }

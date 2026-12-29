@@ -319,7 +319,7 @@ pub async fn desired_and_target(
 /// A target that already matches needs no settling. One the shadow cannot
 /// rebuild, such as a grant to a role the roles file does not create,
 /// compares as loaded.
-async fn settle_target(
+pub async fn settle_target(
     config: &Config,
     root_dir: &Path,
     shadow: &crate::config::ShadowDatabase,

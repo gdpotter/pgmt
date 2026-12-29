@@ -2,41 +2,28 @@ use anyhow::Result;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
-use tracing::{error, info};
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::{Instant, timeout_at};
+use tracing::error;
 
-use crate::config::Config;
+use super::{Apply, ExecutionMode};
+use crate::config::{Config, DevUrl, ShadowDatabase};
+use crate::constants::WATCH_DEBOUNCE_DURATION;
 use crate::db::schema_executor::RenderedSqlError;
 
-use super::ApplyOutcome;
-use super::ExecutionMode;
-use super::lock::ApplyLock;
-use super::shutdown::ShutdownSignal;
-use crate::constants::{WATCH_DEBOUNCE_DURATION, WATCH_POLL_TIMEOUT};
-
-/// Apply command with file watching support
-pub async fn cmd_apply_watch_impl(
+/// Apply the schema files now and again each time one changes, until the
+/// process is told to stop.
+pub async fn cmd_apply_watch(
     config: &Config,
     root_dir: &Path,
     execution_mode: ExecutionMode,
-    dev: &crate::config::DevUrl,
-    shadow: &crate::config::ShadowDatabase,
-) -> Result<ApplyOutcome> {
+    dev: &DevUrl,
+    shadow: &ShadowDatabase,
+) -> Result<()> {
     println!("👁️  Starting pgmt in watch mode...");
     println!("💡 Press Ctrl+C to stop watching");
-
-    let shutdown_signal = ShutdownSignal::new();
-    shutdown_signal.wait_for_signal().await;
-
-    // Acquire lock to prevent concurrent apply operations
-    info!("Checking for concurrent operations...");
-    let _lock = ApplyLock::new(root_dir);
-    _lock.acquire()?;
-
-    info!("Connecting to development database...");
-    let dev_pool =
-        crate::db::connection::connect_to_database(dev.as_str(), "development database").await?;
+    let apply = Apply::start(config, root_dir, execution_mode, dev, shadow).await?;
 
     // Watch before the initial apply, so a save made while it runs is queued
     // rather than missed.
@@ -45,14 +32,11 @@ pub async fn cmd_apply_watch_impl(
     // relative to the resolved project root. `root_dir` is empty when the
     // config file is in the working directory.
     let project_root = std::env::current_dir()?.join(root_dir).canonicalize()?;
-    let (tx, rx) = mpsc::channel();
+    let (tx, mut rx) = unbounded_channel();
     let mut watcher: RecommendedWatcher = Watcher::new(
         move |result: notify::Result<Event>| match result {
-            Ok(event) => {
-                if let Err(e) = tx.send(event) {
-                    error!("Failed to send file event: {}", e);
-                }
-            }
+            // Nobody is left to receive it once the watch is over.
+            Ok(event) => drop(tx.send(event)),
             Err(e) => error!("File watcher error: {}", e),
         },
         notify::Config::default(),
@@ -61,102 +45,31 @@ pub async fn cmd_apply_watch_impl(
     println!("\n👁️  Watching for changes in: {}", schema_dir.display());
 
     println!("\n🚀 Performing initial schema apply...");
-    let initial = super::plan_and_apply(
-        config,
-        root_dir,
-        &dev_pool,
-        shadow,
-        execution_mode.clone(),
-        &shutdown_signal,
-    )
-    .await;
-    if !report_apply(initial, &shutdown_signal) {
-        println!("👋 Watch mode stopped");
-        return Ok(ApplyOutcome::Cancelled);
-    }
-
-    loop {
-        if shutdown_signal.is_shutdown() {
-            println!("🛑 Shutdown signal received, stopping watch mode...");
-            break;
-        }
-
-        let first = match rx.recv_timeout(WATCH_POLL_TIMEOUT) {
-            Ok(event) => match get_changed_sql_file(&event) {
-                Some(path) => path.to_path_buf(),
-                None => continue,
-            },
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+    report_failure(apply.run().await);
+    while let Some(event) = rx.recv().await {
+        let Some(first) = get_changed_sql_file(&event) else {
+            continue;
         };
-        let changed = collect_changes(first, &rx, WATCH_DEBOUNCE_DURATION);
-
-        if shutdown_signal.is_shutdown() {
-            println!("🛑 Shutdown signal received, stopping watch mode...");
-            break;
-        }
-
+        let changed = collect_changes(first.to_path_buf(), &mut rx, WATCH_DEBOUNCE_DURATION).await;
         println!(
             "\n🔄 Change detected: {}",
             describe_changes(&changed, &project_root)
         );
-
-        let result = super::plan_and_apply(
-            config,
-            root_dir,
-            &dev_pool,
-            shadow,
-            execution_mode.clone(),
-            &shutdown_signal,
-        )
-        .await;
-        if !report_apply(result, &shutdown_signal) {
-            break;
-        }
+        report_failure(apply.run().await);
     }
-
-    println!("👋 Watch mode stopped");
-    Ok(ApplyOutcome::Cancelled)
+    Ok(())
 }
 
-/// Print how an apply went. A failure ends with a one-line status, so the
-/// file, line and error stay on screen however long the full error runs.
-/// Returns false when the user interrupted the apply.
-fn report_apply(result: Result<ApplyOutcome>, shutdown_signal: &ShutdownSignal) -> bool {
-    match result {
-        Ok(outcome) => {
-            match outcome {
-                ApplyOutcome::NoChanges => {
-                    println!("✅ No schema changes needed");
-                }
-                ApplyOutcome::Applied => {
-                    // Concise output already printed by execute_plan
-                }
-                ApplyOutcome::Skipped => {
-                    println!("✅ Safe operations applied (destructive skipped)");
-                }
-                ApplyOutcome::DestructiveRequired => {
-                    println!("⚠️  Destructive operations require --force");
-                }
-                ApplyOutcome::Cancelled => {
-                    println!("❌ Operation cancelled");
-                }
-            }
-            true
+/// Print why an apply failed. It ends with a one-line status, so the file, line
+/// and error stay on screen however long the full error runs.
+fn report_failure<T>(result: Result<T>) {
+    if let Err(e) = result {
+        let full = format!("{e:#}");
+        let status = status_line(&e);
+        if status != full {
+            println!("{full}\n");
         }
-        Err(e) if shutdown_signal.is_shutdown() || is_prompt_interrupt(&e) => {
-            println!("🛑 Operation interrupted, shutting down...");
-            false
-        }
-        Err(e) => {
-            let full = format!("{e:#}");
-            let status = status_line(&e);
-            if status != full {
-                println!("{full}\n");
-            }
-            println!("❌ {status}");
-            true
-        }
+        println!("❌ {status}");
     }
 }
 
@@ -181,16 +94,16 @@ fn status_line(error: &anyhow::Error) -> String {
 /// Editors emit several events per save, so one save becomes one apply.
 /// Events that arrive after the burst stay queued, so a save made while an
 /// apply runs triggers the next apply rather than being lost.
-fn collect_changes(
+async fn collect_changes(
     first: PathBuf,
-    rx: &mpsc::Receiver<Event>,
+    rx: &mut UnboundedReceiver<Event>,
     quiet: Duration,
 ) -> BTreeSet<PathBuf> {
     let mut changed = BTreeSet::from([first]);
     let mut deadline = Instant::now() + quiet;
     // A timeout ends the burst; a closed channel ends it too, and the watch
-    // loop sees the disconnect on its next receive.
-    while let Ok(event) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    // loop sees that on its next receive.
+    while let Ok(Some(event)) = timeout_at(deadline, rx.recv()).await {
         if let Some(path) = get_changed_sql_file(&event) {
             changed.insert(path.to_path_buf());
             deadline = Instant::now() + quiet;
@@ -216,18 +129,6 @@ fn describe_changes(changed: &BTreeSet<PathBuf>, root_dir: &Path) -> String {
     }
 }
 
-/// Whether `error` is the user pressing Ctrl+C at a prompt. The prompt fails
-/// with an interrupted read and raises SIGINT, but the shutdown flag that
-/// SIGINT sets may not be set yet when the error arrives.
-fn is_prompt_interrupt(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<dialoguer::Error>(),
-            Some(dialoguer::Error::IO(io)) if io.kind() == std::io::ErrorKind::Interrupted
-        )
-    })
-}
-
 /// Get the first changed SQL file from an event, if any
 fn get_changed_sql_file(event: &Event) -> Option<&Path> {
     // Only care about write events and creation/deletion
@@ -247,40 +148,15 @@ mod tests {
     use crate::db::schema_executor::{SourceContextStyle, SqlExecutionError};
     use anyhow::anyhow;
     use notify::event::ModifyKind;
-    use std::io;
-    use std::thread;
-
-    fn prompt_error(kind: io::ErrorKind) -> anyhow::Error {
-        anyhow::Error::from(dialoguer::Error::IO(io::Error::new(kind, "read")))
-    }
-
-    #[test]
-    fn ctrl_c_at_a_prompt_is_an_interrupt() {
-        assert!(is_prompt_interrupt(&prompt_error(
-            io::ErrorKind::Interrupted
-        )));
-        assert!(is_prompt_interrupt(
-            &prompt_error(io::ErrorKind::Interrupted).context("Failed to review steps")
-        ));
-    }
-
-    #[test]
-    fn other_errors_are_not_interrupts() {
-        assert!(!is_prompt_interrupt(&prompt_error(
-            io::ErrorKind::UnexpectedEof
-        )));
-        assert!(!is_prompt_interrupt(&anyhow!(
-            "new row violates check constraint: status <> 'cancelled' (interrupted)"
-        )));
-    }
+    use tokio::time::sleep;
 
     fn save(path: &str) -> Event {
         Event::new(EventKind::Modify(ModifyKind::Any)).add_path(PathBuf::from(path))
     }
 
-    #[test]
-    fn a_burst_of_events_is_one_change_set() {
-        let (tx, rx) = mpsc::channel();
+    #[tokio::test]
+    async fn a_burst_of_events_is_one_change_set() {
+        let (tx, mut rx) = unbounded_channel();
         // An editor's save: several events for the same file, plus a non-SQL file
         tx.send(save("/p/schema/a.sql")).unwrap();
         tx.send(save("/p/schema/a.sql")).unwrap();
@@ -289,9 +165,10 @@ mod tests {
 
         let changed = collect_changes(
             PathBuf::from("/p/schema/a.sql"),
-            &rx,
+            &mut rx,
             Duration::from_millis(50),
-        );
+        )
+        .await;
 
         assert_eq!(
             changed,
@@ -302,38 +179,40 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_change_inside_the_quiet_window_extends_it() {
-        let (tx, rx) = mpsc::channel();
-        let sender = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
+    #[tokio::test]
+    async fn a_change_inside_the_quiet_window_extends_it() {
+        let (tx, mut rx) = unbounded_channel();
+        let sender = tokio::spawn(async move {
+            sleep(Duration::from_millis(20)).await;
             tx.send(save("/p/schema/b.sql")).unwrap();
         });
 
         let changed = collect_changes(
             PathBuf::from("/p/schema/a.sql"),
-            &rx,
+            &mut rx,
             Duration::from_millis(300),
-        );
-        sender.join().unwrap();
+        )
+        .await;
+        sender.await.unwrap();
 
         assert!(changed.contains(Path::new("/p/schema/b.sql")));
     }
 
-    #[test]
-    fn a_change_after_the_quiet_window_stays_queued() {
-        let (tx, rx) = mpsc::channel();
-        let sender = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
+    #[tokio::test]
+    async fn a_change_after_the_quiet_window_stays_queued() {
+        let (tx, mut rx) = unbounded_channel();
+        let sender = tokio::spawn(async move {
+            sleep(Duration::from_millis(300)).await;
             tx.send(save("/p/schema/b.sql")).unwrap();
         });
 
         let changed = collect_changes(
             PathBuf::from("/p/schema/a.sql"),
-            &rx,
+            &mut rx,
             Duration::from_millis(20),
-        );
-        sender.join().unwrap();
+        )
+        .await;
+        sender.await.unwrap();
 
         assert_eq!(changed, BTreeSet::from([PathBuf::from("/p/schema/a.sql")]));
         // Not dropped: the watch loop receives it and applies again

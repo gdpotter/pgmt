@@ -443,13 +443,20 @@ async fn run_main(cli: Cli) -> Result<ExitCode> {
                     };
 
                     info!("Applying modular schema to dev");
-                    let outcome = if args.watch {
-                        commands::cmd_apply_watch(&config, &root_dir, execution_mode, &dev, &shadow)
-                            .await?
-                    } else {
+                    if args.watch {
+                        commands::cmd_apply_watch(
+                            &config,
+                            &root_dir,
+                            execution_mode,
+                            &dev,
+                            &shadow,
+                        )
+                        .await?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    let outcome =
                         commands::cmd_apply(&config, &root_dir, execution_mode, &dev, &shadow)
-                            .await?
-                    };
+                            .await?;
 
                     if outcome == ApplyOutcome::DestructiveRequired {
                         return Ok(ExitCode::from(2));

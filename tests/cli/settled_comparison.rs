@@ -198,7 +198,8 @@ async fn test_apply_of_a_real_change_next_to_hand_written_sql_converges() -> Res
             .command()
             .args(["apply", "--force"])
             .assert()
-            .success();
+            .success()
+            .stderr(predicate::str::is_empty());
         helper
             .command()
             .arg("diff")
