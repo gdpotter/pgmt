@@ -3,7 +3,7 @@ title: Roadmap
 description: Current status and future development plans for pgmt.
 ---
 
-_Last updated: November 2026_
+_Last updated: December 2026_
 
 ## Current State
 
@@ -11,6 +11,9 @@ pgmt supports most PostgreSQL schema objects: tables, views, functions, aggregat
 
 ### Recently Shipped
 
+- **Unsupported objects are named** (0.6.9): pgmt warns about an object it can't manage, and stops if something it manages needs it.
+- **Dry runs that match the deploy** (0.6.9): `pgmt migrate apply --dry-run` fails when the real run would refuse.
+- **More complete definitions** (0.6.8): range types, `UNLOGGED` tables, storage parameters, and more options of constraints, sequences, identity columns, and triggers.
 - **Modules** (0.6.0): partition a schema into named modules and deploy different subsets to different databases. See [Modules](/docs/guides/modules).
 - **Provisioning new environments** (0.6.0): `pgmt migrate provision` builds a fresh database from a baseline plus the migrations after it.
 - **Safer deploys** (0.6.0): concurrent `migrate apply` runs serialize behind an advisory lock, failed sections resume where they stopped, and `pgmt migrate resolve` repairs tracking state.

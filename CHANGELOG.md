@@ -7,27 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- pgmt now tells you when your schema files create something it doesn't support, such as a materialized view, an event trigger, or a publication. These were left out silently. It warns if nothing else needs the object, and stops if an object it manages does: a partition, for example, used to be created as an ordinary table without its partitioned table. To manage such objects yourself, exclude their tables or schemas under `objects.exclude`. `pgmt init` lists what it can't import.
+- `pgmt migrate apply --dry-run` and `pgmt migrate provision --dry-run` now fail when the real command would refuse to run, with the same error. They used to report success even if an applied migration had been edited since, so a CI job that runs one can start failing. They also no longer create or upgrade pgmt's tracking tables in the target, and `provision --dry-run` lists the sections it would run. SQL that fails when it runs is still only found by the real command.
+- Generated migrations follow the order of your schema files wherever no dependency decides, so a new migration can list its statements in another order than before.
+- Generated migrations leave out what Postgres does by itself. Dropping an object no longer revokes its privileges first, and dropping a table or view no longer drops its constraints, indexes, triggers, and policies one by one, unless something has to happen in between. Changing the type of a column no longer drops and creates its foreign key, unless the referenced column changes too.
+- Dropping a primary key no longer counts as destructive, the same as any other constraint: it removes no data.
+
 ### Bug Fixes
 
-- Functions that call each other are now created in the order your schema files create them ([#7](https://github.com/gdpotter/pgmt/issues/7)). Postgres doesn't record which functions a SQL function calls, so pgmt went by name, and creating a function before one it calls failed with `function ... does not exist`. A migration now follows the order of your schema files for everything that no dependency puts in order, so a new migration can list its statements in another order than before.
-- Objects pgmt doesn't support are no longer left out silently. If your schema files create one, such as a materialized view, an event trigger, or a publication, pgmt now names it in a warning. If an object pgmt does manage needs one, pgmt stops: a partition used to be created as an ordinary table, without its partitioned table. `pgmt init` lists what it can't import. To keep managing such objects yourself, exclude their tables or schemas under `objects.exclude`.
-- Running `pgmt init` again on an existing project now follows the shadow settings in its `pgmt.yaml`. An import with `reset: branch` dropped schemas in the shadow database itself, which that setting promises never to write to. With `reset: clean`, checking the generated files dropped schemas listed under `objects.exclude`.
-- `pgmt migrate apply --dry-run` and `pgmt migrate provision --dry-run` no longer create or upgrade pgmt's tracking tables in the target. `provision --dry-run` now also lists the sections it would run.
-- `pgmt migrate apply --dry-run` and `pgmt migrate provision --dry-run` now fail whenever the real command would refuse to run, with the same error. A dry run used to report success even if an applied migration had been edited since, or a migration had to be deployed together with another module. SQL that fails when it runs is still only found by the real command.
-- `pgmt apply --safe-only` no longer warns about a `Table count mismatch` when the only difference is what it skipped. After a full apply, pgmt now names anything in the dev database that still differs from your schema files, where before it only compared the number of tables, views, and functions.
-- `pgmt apply --watch` now keeps other applies out for as long as it runs. After ten minutes, a second `pgmt apply` could start alongside it. An apply that was killed also no longer blocks the next one.
-- `pgmt migrate validate --format json` now prints only JSON on stdout. The migrations it replayed were listed there first, so `jq` and other tools couldn't read the result. Messages about replaying migrations and waiting for Docker now go to stderr in every command, and `--quiet` leaves out the replay ones.
-- pgmt no longer leaves a shadow database container running when it is interrupted, or fails, while the container starts. A container that stopped right away was also reported as `no 5432/tcp port mapping`; pgmt now shows its logs, as it does for other startup failures.
-- Changing a trigger, or whether a policy is permissive or which command it is for, no longer loses its comment. Postgres can't alter these, so the migration drops and creates the trigger or policy, and the comment went with it.
-- Recreating a view no longer loses its `INSTEAD OF` triggers. pgmt recreates a view when a column it reads changes type, for example, and Postgres drops the view's triggers with it.
-- A primary key can now be changed or renamed while a foreign key references it or a view groups by it. Postgres rejected the migration before with `cannot drop constraint ... because other objects depend on it`. The migration now drops the foreign keys and views first and creates them again afterwards.
-- Changing a primary key no longer loses its comment.
+- A function that calls another is now created after it, if your schema files create them in that order ([#7](https://github.com/gdpotter/pgmt/issues/7)). Postgres doesn't record which functions a function's body calls, so pgmt went by name, and the migration could fail with `function ... does not exist`.
+- A primary key can now be changed or renamed while a foreign key references it or a view groups by it. The migration failed with `cannot drop constraint ... because other objects depend on it`. It now drops the foreign keys and views first and creates them again afterwards.
+- A `serial` column can now be dropped, and so can a table whose sequence another table's default uses. The migration tried to drop the sequence again after it had gone with the column, and failed with `sequence ... does not exist`.
 - A column can now be dropped together with a generated column that reads it. The migration could drop them in the wrong order and fail with `cannot drop column ... because other objects depend on it`.
-- A `serial` column can now be dropped. The migration dropped its sequence as well, after Postgres had already removed it with the column, and failed with `sequence ... does not exist`. Dropping a table also works if another table's default used its sequence.
-- Dropping a primary key is no longer marked as destructive, the same as any other constraint: it removes no data.
-- A migration that drops a table or a view no longer drops its constraints, indexes, triggers, and policies first, unless something has to happen in between. Postgres removes them with it.
-- Changing the type of a column that has a foreign key no longer drops and creates the foreign key, unless the column it references changes too. Postgres checks it again by itself.
-- A migration that drops an object no longer revokes the privileges on it first. Postgres removes them with the object.
+- Objects that a migration drops and creates again keep what is attached to them. Views lost their `INSTEAD OF` triggers, and primary keys, triggers, and policies lost their comments.
+- `pgmt init` on an existing project now follows the shadow settings in its `pgmt.yaml`. With `reset: branch`, it dropped schemas in the shadow database itself, which that setting promises never to write to. With `reset: clean`, it dropped schemas listed under `objects.exclude`.
+- After a full `pgmt apply`, pgmt now names anything in the dev database that still differs from your schema files. It only compared the number of tables, views, and functions, so it missed other differences, and `--safe-only` warned about a `Table count mismatch` for changes it had skipped on purpose.
+- `pgmt apply --watch` now keeps other applies out for as long as it runs, not just for the first ten minutes. An apply that was killed no longer blocks the next one.
+- `pgmt migrate validate --format json` now prints only JSON on stdout, so it can be piped to `jq`. In every command, messages about replaying migrations and waiting for Docker go to stderr, and `--quiet` leaves out the replay ones.
+- pgmt no longer leaves a shadow container running when it is interrupted, or fails, while the container starts. If the container stops right away, pgmt now shows its logs instead of `no 5432/tcp port mapping`.
 
 ## 0.6.8 - 2026-12-28
 
