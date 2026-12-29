@@ -7,6 +7,7 @@ use super::crossing::{
     CrossingCheck, PendingCrossing, ReAnchor, acquisition_pairs, discover_re_anchors,
     evaluate_crossing, run_eligible,
 };
+use crate::migration_tracking::Registration;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -451,12 +452,15 @@ impl ModuleRuntime {
         for module in self.established.difference(&rewritten) {
             store.remove_module(&mut *tx, module).await?;
         }
-        store
-            .record_crossing_consumption(&mut *tx, version, &checksum)
-            .await?;
-        store
-            .record_sections_satisfied(&mut tx, version, true, &relabeled)
-            .await?;
+        let registration = Registration {
+            version,
+            is_baseline: true,
+            description: "baseline",
+            checksum: &checksum,
+            to_run: &[],
+            satisfied: &relabeled,
+        };
+        store.register(&mut tx, &registration).await?;
         tx.commit()
             .await
             .with_context(|| format!("Failed to record crossing of re-anchor {}", version))?;

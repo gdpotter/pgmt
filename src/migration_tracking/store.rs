@@ -41,10 +41,11 @@
 use crate::config::types::TrackingTable;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration_tracking::section_tracking::{
-    SectionStatus, StoredSection, validate_and_sync_section_checksums,
+    SectionStatus, StoredSection, insert_pending_section, insert_satisfied_section,
+    validate_and_sync_section_checksums,
 };
 use crate::migration_tracking::{
-    calculate_checksum, format_tracking_table_name, version_from_db, version_to_db,
+    Registration, calculate_checksum, format_tracking_table_name, version_from_db, version_to_db,
 };
 use crate::modules::{Subscription, SubscriptionSource};
 use anyhow::{Context, Result};
@@ -545,70 +546,56 @@ impl TrackingStore {
         Ok(cursor.map(version_from_db))
     }
 
-    /// Record that this target consumed the re-anchor at `version`: upsert its
-    /// baseline main row with the file `checksum`. Consumption is a
-    /// what-happened fact, recorded where they live — the baseline row itself is
-    /// the record; no marker column distinguishes it, and its zero (or
-    /// `satisfied`) section rows carry the trace of what the crossing relabeled.
-    /// On a row a provision or adoption already wrote, the upsert is a no-op that
-    /// preserves the existing row. Either way the stored checksum must equal
-    /// `checksum` — per-artifact immutability extends to crossings, so an edited
-    /// re-anchor is detectable against every target that consumed it. Runs on
-    /// the caller's executor (the crossing transaction); a mismatch bails and
-    /// the transaction rolls back.
-    pub async fn record_crossing_consumption<'e>(
-        &self,
-        executor: impl sqlx::PgExecutor<'e>,
-        version: u64,
-        checksum: &str,
-    ) -> Result<()> {
-        // The upsert returns the row's resulting checksum: our own on a fresh
-        // insert, the pre-existing one on conflict (the self-assignment leaves
-        // it untouched but still returns the row).
-        let stored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {main} (version, description, checksum, is_baseline)
-             VALUES ($1, 'baseline', $2, TRUE)
-             ON CONFLICT (version, is_baseline)
-             DO UPDATE SET checksum = {main}.checksum
-             RETURNING checksum",
-            main = self.main
-        )))
-        .bind(version_to_db(version)?)
-        .bind(checksum)
-        .fetch_one(executor)
-        .await
-        .with_context(|| format!("Failed to record consumption of re-anchor {version}"))?;
-
-        if stored != checksum {
-            anyhow::bail!(
-                "re-anchor {version} was edited after it was consumed here.\n\
-                 Recorded checksum: {stored}\n\
-                 Current file:      {checksum}\n\n\
-                 A consumed re-anchor is immutable — its remap instructions are pinned so \
-                 every target that crossed it agrees on what moved. Restore \
-                 baseline_{version}.sql to the consumed content, or reset this target and \
-                 re-provision from the current baseline."
-            );
-        }
-        Ok(())
-    }
-
-    /// Record `sections` of the baseline at `version` as `satisfied` on the
-    /// caller's connection (the crossing transaction): a remap section whose
-    /// source the target already holds, so nothing ran — the objects are
-    /// present under the source's name and the crossing relabeled them.
-    /// Insert-then-mark; an existing row keeps its status (a completed section
-    /// is never demoted). Takes `&mut PgConnection` because each section needs
-    /// two statements sharing the transaction.
-    pub async fn record_sections_satisfied(
+    /// Record that a migration or baseline has started: its own row, and one for
+    /// each section this run accounts for.
+    ///
+    /// Rows already there are left alone, so this also covers a run that
+    /// resumes, and one that adds a module's sections to a version recorded
+    /// earlier. Whether a file is fully applied is derived from its section
+    /// rows, so the caller's transaction is what keeps a crash from leaving a
+    /// file recorded with none.
+    pub async fn register(
         &self,
         conn: &mut sqlx::PgConnection,
-        version: u64,
-        is_baseline: bool,
-        sections: &[(i32, MigrationSection)],
+        registration: &Registration<'_>,
     ) -> Result<()> {
-        for (order, section) in sections {
-            crate::migration_tracking::section_tracking::insert_satisfied_section(
+        let Registration {
+            version,
+            is_baseline,
+            description,
+            checksum,
+            to_run,
+            satisfied,
+        } = *registration;
+        let kind = if is_baseline { "baseline" } else { "migration" };
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (version, description, checksum, is_baseline)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (version, is_baseline) DO NOTHING",
+            self.main
+        )))
+        .bind(version_to_db(version)?)
+        .bind(description)
+        .bind(checksum)
+        .bind(is_baseline)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("Failed to record {kind} {version} in tracking table"))?;
+
+        for (order, section) in to_run {
+            insert_pending_section(
+                &mut *conn,
+                &self.sections,
+                version,
+                is_baseline,
+                *order,
+                section,
+            )
+            .await?;
+        }
+        for (order, section) in satisfied {
+            insert_satisfied_section(
                 &mut *conn,
                 &self.sections,
                 version,

@@ -5,20 +5,43 @@ use pgmt::config::types::TrackingTable;
 use pgmt::migration::section_parser::MigrationSection;
 use pgmt::migration::{parse_migration_sections, validate_sections};
 use pgmt::migration_tracking::section_tracking::{
-    RecordedSections, SectionStatus, ensure_section_tracking_table, get_section_status,
-    initialize_sections, section_statuses,
+    RecordedSections, SectionStatus, get_section_status, section_statuses,
+};
+use pgmt::migration_tracking::{
+    ensure_tracking_tables, register_baseline_start, register_migration_start,
 };
 use pgmt::progress::SectionReporter;
+use sqlx::PgPool;
 use std::path::Path;
 
 /// Pair each section with its full-file index — the `section_order` that
-/// `initialize_sections` now expects the caller to supply explicitly.
+/// registration expects the caller to supply.
 fn ordered(sections: &[MigrationSection]) -> Vec<(i32, MigrationSection)> {
     sections
         .iter()
         .enumerate()
         .map(|(i, s)| (i as i32, s.clone()))
         .collect()
+}
+
+/// Record a migration as started, with all of `sections` still to run.
+async fn register(
+    pool: &PgPool,
+    tracking_table: &TrackingTable,
+    version: u64,
+    sections: &[MigrationSection],
+) -> Result<()> {
+    let to_run = ordered(sections);
+    register_migration_start(
+        pool,
+        tracking_table,
+        version,
+        "test",
+        "checksum",
+        &to_run,
+        &[],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -46,8 +69,8 @@ ALTER TABLE users ADD COLUMN email TEXT;
 
         // Setup section tracking
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 1, false, &ordered(&sections)).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 1, &sections).await?;
 
         // Execute sections
         let reporter = SectionReporter::new(sections.len(), false);
@@ -97,8 +120,8 @@ async fn test_legacy_migration_compatibility() -> Result<()> {
 
         // Setup and execute
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 1, false, &ordered(&sections)).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 1, &sections).await?;
 
         let reporter = SectionReporter::new(sections.len(), false);
         let mut executor = SectionExecutor::new(
@@ -149,8 +172,8 @@ ALTER TABLE inventory ADD COLUMN location TEXT;
         let sections = parse_migration_sections(Path::new("test.sql"), migration_sql)?;
 
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 1, false, &ordered(&sections)).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 1, &sections).await?;
 
         // Execute only first section
         let reporter = SectionReporter::new(sections.len(), false);
@@ -234,8 +257,8 @@ CREATE INDEX CONCURRENTLY idx_customers_email ON customers(email);
         validate_sections(&sections)?;
 
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 1, false, &ordered(&sections)).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 1, &sections).await?;
 
         let reporter = SectionReporter::new(sections.len(), false);
         let mut executor = SectionExecutor::new(
@@ -291,8 +314,8 @@ CREATE INDEX CONCURRENTLY idx_items_name ON items(name);
         validate_sections(&sections)?;
 
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 1, false, &ordered(&sections)).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 1, &sections).await?;
 
         let reporter = SectionReporter::new(sections.len(), false);
         let mut executor = SectionExecutor::new(
@@ -349,19 +372,21 @@ SELECT 2;
         validate_sections(&sections)?;
 
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
-        initialize_sections(db.pool(), &tracking_table, 10, false, &ordered(&sections)).await?;
-        initialize_sections(
-            db.pool(),
-            &tracking_table,
-            20,
-            false,
-            &ordered(&sections[..1]),
-        )
-        .await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
+        register(db.pool(), &tracking_table, 10, &sections).await?;
+        register(db.pool(), &tracking_table, 20, &sections[..1]).await?;
         // A baseline row at a version that also hosts migration rows: the
         // migration prefetch must not pick it up.
-        initialize_sections(db.pool(), &tracking_table, 10, true, &ordered(&sections)).await?;
+        register_baseline_start(
+            db.pool(),
+            &tracking_table,
+            10,
+            "test",
+            "checksum",
+            &ordered(&sections),
+            &[],
+        )
+        .await?;
 
         let recorded = RecordedSections::load_migrations(db.pool(), &tracking_table).await?;
 
@@ -396,7 +421,7 @@ SELECT 2;
 async fn test_empty_sections_execute_as_no_ops() -> Result<()> {
     with_test_db(async |db| {
         let tracking_table = TrackingTable::default();
-        ensure_section_tracking_table(db.pool(), &tracking_table).await?;
+        ensure_tracking_tables(db.pool(), &tracking_table).await?;
 
         for (version, label, migration_sql) in [
             (1, "whole empty file", ""),
@@ -412,14 +437,7 @@ async fn test_empty_sections_execute_as_no_ops() -> Result<()> {
             validate_sections(&sections)
                 .unwrap_or_else(|e| panic!("{label} should validate, got: {e}"));
 
-            initialize_sections(
-                db.pool(),
-                &tracking_table,
-                version,
-                false,
-                &ordered(&sections),
-            )
-            .await?;
+            register(db.pool(), &tracking_table, version, &sections).await?;
 
             let reporter = SectionReporter::new(sections.len(), false);
             let mut executor = SectionExecutor::new(

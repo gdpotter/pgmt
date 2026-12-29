@@ -42,13 +42,14 @@ CREATE INDEX idx_users_email ON users (email);
 
         let checksum = pgmt::migration_tracking::calculate_checksum(baseline_sql);
 
+        pgmt::migration_tracking::ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         pgmt::migration_tracking::register_baseline_start(
             db.pool(),
             &tracking_table,
             baseline_version,
             "initial baseline",
             &checksum,
-            &[],
+            &[], &[]
         )
         .await?;
 
@@ -161,13 +162,14 @@ CREATE TABLE customers (
         let checksum = pgmt::migration_tracking::calculate_checksum(baseline_sql);
 
         // This is what the enhanced init command would do
+        pgmt::migration_tracking::ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         pgmt::migration_tracking::register_baseline_start(
             db.pool(),
             &tracking_table,
             baseline_version,
             "initial schema baseline",
             &checksum,
-            &[],
+            &[], &[]
         )
         .await?;
 
@@ -224,7 +226,7 @@ CREATE TABLE customers (
             new_migration_version,
             "add invoices and index",
             "new_checksum",
-            &[],
+            &[], &[]
         )
         .await?;
 
@@ -267,6 +269,7 @@ async fn test_empty_database_baseline_no_steps() -> Result<()> {
             baseline_version,
             "empty baseline",
             "empty_checksum",
+            &[],
             &[],
         )
         .await?;
@@ -315,13 +318,14 @@ async fn test_complex_schema_changes_after_baseline() -> Result<()> {
         let baseline_sql = "Complex baseline with schema, enum, table, function";
         let checksum = pgmt::migration_tracking::calculate_checksum(baseline_sql);
 
+        pgmt::migration_tracking::ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         pgmt::migration_tracking::register_baseline_start(
             db.pool(),
             &tracking_table,
             baseline_version,
             "complex schema baseline",
             &checksum,
-            &[],
+            &[], &[]
         )
         .await?;
 

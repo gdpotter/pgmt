@@ -294,9 +294,7 @@ async fn backfill_synthetic_legacy_sections(
 
 /// Insert a single Pending section row carrying its checksum/mode/module and
 /// the recording pgmt version. `ON CONFLICT DO NOTHING` keeps registration
-/// idempotent across resume / module-adoption re-registration. The column
-/// list lives here so every registration path (migration, baseline,
-/// initialize_sections) stores identical metadata.
+/// idempotent across resume / module-adoption re-registration.
 pub(crate) async fn insert_pending_section<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     sections_table: &str,
@@ -330,10 +328,7 @@ pub(crate) async fn insert_pending_section<'e>(
 /// insert its Pending row (idempotent), then flip it to `satisfied` — but only
 /// if still `pending`, so a row that already completed/satisfied here is never
 /// demoted. The two statements share the caller's connection so the
-/// determination and the row land together (registration folds this into its
-/// own transaction; the crossing recorder runs it inside the crossing
-/// transaction). The single definition of the insert-then-mark-satisfied
-/// statement pair — every satisfied-recording path routes through here.
+/// determination and the row land together.
 pub(crate) async fn insert_satisfied_section(
     conn: &mut sqlx::PgConnection,
     sections_table: &str,
@@ -588,75 +583,6 @@ pub(super) async fn validate_and_sync_section_checksums(
     }
 
     Ok(has_checksummed)
-}
-
-/// Initialize sections for a migration or baseline (idempotent: rows already
-/// present — e.g. on a resumed run — are left untouched).
-///
-/// Each entry pairs a section with its `section_order`: the section's index in
-/// the full parsed migration/baseline file, supplied by the caller. The order
-/// must be stable per migration version rather than derived from a local
-/// `enumerate()` — under module subset deploy the sections of one version are
-/// registered across SEPARATE calls (base first, a module later), so a
-/// per-call index would restart at 0 and collide distinct sections on the same
-/// `section_order`.
-pub async fn initialize_sections(
-    pool: &PgPool,
-    tracking_table: &TrackingTable,
-    migration_version: u64,
-    is_baseline: bool,
-    sections: &[(i32, MigrationSection)],
-) -> Result<()> {
-    let sections_table = format_sections_table_name(tracking_table);
-
-    for (order, section) in sections {
-        insert_pending_section(
-            pool,
-            &sections_table,
-            migration_version,
-            is_baseline,
-            *order,
-            section,
-        )
-        .await?;
-    }
-
-    Ok(())
-}
-
-/// Record the given sections as `satisfied`: a remap
-/// section whose source the target already holds, so nothing runs — the
-/// objects are present under the source's name and a later crossing relabels
-/// them. Insert-then-mark inside one transaction so the determination and the
-/// row are atomic (the caller holds the advisory lock). Idempotent: an existing
-/// row keeps its status (a resumed adoption never demotes a completed section).
-pub async fn record_sections_satisfied(
-    pool: &PgPool,
-    tracking_table: &TrackingTable,
-    version: u64,
-    is_baseline: bool,
-    sections: &[(i32, MigrationSection)],
-) -> Result<()> {
-    if sections.is_empty() {
-        return Ok(());
-    }
-    let sections_table = format_sections_table_name(tracking_table);
-    let mut tx = pool.begin().await?;
-    for (order, section) in sections {
-        insert_satisfied_section(
-            &mut tx,
-            &sections_table,
-            version,
-            is_baseline,
-            *order,
-            section,
-        )
-        .await?;
-    }
-    tx.commit()
-        .await
-        .context("Failed to record satisfied sections")?;
-    Ok(())
 }
 
 /// Status of every recorded section for a version, derived from rows the caller

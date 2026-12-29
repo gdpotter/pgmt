@@ -5,11 +5,9 @@ use crate::config::Config;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration::{ParsedMigration, parse_migration_sections, validate_sections};
 use crate::migration_tracking::section_tracking::{
-    RecordedSections, SectionStatus, record_sections_satisfied, section_statuses,
+    RecordedSections, SectionStatus, section_statuses,
 };
-use crate::migration_tracking::{
-    TrackingStore, calculate_checksum, initialize_sections, register_migration_start,
-};
+use crate::migration_tracking::{TrackingStore, calculate_checksum, register_migration_start};
 use crate::modules::{
     ModuleRuntime, ModuleSelection, SectionClassification, SkipNotice, acquisition_pairs,
 };
@@ -318,31 +316,17 @@ impl MigrationWork<'_> {
     }
 
     /// Record the sections this run accounts for, before any of them runs.
-    ///
-    /// A first registration writes the migration's row and all its section rows
-    /// in one transaction, so a crash can't leave a migration with none. A
-    /// resumed one adds the sections this target hasn't seen, which is what
-    /// adopting a module does to past versions.
     async fn record(&self, pool: &PgPool, config: &Config) -> Result<()> {
-        let tracking_table = &config.migration.tracking_table;
-        let version = self.file.migration.version;
-        let SectionClassification {
-            to_run, to_satisfy, ..
-        } = &self.sections;
-        if !self.registered {
-            return register_migration_start(
-                pool,
-                tracking_table,
-                version,
-                &self.file.migration.description,
-                &self.file.checksum,
-                to_run,
-                to_satisfy,
-            )
-            .await;
-        }
-        initialize_sections(pool, tracking_table, version, false, to_run).await?;
-        record_sections_satisfied(pool, tracking_table, version, false, to_satisfy).await
+        register_migration_start(
+            pool,
+            &config.migration.tracking_table,
+            self.file.migration.version,
+            &self.file.migration.description,
+            &self.file.checksum,
+            &self.sections.to_run,
+            &self.sections.to_satisfy,
+        )
+        .await
     }
 
     /// Run the sections, each recorded as it completes.

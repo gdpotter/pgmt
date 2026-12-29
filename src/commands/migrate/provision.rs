@@ -181,36 +181,16 @@ async fn provision_inner(
             // everything else (plain sections, remap sections whose source the
             // target lacks) runs.
             let adopted: BTreeSet<&str> = needs_baseline.iter().map(String::as_str).collect();
-            let is_adopted = |section: &MigrationSection| {
-                section
-                    .module
-                    .as_deref()
-                    .is_some_and(|m| adopted.contains(m))
-            };
-            register_and_apply_baseline(
-                pool,
-                config,
-                &baseline,
-                &baseline.select(|section| {
-                    is_adopted(section) && !remap_source_held(section, runtime.established())
-                }),
-            )
-            .await?;
-
-            // Record the source-covered remap sections as `satisfied`:
-            // nothing ran for them, but they are accounted for so the crossing
-            // and the incomplete-baseline guard see them as covered.
-            let satisfied = baseline.select(|section| {
-                is_adopted(section) && remap_source_held(section, runtime.established())
-            });
-            crate::migration_tracking::section_tracking::record_sections_satisfied(
-                pool,
-                &config.migration.tracking_table,
-                baseline.version,
-                true,
-                &satisfied,
-            )
-            .await?;
+            let (satisfied, to_run): (Vec<_>, Vec<_>) = baseline
+                .select(|section| {
+                    section
+                        .module
+                        .as_deref()
+                        .is_some_and(|m| adopted.contains(m))
+                })
+                .into_iter()
+                .partition(|(_, section)| remap_source_held(section, runtime.established()));
+            register_and_apply_baseline(pool, config, &baseline, &to_run, &satisfied).await?;
             println!("✅ Adopted module(s) {}.", needs_baseline.join(", "));
         } else if dry_run {
             println!("Database is already provisioned; previewing any pending migrations.");
@@ -263,6 +243,7 @@ async fn provision_inner(
                 config,
                 &baseline,
                 &baseline.select(|section| selection.selects(section.module.as_deref())),
+                &[],
             )
             .await?;
 
@@ -324,14 +305,15 @@ fn report_unselected_baseline_modules(baseline: &BaselineFile, selection: &Modul
     }
 }
 
-/// Register the baseline row + Pending rows for the `selected` sections
-/// (first-touch, idempotent), then execute them. The registration-first order
-/// gives baselines the same resume semantics as migrations.
+/// Register a baseline with the sections this run accounts for, then run those
+/// in `to_run`. The registration-first order gives baselines the same resume
+/// semantics as migrations.
 async fn register_and_apply_baseline(
     pool: &PgPool,
     config: &Config,
     baseline: &BaselineFile,
-    selected: &[(i32, MigrationSection)],
+    to_run: &[(i32, MigrationSection)],
+    satisfied: &[(i32, MigrationSection)],
 ) -> Result<()> {
     let tracking_table = &config.migration.tracking_table;
     let version = baseline.version;
@@ -352,8 +334,9 @@ async fn register_and_apply_baseline(
         version,
         "baseline",
         &baseline.checksum,
-        selected,
+        to_run,
+        satisfied,
     )
     .await?;
-    apply_baseline_to_target(pool, tracking_table, version, selected, &baseline.name).await
+    apply_baseline_to_target(pool, tracking_table, version, to_run, &baseline.name).await
 }

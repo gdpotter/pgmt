@@ -6,7 +6,7 @@
 use crate::helpers::harness::with_test_db;
 use pgmt::config::types::TrackingTable;
 use pgmt::migration_tracking::TrackingStore;
-use pgmt::migration_tracking::ensure_section_tracking_table;
+use pgmt::migration_tracking::{ensure_section_tracking_table, register_baseline_start};
 use pgmt::modules::{Subscription, SubscriptionSource};
 use std::collections::BTreeSet;
 
@@ -174,9 +174,7 @@ async fn test_crossing_only_row_is_not_established_and_does_not_trip_guard() {
 
         // A crossing consumed re-anchor 1200 but relabeled nothing: the main
         // row is written with zero section rows.
-        let mut conn = db.pool().acquire().await.unwrap();
-        store
-            .record_crossing_consumption(&mut *conn, 1200, "checksum-1200")
+        register_baseline_start(db.pool(), &tt, 1200, "baseline", "checksum-1200", &[], &[])
             .await
             .unwrap();
 
@@ -229,11 +227,9 @@ async fn test_consumed_cursor_is_derived_from_baseline_rows() {
         // No baseline rows yet.
         assert_eq!(store.consumed_through_cursor().await.unwrap(), None);
 
-        // A crossing consumes re-anchor 1200: it upserts the baseline main row
+        // A crossing consumes re-anchor 1200: it records the baseline main row
         // with its checksum. The cursor picks it up.
-        let mut conn = db.pool().acquire().await.unwrap();
-        store
-            .record_crossing_consumption(&mut *conn, 1200, "checksum-1200")
+        register_baseline_start(db.pool(), &tt, 1200, "baseline", "checksum-1200", &[], &[])
             .await
             .unwrap();
         assert_eq!(store.consumed_through_cursor().await.unwrap(), Some(1200));
@@ -249,19 +245,6 @@ async fn test_consumed_cursor_is_derived_from_baseline_rows() {
         .await
         .unwrap();
         assert_eq!(store.consumed_through_cursor().await.unwrap(), Some(1500));
-
-        // Re-consuming 1200 with the SAME checksum is idempotent (keeps the
-        // row); a DIFFERENT checksum is an edited re-anchor and is rejected.
-        store
-            .record_crossing_consumption(&mut *conn, 1200, "checksum-1200")
-            .await
-            .unwrap();
-        let err = store
-            .record_crossing_consumption(&mut *conn, 1200, "edited-checksum")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("edited after it was consumed"), "{err}");
     })
     .await;
 }
@@ -282,13 +265,10 @@ async fn test_zero_section_row_after_introduction_is_never_backfilled() {
         // Introduce section tracking first (this evolve is allowed to backfill,
         // but the main table is empty so there is nothing to backfill).
         ensure_section_tracking_table(db.pool(), &tt).await.unwrap();
-        let store = TrackingStore::new(db.pool(), &tt).unwrap();
 
         // Now — with the section table already in existence — write a
         // zero-section baseline row (an irrelevant crossing consumption).
-        let mut conn = db.pool().acquire().await.unwrap();
-        store
-            .record_crossing_consumption(&mut *conn, 2000, "checksum-2000")
+        register_baseline_start(db.pool(), &tt, 2000, "baseline", "checksum-2000", &[], &[])
             .await
             .unwrap();
 

@@ -3,11 +3,12 @@ pub mod section_tracking;
 pub mod store;
 
 use crate::config::types::TrackingTable;
+use crate::migration::section_parser::MigrationSection;
 use anyhow::{Context, Result};
 use sqlx::PgPool;
 
 pub use advisory_lock::MigrationLock;
-pub use section_tracking::{ensure_section_tracking_table, initialize_sections};
+pub use section_tracking::ensure_section_tracking_table;
 pub use store::TrackingStore;
 
 /// Safely convert migration version from u64 to i64 for database storage
@@ -264,171 +265,78 @@ async fn migrate_tracking_table_schema(
     Ok(())
 }
 
-/// Register a migration/baseline as started: insert its main tracking row and
-/// its Pending section rows in one transaction, before any section executes.
+/// A migration or baseline this target starts to account for.
 ///
-/// Writing the row at start (rather than on completion) is what lets a failed
-/// run resume: the version row exists, and "fully applied" is *derived* — every
-/// section in the (checksummed) file has a Completed row. That distinction is
-/// only sound because this insert is atomic: a crash can never leave a version
-/// row with zero section rows. `insert_pending_section` uses `ON CONFLICT DO
-/// NOTHING`, so a resumed run preserves any rows a prior attempt left.
-///
-/// `on_conflict_ignore` governs the MAIN-row insert only, and is the sole
-/// behavioural difference between the two public wrappers: a baseline
-/// re-registers harmlessly (a resumed provision or a later module adoption
-/// touches the same version), so it ignores the conflict; a migration inserts
-/// exactly once.
-///
-/// Each section is paired with its `section_order` — its index in the full
-/// file — rather than a local `enumerate()`, so orders stay stable per version
-/// across the separate registration calls a module subset deploy makes (see
-/// [`section_tracking::initialize_sections`]).
-struct RegisterStart<'a> {
-    version: u64,
-    description: &'a str,
-    checksum: &'a str,
-    sections: &'a [(i32, crate::migration::section_parser::MigrationSection)],
-    /// Source-satisfied remap sections to record `satisfied` in the same
-    /// transaction as the main row + pending sections. Folding them in here is
-    /// what keeps first registration crash-atomic: an acquisition migration
-    /// (empty `sections`, non-empty `satisfied`) must never commit a main row
-    /// with zero section rows — the corrupt state apply hard-bails on.
-    satisfied: &'a [(i32, crate::migration::section_parser::MigrationSection)],
-    /// Whether these are baseline sections (part of the tracking key).
-    is_baseline: bool,
-    /// Governs the MAIN-row insert only: a baseline re-registers harmlessly
-    /// (`ON CONFLICT DO NOTHING`), a migration inserts exactly once.
-    on_conflict_ignore: bool,
+/// Each section comes with its index in the full file, which is its
+/// `section_order`. A deploy can register only some modules' sections and a
+/// later one the rest, so an index into the ones at hand would not be stable.
+pub struct Registration<'a> {
+    pub version: u64,
+    /// Whether this is a baseline. One version can have both.
+    pub is_baseline: bool,
+    pub description: &'a str,
+    pub checksum: &'a str,
+    /// The sections about to run.
+    pub to_run: &'a [(i32, MigrationSection)],
+    /// Remap sections whose objects the target already holds under the source's
+    /// name: nothing runs for them.
+    pub satisfied: &'a [(i32, MigrationSection)],
 }
 
-async fn register_start(
-    pool: &PgPool,
-    tracking_table: &TrackingTable,
-    params: RegisterStart<'_>,
-) -> Result<()> {
-    let RegisterStart {
-        version,
-        description,
-        checksum,
-        sections,
-        satisfied,
-        is_baseline,
-        on_conflict_ignore,
-    } = params;
-    let tracking_table_name = format_tracking_table_name(tracking_table)?;
-    let sections_table = section_tracking::format_sections_table_name(tracking_table);
-    let kind = if is_baseline { "baseline" } else { "migration" };
-    let conflict = if on_conflict_ignore {
-        " ON CONFLICT (version, is_baseline) DO NOTHING"
-    } else {
-        ""
-    };
-
-    let mut tx = pool.begin().await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (version, description, checksum, is_baseline) VALUES ($1, $2, $3, $4){}",
-        tracking_table_name, conflict
-    )))
-    .bind(version_to_db(version)?)
-    .bind(description)
-    .bind(checksum)
-    .bind(is_baseline)
-    .execute(&mut *tx)
-    .await
-    .with_context(|| format!("Failed to record {} {} in tracking table", kind, version))?;
-
-    for (order, section) in sections {
-        section_tracking::insert_pending_section(
-            &mut *tx,
-            &sections_table,
-            version,
-            is_baseline,
-            *order,
-            section,
-        )
-        .await?;
-    }
-
-    // Source-satisfied remap rows, recorded in the same transaction so the
-    // main row never commits without them.
-    for (order, section) in satisfied {
-        section_tracking::insert_satisfied_section(
-            &mut tx,
-            &sections_table,
-            version,
-            is_baseline,
-            *order,
-            section,
-        )
-        .await?;
-    }
-
-    tx.commit()
-        .await
-        .with_context(|| format!("Failed to register {} {} start", kind, version))?;
-
-    Ok(())
-}
-
-/// Register a baseline as started: the main row (idempotent — `ON CONFLICT DO
-/// NOTHING`, so a resumed provision or later module adoption re-registers
-/// harmlessly) plus its Pending section rows. Ensures the main tracking table
-/// exists first (the section table is the caller's precondition). See
-/// [`register_start`].
+/// Register a baseline in a transaction of its own. See
+/// [`TrackingStore::register`].
 pub async fn register_baseline_start(
     pool: &PgPool,
     tracking_table: &TrackingTable,
     version: u64,
     description: &str,
     checksum: &str,
-    sections: &[(i32, crate::migration::section_parser::MigrationSection)],
+    to_run: &[(i32, MigrationSection)],
+    satisfied: &[(i32, MigrationSection)],
 ) -> Result<()> {
-    ensure_tracking_table_exists(pool, tracking_table).await?;
-    register_start(
-        pool,
-        tracking_table,
-        RegisterStart {
-            version,
-            description,
-            checksum,
-            sections,
-            satisfied: &[],
-            is_baseline: true,
-            on_conflict_ignore: true,
-        },
-    )
-    .await
+    let registration = Registration {
+        version,
+        is_baseline: true,
+        description,
+        checksum,
+        to_run,
+        satisfied,
+    };
+    register_start(pool, tracking_table, &registration).await
 }
 
-/// Register a migration as started: the main row (inserted exactly once), its
-/// Pending section rows, and any source-satisfied remap sections — all in one
-/// transaction. `satisfied` is folded in here so first registration is
-/// crash-atomic even for an acquisition migration whose `sections` (to-run set)
-/// is empty. See [`register_start`].
+/// Register a migration in a transaction of its own. See
+/// [`TrackingStore::register`].
 pub async fn register_migration_start(
     pool: &PgPool,
     tracking_table: &TrackingTable,
     version: u64,
     description: &str,
     checksum: &str,
-    sections: &[(i32, crate::migration::section_parser::MigrationSection)],
-    satisfied: &[(i32, crate::migration::section_parser::MigrationSection)],
+    to_run: &[(i32, MigrationSection)],
+    satisfied: &[(i32, MigrationSection)],
 ) -> Result<()> {
-    register_start(
-        pool,
-        tracking_table,
-        RegisterStart {
-            version,
-            description,
-            checksum,
-            sections,
-            satisfied,
-            is_baseline: false,
-            on_conflict_ignore: false,
-        },
-    )
-    .await
+    let registration = Registration {
+        version,
+        is_baseline: false,
+        description,
+        checksum,
+        to_run,
+        satisfied,
+    };
+    register_start(pool, tracking_table, &registration).await
+}
+
+async fn register_start(
+    pool: &PgPool,
+    tracking_table: &TrackingTable,
+    registration: &Registration<'_>,
+) -> Result<()> {
+    let store = TrackingStore::new(pool, tracking_table)?;
+    let mut tx = pool.begin().await?;
+    store.register(&mut tx, registration).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Calculate checksum for migration content

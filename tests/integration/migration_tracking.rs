@@ -118,7 +118,7 @@ async fn test_same_version_migration_and_baseline_rows() -> Result<()> {
 
         register_migration_start(db.pool(), &tracking_table, 1234, "migration", "aaa", &[], &[])
             .await?;
-        register_baseline_start(db.pool(), &tracking_table, 1234, "baseline", "bbb", &[]).await?;
+        register_baseline_start(db.pool(), &tracking_table, 1234, "baseline", "bbb", &[], &[]).await?;
 
         let rows: Vec<(i64, bool)> = sqlx::query_as(
             "SELECT version, is_baseline FROM \"public\".\"paired_migrations\" ORDER BY is_baseline",
@@ -395,12 +395,14 @@ async fn test_register_baseline_start() -> Result<()> {
 
         let checksum = calculate_checksum("CREATE TABLE test (id INT);");
 
+        ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         register_baseline_start(
             db.pool(),
             &tracking_table,
             1234567890,
             "baseline",
             &checksum,
+            &[],
             &[],
         )
         .await?;
@@ -429,13 +431,14 @@ async fn test_get_applied_migrations() -> Result<()> {
 
         // Record a baseline
         let checksum = calculate_checksum("CREATE TABLE test (id INT);");
+        ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         register_baseline_start(
             db.pool(),
             &tracking_table,
             1234567890,
             "baseline",
             &checksum,
-            &[],
+            &[], &[]
         )
         .await?;
 
@@ -476,12 +479,14 @@ async fn test_baseline_creation_prevents_recreation() -> Result<()> {
         let baseline_sql = "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL);";
         let checksum = calculate_checksum(baseline_sql);
 
+        ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         register_baseline_start(
             db.pool(),
             &tracking_table,
             version,
             "initial baseline",
             &checksum,
+            &[],
             &[],
         )
         .await?;
@@ -545,12 +550,14 @@ async fn test_multiple_baselines_ordering() -> Result<()> {
         let version2 = 2000u64;
         let version3 = 1500u64; // Out of order insertion
 
+        ensure_tracking_table_exists(db.pool(), &tracking_table).await?;
         register_baseline_start(
             db.pool(),
             &tracking_table,
             version1,
             "first baseline",
             "checksum1",
+            &[],
             &[],
         )
         .await?;
@@ -562,6 +569,7 @@ async fn test_multiple_baselines_ordering() -> Result<()> {
             "second baseline",
             "checksum2",
             &[],
+            &[],
         )
         .await?;
 
@@ -571,6 +579,7 @@ async fn test_multiple_baselines_ordering() -> Result<()> {
             version3,
             "third baseline",
             "checksum3",
+            &[],
             &[],
         )
         .await?;
@@ -616,6 +625,7 @@ async fn test_tracking_table_custom_schema() -> Result<()> {
             version,
             "custom schema baseline",
             "test_checksum",
+            &[],
             &[],
         )
         .await?;
