@@ -4,7 +4,7 @@
 //! Loading lives in `catalog::raw::function`.
 
 use super::id::{DbObjectId, DependsOn};
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionKind {
@@ -33,7 +33,7 @@ pub struct Function {
     pub is_strict: bool,
     pub security_type: String,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 }
 
 impl Function {
@@ -60,7 +60,7 @@ impl DependsOn for Function {
         self.id()
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

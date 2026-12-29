@@ -74,7 +74,7 @@ impl ObjectFilter {
     /// A cast isn't in a schema. It is left out if every type and function of its
     /// own that it uses is in an excluded one.
     fn should_include_cast(&self, cast: &catalog::cast::Cast) -> bool {
-        let schemas = cast.depends_on.iter().filter_map(|d| d.object.schema());
+        let schemas = cast.depends_on.iter().filter_map(|d| d.on.object.schema());
         let mut included = schemas.map(|schema| self.should_include_schema(schema));
         included
             .next()
@@ -439,6 +439,7 @@ mod tests {
 mod substrate_filter_tests {
     use super::*;
     use crate::catalog::Catalog;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::extension::Extension;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::schema::Schema;
@@ -477,7 +478,7 @@ mod substrate_filter_tests {
                 relocatable: false,
                 comment: None,
                 default_comment: None,
-                depends_on: vec![AttrTarget::object(DbObjectId::Schema {
+                depends_on: vec![Dependency::on(DbObjectId::Schema {
                     name: "topology".to_string(),
                 })],
             },
@@ -486,7 +487,7 @@ mod substrate_filter_tests {
             DbObjectId::Extension {
                 name: "postgis_topology".to_string(),
             },
-            vec![AttrTarget::object(DbObjectId::Schema {
+            vec![Dependency::on(DbObjectId::Schema {
                 name: "topology".to_string(),
             })],
         );

@@ -431,9 +431,9 @@ pub fn apply_column_order_validation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::table::{Column, Table};
-    use crate::catalog::target::AttrTarget;
     use crate::config::Config;
 
     fn make_test_table(schema: &str, name: &str, columns: Vec<&str>) -> Table {
@@ -447,8 +447,6 @@ mod tests {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
                 not_null: false,
             })
             .collect();
@@ -459,7 +457,7 @@ mod tests {
             columns,
             None,
             None,
-            vec![AttrTarget::object(DbObjectId::Schema {
+            vec![Dependency::on(DbObjectId::Schema {
                 name: schema.to_string(),
             })],
         )

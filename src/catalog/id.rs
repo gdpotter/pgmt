@@ -1,4 +1,4 @@
-use super::target::AttrTarget;
+use super::dependency::Dependency;
 use serde::Serialize;
 use std::fmt;
 
@@ -311,7 +311,7 @@ pub fn plural_kind(kind: &str) -> String {
 
 pub trait DependsOn {
     fn id(&self) -> DbObjectId;
-    fn depends_on(&self) -> &[AttrTarget];
+    fn depends_on(&self) -> &[Dependency];
 }
 
 #[cfg(test)]

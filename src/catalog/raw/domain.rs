@@ -8,7 +8,6 @@
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
-use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
@@ -16,9 +15,10 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
+use crate::catalog::dependency::Dependency;
 use crate::catalog::domain::{Domain, DomainCheckConstraint};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::target::AttrTarget;
+use crate::catalog::target::SubObject;
 
 /// One `pg_type` row of `typtype = 'd'`, before names are resolved and OIDs are
 /// discarded.
@@ -128,7 +128,6 @@ pub async fn load_with_exclusions(
 /// belonging to them.
 pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oid, Domain)>> {
     let namespaces = &shared.namespaces;
-    let constraints = check_constraints_by_domain(raw, shared);
     let mut converted: Converted<(Oid, Domain)> = Converted::new();
 
     for row in &raw.domains {
@@ -159,14 +158,16 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
             continue;
         }
 
-        let mut type_depends_on: Vec<AttrTarget> = Vec::new();
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
+            name: schema.to_string(),
+        })];
         // The base type: an extension-provided type is depended on through its
         // extension, a user-defined one directly.
         if let Some(dep) = shared
             .resolve_type(row.base_type_oid)
             .and_then(|base| base.dependency())
         {
-            type_depends_on.push(dep.into());
+            depends_on.push(Dependency::on(dep));
         }
 
         // Every domain over a collatable type carries a collation, but the
@@ -187,7 +188,7 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            type_depends_on.push(collation.id().into());
+            depends_on.push(Dependency::on(collation.id()));
         }
 
         let domain_id = DbObjectId::Domain {
@@ -196,19 +197,28 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         };
         // PostgreSQL records what the DEFAULT names under the domain, together
         // with its base type and collation.
-        let mut default_depends_on = shared.references(Class::PgType, row.oid);
-        default_depends_on.retain(|dep| dep.object != domain_id && !type_depends_on.contains(dep));
-        let check_constraints = constraints.get(&row.oid.0).cloned().unwrap_or_default();
+        let mut by_default = shared.references(Class::PgType, row.oid);
+        by_default.retain(|dep| !depends_on.contains(dep));
+        depends_on.extend(
+            by_default
+                .into_iter()
+                .map(|dep| dep.of_part(SubObject::DomainDefault)),
+        );
 
-        let mut depends_on: Vec<AttrTarget> = vec![AttrTarget::object(DbObjectId::Schema {
-            name: schema.to_string(),
-        })];
-        depends_on.extend(type_depends_on.iter().cloned());
-        for check in &check_constraints {
-            depends_on.extend(check.depends_on.iter().cloned());
+        let checks = raw.check_constraints.iter();
+        let mut check_constraints = Vec::new();
+        for check in checks.filter(|check| check.domain_oid == row.oid) {
+            let part = SubObject::DomainCheck {
+                name: check.name.clone(),
+            };
+            let used = shared.references(Class::PgConstraint, check.oid);
+            depends_on.extend(used.into_iter().map(|dep| dep.of_part(part.clone())));
+            check_constraints.push(DomainCheckConstraint {
+                name: check.name.clone(),
+                expression: check.expression.clone(),
+            });
         }
-        depends_on.extend(default_depends_on.iter().cloned());
-        depends_on.retain(|dep| dep.object != domain_id);
+        depends_on.retain(|dep| dep.on.object != domain_id);
         dedup_preserving_order(&mut depends_on);
 
         converted.objects.push((
@@ -223,8 +233,6 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
                 check_constraints,
                 comment: None,
                 depends_on,
-                type_depends_on,
-                default_depends_on,
             },
         ));
     }
@@ -235,26 +243,6 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
         .sort_by(|(_, a), (_, b)| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
 
     Ok(converted)
-}
-
-/// The CHECK constraints of each domain, in constraint-name order, keyed by the
-/// domain's OID.
-fn check_constraints_by_domain(
-    raw: &RawDomains,
-    shared: &SharedCatalog,
-) -> BTreeMap<u32, Vec<DomainCheckConstraint>> {
-    let mut by_domain: BTreeMap<u32, Vec<DomainCheckConstraint>> = BTreeMap::new();
-    for row in &raw.check_constraints {
-        by_domain
-            .entry(row.domain_oid.0)
-            .or_default()
-            .push(DomainCheckConstraint {
-                name: row.name.clone(),
-                expression: row.expression.clone(),
-                depends_on: shared.references(Class::PgConstraint, row.oid),
-            });
-    }
-    by_domain
 }
 
 async fn fetch_domains(conn: &mut PgConnection) -> Result<Vec<RawDomain>> {

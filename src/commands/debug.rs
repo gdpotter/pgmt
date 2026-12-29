@@ -107,8 +107,16 @@ pub async fn cmd_debug_dependencies(
             .map(AttrTarget::object)
             .collect::<Vec<_>>();
 
+        // Two parts of an object can use the same thing.
+        let mut used: Vec<AttrTarget> = Vec::new();
+        for dep in intrinsic_deps {
+            if !used.contains(&dep.on) {
+                used.push(dep.on.clone());
+            }
+        }
+
         // Combine intrinsic + augmented for all_dependencies
-        let mut all_deps: Vec<&AttrTarget> = intrinsic_deps.iter().collect();
+        let mut all_deps: Vec<&AttrTarget> = used.iter().collect();
         for aug in &augmented_deps {
             if !all_deps.contains(&aug) {
                 all_deps.push(aug);
@@ -118,8 +126,8 @@ pub async fn cmd_debug_dependencies(
         objects.push(ObjectDependencyInfo {
             id: object_id.clone(),
             source_file,
-            intrinsic_dependencies: intrinsic_deps.clone(),
             all_dependencies: all_deps.into_iter().cloned().collect(),
+            intrinsic_dependencies: used,
             augmented_dependencies: augmented_deps,
         });
     }

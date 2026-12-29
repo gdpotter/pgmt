@@ -1,13 +1,23 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::id::DependsOn;
-use pgmt::catalog::target::AttrTarget;
+use pgmt::catalog::dependency::Dependency;
+use pgmt::catalog::target::{AttrTarget, SubObject};
 
 use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::table as raw_table;
 use pgmt::catalog::table::Table;
 use sqlx::postgres::PgConnection;
+
+/// What the type and collation of a column use.
+fn column_uses(table: &Table, column: &str) -> Vec<AttrTarget> {
+    let dependencies = table.depends_on.iter();
+    dependencies
+        .filter(|d| matches!(&d.part, Some(SubObject::Column { name }) if name == column))
+        .map(|d| d.on.clone())
+        .collect()
+}
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Table>> {
     load_converted(conn, raw_table::load).await
@@ -53,21 +63,17 @@ async fn test_fetch_basic_table() {
         assert_eq!(pk.key.columns, vec!["id"]);
 
         // Table depends on schema and sequence (for SERIAL column)
-        assert_eq!(table.depends_on().len(), 2);
+        assert_eq!(uses(&table.depends_on).len(), 2);
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Sequence {
-                    schema: "public".to_string(),
-                    name: "users_id_seq".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Sequence {
+                schema: "public".to_string(),
+                name: "users_id_seq".to_string()
+            }))
         );
     })
     .await;
@@ -153,29 +159,23 @@ async fn test_fetch_table_with_custom_types() {
         assert_eq!(status_col.data_type, "\"public\".\"status\"");
         assert!(status_col.not_null);
 
-        assert_eq!(table.depends_on().len(), 3);
+        assert_eq!(uses(&table.depends_on).len(), 3);
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "status".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "status".to_string()
+            }))
         );
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Sequence {
-                    schema: "public".to_string(),
-                    name: "accounts_id_seq".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Sequence {
+                schema: "public".to_string(),
+                name: "accounts_id_seq".to_string()
+            }))
         );
     })
     .await;
@@ -198,7 +198,7 @@ async fn test_fetch_table_with_domain_column() -> anyhow::Result<()> {
         let table = tables.iter().find(|t| t.name == "transactions").unwrap();
 
         // Should depend on Domain, NOT Type
-        let deps = table.depends_on();
+        let deps = uses(&table.depends_on);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Domain {
             schema: "public".to_string(),
             name: "positive_amount".to_string(),
@@ -296,21 +296,17 @@ async fn test_fetch_multiple_tables_different_schemas() {
             .unwrap();
         assert_eq!(products_table.columns.len(), 3);
         assert!(products_table.primary_key.is_some());
-        assert_eq!(products_table.depends_on().len(), 2);
+        assert_eq!(uses(&products_table.depends_on).len(), 2);
         assert!(
-            products_table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "app".to_string()
-                }))
+            uses(&products_table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "app".to_string()
+            }))
         );
         assert!(
-            products_table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Sequence {
-                    schema: "app".to_string(),
-                    name: "products_id_seq".to_string()
-                }))
+            uses(&products_table.depends_on).contains(&AttrTarget::object(DbObjectId::Sequence {
+                schema: "app".to_string(),
+                name: "products_id_seq".to_string()
+            }))
         );
 
         let log_table = &tables
@@ -319,21 +315,17 @@ async fn test_fetch_multiple_tables_different_schemas() {
             .unwrap();
         assert_eq!(log_table.columns.len(), 3);
         assert!(log_table.primary_key.is_some());
-        assert_eq!(log_table.depends_on().len(), 2);
+        assert_eq!(uses(&log_table.depends_on).len(), 2);
         assert!(
-            log_table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "audit".to_string()
-                }))
+            uses(&log_table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "audit".to_string()
+            }))
         );
         assert!(
-            log_table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Sequence {
-                    schema: "audit".to_string(),
-                    name: "log_entries_id_seq".to_string()
-                }))
+            uses(&log_table.depends_on).contains(&AttrTarget::object(DbObjectId::Sequence {
+                schema: "audit".to_string(),
+                name: "log_entries_id_seq".to_string()
+            }))
         );
     })
     .await;
@@ -370,27 +362,26 @@ async fn test_fetch_table_with_function_dependency() {
         assert_eq!(table.name, "documents");
 
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Function {
-                    schema: "public".to_string(),
-                    name: "calculate_hash".to_string(),
-                    arguments: "input text".to_string(),
-                }))
-        );
-
-        let hash_col = table
-            .columns
-            .iter()
-            .find(|c| c.name == "content_hash")
-            .unwrap();
-        assert!(hash_col.expression_depends_on.contains(&AttrTarget::object(
-            DbObjectId::Function {
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Function {
                 schema: "public".to_string(),
                 name: "calculate_hash".to_string(),
                 arguments: "input text".to_string(),
-            }
-        )));
+            }))
+        );
+
+        let function = AttrTarget::object(DbObjectId::Function {
+            schema: "public".to_string(),
+            name: "calculate_hash".to_string(),
+            arguments: "input text".to_string(),
+        });
+        let part = SubObject::GeneratedExpression {
+            column: "content_hash".to_string(),
+        };
+        assert!(
+            table
+                .depends_on
+                .contains(&Dependency::on(function).of_part(part))
+        );
     })
     .await;
 }
@@ -421,7 +412,7 @@ async fn test_table_id_and_dependencies() {
         );
 
         // Table depends on schema and sequence (for SERIAL column)
-        let deps = table.depends_on();
+        let deps = uses(&table.depends_on);
         assert_eq!(deps.len(), 2);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
             name: "test_schema".to_string()
@@ -461,24 +452,18 @@ async fn test_fetch_table_with_serial_columns() {
         assert!(table.columns[0].not_null);
         assert!(table.columns[0].default.is_some());
 
-        // Verify SERIAL column depends on its underlying sequence
-        let has_sequence_dep = table.columns[0].expression_depends_on.iter().any(|dep| {
-            matches!(&dep.object, DbObjectId::Sequence { schema, name }
-                if schema == "public" && name == "products_id_seq")
+        // The DEFAULT of a SERIAL column uses its sequence
+        let sequence = AttrTarget::object(DbObjectId::Sequence {
+            schema: "public".to_string(),
+            name: "products_id_seq".to_string(),
         });
+        let part = SubObject::ColumnDefault {
+            column: "id".to_string(),
+        };
         assert!(
-            has_sequence_dep,
-            "SERIAL column should depend on its sequence"
-        );
-
-        // Table should also depend on the sequence
-        let table_has_sequence_dep = table.depends_on().iter().any(|dep| {
-            matches!(&dep.object, DbObjectId::Sequence { schema, name }
-                if schema == "public" && name == "products_id_seq")
-        });
-        assert!(
-            table_has_sequence_dep,
-            "Table with SERIAL should depend on sequence"
+            table
+                .depends_on
+                .contains(&Dependency::on(sequence).of_part(part))
         );
 
         assert_eq!(table.columns[1].name, "big_id");
@@ -549,29 +534,24 @@ async fn test_fetch_table_with_array_columns() {
         let board_2d_col = table.columns.iter().find(|c| c.name == "board_2d").unwrap();
         assert_eq!(board_2d_col.data_type, "\"public\".\"matrix_cell\"[][]");
         assert!(
-            board_2d_col
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "matrix_cell".to_string()
-                }))
+            column_uses(table, "board_2d").contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "matrix_cell".to_string()
+            }))
         );
 
         let board_3d_col = table.columns.iter().find(|c| c.name == "board_3d").unwrap();
         assert_eq!(board_3d_col.data_type, "\"public\".\"matrix_cell\"[][][]");
         assert!(
-            board_3d_col
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "matrix_cell".to_string()
-                }))
+            column_uses(table, "board_3d").contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "matrix_cell".to_string()
+            }))
         );
 
         // Only one type dependency (not separate deps for each dimension)
-        let type_deps: Vec<_> = table
-            .depends_on()
-            .iter()
+        let type_deps: Vec<_> = uses(&table.depends_on)
+            .into_iter()
             .filter(|d| matches!(&d.object, DbObjectId::Type { .. }))
             .collect();
         assert_eq!(type_deps.len(), 1);
@@ -596,7 +576,7 @@ async fn test_fetch_empty_table() {
         assert!(table.primary_key.is_none());
 
         assert_eq!(
-            table.depends_on(),
+            uses(&table.depends_on),
             vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
             })]
@@ -635,29 +615,23 @@ async fn test_fetch_table_with_custom_array_types() {
         assert_eq!(priorities_col.data_type, "\"public\".\"priority\"[]");
         assert!(priorities_col.not_null);
 
-        assert_eq!(table.depends_on().len(), 3);
+        assert_eq!(uses(&table.depends_on).len(), 3);
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "priority".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "priority".to_string()
+            }))
         );
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Sequence {
-                    schema: "public".to_string(),
-                    name: "tasks_id_seq".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Sequence {
+                schema: "public".to_string(),
+                name: "tasks_id_seq".to_string()
+            }))
         );
     })
     .await;
@@ -861,35 +835,27 @@ async fn test_fetch_table_with_underscore_prefixed_custom_type() {
         assert_eq!(table.name, "items");
 
         // Scalar column should depend on "_internal_status"
-        let status_col = table.columns.iter().find(|c| c.name == "status").unwrap();
         assert!(
-            status_col
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "_internal_status".to_string() // Underscore preserved
-                }))
+            column_uses(table, "status").contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "_internal_status".to_string() // Underscore preserved
+            }))
         );
 
         // Array column should also depend on "_internal_status" (the element type)
-        let statuses_col = table.columns.iter().find(|c| c.name == "statuses").unwrap();
         assert!(
-            statuses_col
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "_internal_status".to_string() // Underscore preserved, not "internal_status"
-                }))
+            column_uses(table, "statuses").contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "_internal_status".to_string() // Underscore preserved, not "internal_status"
+            }))
         );
 
         // Verify the overall table dependencies
         assert!(
-            table
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "_internal_status".to_string()
-                }))
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "_internal_status".to_string()
+            }))
         );
     })
     .await;
@@ -957,28 +923,22 @@ async fn test_fetch_table_with_composite_type_column() {
             .expect("order_history table should exist");
 
         // The columns using table composite type should depend on the table
-        let old_order_col = order_history
-            .columns
-            .iter()
-            .find(|c| c.name == "old_order")
-            .expect("old_order column should exist");
 
         // Should depend on Table, not Type
         assert!(
-            old_order_col
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Table {
+            column_uses(order_history, "old_order").contains(&AttrTarget::object(
+                DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "orders".to_string()
-                })),
+                }
+            )),
             "Should depend on DbObjectId::Table for table composite type, got: {:?}",
-            old_order_col.depends_on
+            column_uses(order_history, "old_order")
         );
 
         // Should NOT have a Type dependency for the same name
         assert!(
-            !old_order_col
-                .depends_on
+            !column_uses(order_history, "old_order")
                 .iter()
                 .any(|d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "orders")),
             "Should not have DbObjectId::Type for table composite type"
@@ -986,12 +946,10 @@ async fn test_fetch_table_with_composite_type_column() {
 
         // Table-level dependencies should also include the table
         assert!(
-            order_history
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Table {
-                    schema: "public".to_string(),
-                    name: "orders".to_string()
-                })),
+            uses(&order_history.depends_on).contains(&AttrTarget::object(DbObjectId::Table {
+                schema: "public".to_string(),
+                name: "orders".to_string()
+            })),
             "order_history table should depend on orders table"
         );
     })
@@ -1023,12 +981,12 @@ async fn test_fetch_column_with_explicit_collation() {
 
         // The user collation is a managed object the table depends on.
         assert!(
-            table.depends_on().contains(&AttrTarget::object(DbObjectId::Collation {
+            uses(&table.depends_on).contains(&AttrTarget::object(DbObjectId::Collation {
                 schema: "public".to_string(),
                 name: "case_insensitive".to_string()
             })),
             "table must depend on the column's collation, got: {:?}",
-            table.depends_on()
+            uses(&table.depends_on)
         );
     })
     .await;
@@ -1053,8 +1011,7 @@ async fn test_fetch_plain_text_column_has_no_collation() {
             );
         }
         assert!(
-            !table
-                .depends_on()
+            !uses(&table.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, DbObjectId::Collation { .. })),
             "no collation dependency expected"
@@ -1082,12 +1039,11 @@ async fn test_fetch_column_with_system_collation_has_no_managed_dependency() {
 
         // ...but pg_catalog collations are not managed objects.
         assert!(
-            !table
-                .depends_on()
+            !uses(&table.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, DbObjectId::Collation { .. })),
             "system collation must not add a managed dependency, got: {:?}",
-            table.depends_on()
+            uses(&table.depends_on)
         );
     })
     .await;

@@ -8,7 +8,7 @@ use super::collation::CollationRef;
 use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
 use super::sequence::SequenceSettings;
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -25,12 +25,6 @@ pub struct Column {
     /// and rendered but add no managed dependency.
     pub collation: Option<CollationRef>,
     pub comment: Option<String>,
-    /// What the column's type and collation depend on.
-    pub depends_on: Vec<AttrTarget>,
-    /// What the DEFAULT or generation expression depends on. Kept apart because
-    /// a DEFAULT can be dropped and set again around a change to something it
-    /// uses, and a type can't.
-    pub expression_depends_on: Vec<AttrTarget>,
 }
 
 /// `GENERATED ALWAYS AS (expression)`.
@@ -141,9 +135,8 @@ pub struct Table {
     /// Row-level security is forced even for table owners
     pub rls_forced: bool,
 
-    table_dependencies: Vec<AttrTarget>,
-
-    all_dependencies: Vec<AttrTarget>,
+    /// What a column uses is a dependency of that part of the table.
+    pub depends_on: Vec<Dependency>,
 }
 
 impl Table {
@@ -154,40 +147,15 @@ impl Table {
         }
     }
 
-    /// Compute all dependencies by aggregating table + unique column dependencies
-    fn compute_all_dependencies(&self) -> Vec<AttrTarget> {
-        let mut all_deps = self.table_dependencies.clone();
-
-        for column in &self.columns {
-            for col_dep in column
-                .depends_on
-                .iter()
-                .chain(&column.expression_depends_on)
-            {
-                if !all_deps.contains(col_dep) {
-                    all_deps.push(col_dep.clone());
-                }
-            }
-        }
-
-        all_deps
-    }
-
-    /// Update the computed all_dependencies field after columns have changed
-    pub fn update_all_dependencies(&mut self) {
-        self.all_dependencies = self.compute_all_dependencies();
-    }
-
-    /// Create a new Table with proper dependency computation
     pub fn new(
         schema: String,
         name: String,
         columns: Vec<Column>,
         primary_key: Option<PrimaryKey>,
         comment: Option<String>,
-        table_dependencies: Vec<AttrTarget>,
+        depends_on: Vec<Dependency>,
     ) -> Self {
-        let mut table = Self {
+        Self {
             schema,
             name,
             columns,
@@ -196,11 +164,8 @@ impl Table {
             comment,
             rls_enabled: false,
             rls_forced: false,
-            table_dependencies: table_dependencies.clone(),
-            all_dependencies: table_dependencies,
-        };
-        table.update_all_dependencies();
-        table
+            depends_on,
+        }
     }
 }
 
@@ -209,8 +174,8 @@ impl DependsOn for Table {
         self.id()
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
-        &self.all_dependencies
+    fn depends_on(&self) -> &[Dependency] {
+        &self.depends_on
     }
 }
 
@@ -237,8 +202,6 @@ mod tests {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
                 not_null,
             })
             .collect();
@@ -258,7 +221,7 @@ mod tests {
             columns,
             primary_key,
             None,
-            vec![AttrTarget::object(DbObjectId::Schema {
+            vec![Dependency::on(DbObjectId::Schema {
                 name: schema.to_string(),
             })],
         )

@@ -2,7 +2,7 @@
 //!
 //! Loading lives in `catalog::raw::collation`.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use crate::catalog::{DependsOn, id::DbObjectId};
 
 /// The provider backing a collation (`pg_collation.collprovider`).
@@ -60,7 +60,7 @@ pub struct Collation {
     /// ICU tailoring rules (`collicurules`, PG16+; None on older servers).
     pub rules: Option<String>,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 }
 
 impl Collation {
@@ -77,7 +77,7 @@ impl DependsOn for Collation {
         self.id()
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

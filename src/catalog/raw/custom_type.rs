@@ -5,7 +5,7 @@
 //! one server-side-function output that cannot be computed in Rust:
 //! `format_type` for a composite attribute's rendered type.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -229,7 +229,7 @@ pub fn convert(
             continue;
         }
 
-        let mut depends_on = vec![AttrTarget::object(DbObjectId::Schema {
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
         let kind = match (row.typtype.as_str(), &row.range) {
@@ -295,7 +295,7 @@ pub fn convert(
         // An extension-provided type is depended on through its extension, and a
         // relation's row type through the relation.
         if let Some(dep) = resolved.as_ref().and_then(|attr| attr.dependency()) {
-            entry.custom_type.depends_on.push(dep.into());
+            entry.custom_type.depends_on.push(Dependency::on(dep));
         }
 
         // Only a collation that differs from the attribute type's own is a
@@ -318,7 +318,10 @@ pub fn convert(
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            entry.custom_type.depends_on.push(collation.id().into());
+            entry
+                .custom_type
+                .depends_on
+                .push(Dependency::on(collation.id()));
         }
 
         entry

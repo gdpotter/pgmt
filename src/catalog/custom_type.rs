@@ -6,7 +6,7 @@
 
 use super::collation::CollationRef;
 use super::id::{DbObjectId, DependsOn};
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 
 /* ---------- Data structures ---------- */
 
@@ -65,7 +65,7 @@ pub struct CustomType {
     pub enum_values: Vec<EnumValue>,
     pub composite_attributes: Vec<CompositeAttribute>,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 }
 
 impl CustomType {
@@ -85,7 +85,7 @@ impl DependsOn for CustomType {
         }
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

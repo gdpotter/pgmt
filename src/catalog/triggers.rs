@@ -3,7 +3,7 @@
 //!
 //! Loading lives in `catalog::raw::trigger`.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use crate::catalog::{DependsOn, id::DbObjectId};
 use anyhow::{Result, bail};
 
@@ -41,7 +41,7 @@ pub struct Trigger {
     pub function_name: String,
     pub function_args: String,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 
     /// Complete trigger definition from pg_get_triggerdef()
     /// This is the authoritative source for trigger recreation
@@ -59,7 +59,7 @@ impl DependsOn for Trigger {
         }
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

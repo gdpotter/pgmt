@@ -1,8 +1,10 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
 use pgmt::catalog::cast::Cast;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::dependency::Dependency;
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::cast as raw_cast;
 use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
@@ -53,7 +55,7 @@ async fn test_fetch_cast_dependencies() {
 
         let casts = fetch(&mut *db.conn().await).await.unwrap();
         assert_eq!(casts.len(), 1);
-        let deps = casts[0].depends_on();
+        let deps = uses(&casts[0].depends_on);
 
         // Both the source and target types and the implementing function.
         assert!(
@@ -121,7 +123,7 @@ async fn test_fetch_io_cast() {
             cast.definition
         );
         // No function dependency for an I/O cast; only the source type.
-        let deps = cast.depends_on();
+        let deps = uses(&cast.depends_on);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "celsius".to_string()
@@ -187,7 +189,7 @@ async fn test_cast_function_routing_orders_cast_before_view() {
             .get(&view_id)
             .expect("view should be in the dependency graph");
         assert!(
-            view_deps.contains(&cast_id.into()),
+            view_deps.contains(&Dependency::on(cast_id)),
             "routing should make the view depend on the cast: {view_deps:?}"
         );
     })
@@ -221,7 +223,7 @@ async fn test_cast_function_routing_over_connects_direct_caller() {
             .get(&view_id)
             .expect("view should be in the dependency graph");
         assert!(
-            view_deps.contains(&cast_id.into()),
+            view_deps.contains(&Dependency::on(cast_id)),
             "routing over-connects: a direct function caller also depends on the cast: {view_deps:?}"
         );
     })
@@ -258,19 +260,18 @@ async fn test_view_using_cast_records_function_not_cast() {
         // The cast is invisible to pg_depend: the view depends on the cast's
         // function instead. (This is why casts-in-views are not auto-ordered.)
         assert!(
-            !view
-                .depends_on
+            !uses(&view.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, DbObjectId::Cast { .. })),
             "PostgreSQL records no view->cast edge: {:?}",
-            view.depends_on
+            uses(&view.depends_on)
         );
         assert!(
-            view.depends_on.iter().any(
+            uses(&view.depends_on).iter().any(
                 |d| matches!(&d.object, DbObjectId::Function { name, .. } if name == "money_to_bigint")
             ),
             "the view should depend on the cast function instead: {:?}",
-            view.depends_on
+            uses(&view.depends_on)
         );
     })
     .await;

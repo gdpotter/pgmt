@@ -76,7 +76,7 @@ fn render_drop_trigger(identifier: &TriggerIdentifier) -> RenderedSql {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::target::AttrTarget;
+    use crate::catalog::dependency::Dependency;
     use crate::render::Safety;
 
     fn create_test_trigger() -> Trigger {
@@ -89,11 +89,11 @@ mod tests {
             function_args: "".to_string(),
             comment: None,
             depends_on: vec![
-                AttrTarget::object(DbObjectId::Table {
+                Dependency::on(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "users".to_string(),
                 }),
-                AttrTarget::object(DbObjectId::Function {
+                Dependency::on(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "set_updated_at".to_string(),
                     arguments: "".to_string(),

@@ -8,6 +8,10 @@
 //! it has no query of its own, so it can't miss a kind of referent that another
 //! converter handles.
 //!
+//! What an object belongs to, such as an index's table, is recorded the same way
+//! and read here too, so a converter doesn't have to know that a trigger can also
+//! be on a view.
+//!
 //! `pg_depend` isn't the whole answer for every kind. A converter adds the edges
 //! PostgreSQL doesn't record and leaves out the ones pgmt has no use for.
 
@@ -19,11 +23,13 @@ use tracing::info;
 
 use super::exclusion::is_system_schema;
 use super::shared::{Class, SharedCatalog};
+use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
 use crate::catalog::utils::relation_id;
 
-/// One `pg_depend` edge from an object to something its definition names.
+/// One `pg_depend` edge from an object to something its definition names or that
+/// it belongs to.
 ///
 /// The names are the parts of a referent's identity only its own catalog table
 /// can give; each group is `None` for an edge to any other catalog.
@@ -31,6 +37,7 @@ use crate::catalog::utils::relation_id;
 pub struct RawReference {
     /// The attnum of the column the edge comes from, or 0 for the object itself.
     pub source_column: i32,
+    pub hold: Hold,
     /// The catalog table the reference addresses, or `None` for one that holds
     /// nothing a definition is ordered by.
     pub ref_class: Option<Class>,
@@ -42,6 +49,11 @@ pub struct RawReference {
     pub relation_name: Option<String>,
     /// The referenced column, when the edge addresses one (`refobjsubid > 0`).
     pub relation_column: Option<String>,
+    /// The constraint the referenced relation is the index of, with its `contype`
+    /// and its table.
+    pub index_contype: Option<String>,
+    pub index_constraint: Option<String>,
+    pub index_table: Option<String>,
 
     /// Referenced routine (`pg_proc`).
     pub routine_kind: Option<String>,
@@ -86,7 +98,7 @@ impl SharedCatalog {
     /// What the object's definition depends on, including what each of its
     /// columns does. Repeats are left in: one referent is recorded once per
     /// column of it that is read.
-    pub fn references(&self, class: Class, oid: Oid) -> Vec<AttrTarget> {
+    pub fn references(&self, class: Class, oid: Oid) -> Vec<Dependency> {
         self.references
             .of(class, oid)
             .iter()
@@ -95,7 +107,7 @@ impl SharedCatalog {
     }
 
     /// What one column's definition depends on.
-    pub fn column_references(&self, class: Class, oid: Oid, attnum: i32) -> Vec<AttrTarget> {
+    pub fn column_references(&self, class: Class, oid: Oid, attnum: i32) -> Vec<Dependency> {
         self.references
             .of(class, oid)
             .iter()
@@ -106,14 +118,25 @@ impl SharedCatalog {
 }
 
 impl RawReference {
-    /// The dependencies this edge creates: the column and its relation for an
-    /// edge to a column, one object for any other edge, and nothing for a
+    /// The dependencies this edge creates.
+    fn dependencies(&self, shared: &SharedCatalog) -> impl Iterator<Item = Dependency> {
+        let hold = self.hold;
+        let referents = self.referents(shared).into_iter();
+        referents.map(move |on| Dependency {
+            part: None,
+            on,
+            hold,
+        })
+    }
+
+    /// What this edge is to: the column and its relation for an edge to a
+    /// column, one object for any other edge, and nothing for a
     /// referent pgmt doesn't manage (a built-in, an operator class).
     ///
     /// An extension-provided referent (pg_trgm's `gin_trgm_ops`, citext) resolves
     /// to the extension: the object is filtered from the catalog, so the
     /// dependent must depend on what creates it.
-    fn dependencies(&self, shared: &SharedCatalog) -> Vec<AttrTarget> {
+    fn referents(&self, shared: &SharedCatalog) -> Vec<AttrTarget> {
         let Some(ref_class) = self.ref_class else {
             return Vec::new();
         };
@@ -160,6 +183,9 @@ impl RawReference {
         ) else {
             return Vec::new();
         };
+        if matches!(relkind, "i" | "I") {
+            return self.index(schema, name).into_iter().collect();
+        }
         let Some(relation) = relation_id(relkind, schema, name) else {
             return Vec::new();
         };
@@ -176,6 +202,21 @@ impl RawReference {
             .into_iter()
             .chain([AttrTarget::object(relation)])
             .collect()
+    }
+
+    /// The index, or the constraint it implements. A primary key is part of its
+    /// table, which has an edge of its own.
+    fn index(&self, schema: String, name: String) -> Option<AttrTarget> {
+        let id = match (self.index_contype.as_deref(), &self.index_constraint) {
+            (Some("p"), _) => return None,
+            (Some(_), Some(constraint)) => DbObjectId::Constraint {
+                schema,
+                table: self.index_table.clone()?,
+                name: constraint.clone(),
+            },
+            _ => DbObjectId::Index { schema, name },
+        };
+        Some(AttrTarget::object(id))
     }
 
     fn routine(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
@@ -236,26 +277,30 @@ fn user_schema(shared: &SharedCatalog, namespace: Option<Oid>) -> Option<String>
 /// Read the references of every object in the database.
 pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
     info!("Fetching object references...");
-    // Only `deptype = 'n'` rows are references a definition makes. An automatic
-    // ('a') or internal ('i') one mostly points at an object's owner, which is a
-    // dependency in the other direction. The exception is a generated column:
-    // before PostgreSQL 15 what its expression names is recorded as automatic,
-    // under the column itself instead of its `pg_attrdef` row.
+    // A normal ('n') row is a reference a definition makes. An automatic ('a') or
+    // internal ('i') one points at what the object goes with. The exception is a
+    // generated column: before PostgreSQL 15 what its expression names is recorded
+    // as automatic, under the column itself instead of its `pg_attrdef` row, and
+    // dropping it would silently drop the column.
     //
     // Objects created by initdb have OIDs below 16384 and are never pgmt's.
     let rows = sqlx::query!(
         r#"
         SELECT DISTINCT
-            CASE d.deptype WHEN 'a' THEN 'pg_attrdef' ELSE src.relname::text END AS "source_class!",
+            CASE WHEN gen.is_generated THEN 'pg_attrdef' ELSE src.relname::text END AS "source_class!",
             COALESCE(rw.ev_class, ad.adrelid, d.objid) AS "source_oid!",
             COALESCE(ad.adnum::integer, d.objsubid) AS "source_column!",
             ref.relname::text AS "ref_class!",
             d.refobjid AS "ref_oid!",
+            d.deptype <> 'n' AND NOT gen.is_generated AS "goes_with!",
 
             rel.relkind::text AS "relation_kind?",
             rel.relnamespace AS "relation_namespace?",
             rel.relname::text AS "relation_name?",
             att.attname::text AS "relation_column?",
+            key.contype::text AS "index_contype?",
+            key.conname::text AS "index_constraint?",
+            key_table.relname::text AS "index_table?",
 
             p.prokind::text AS "routine_kind?",
             p.pronamespace AS "routine_namespace?",
@@ -270,6 +315,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
             coll.collnamespace AS "collation_namespace?",
             coll.collname::text AS "collation_name?"
         FROM pg_depend d
+        CROSS JOIN LATERAL (
+            SELECT d.deptype = 'a' AND d.classid = 'pg_class'::regclass AND d.objsubid > 0
+                AS is_generated
+        ) gen
         JOIN pg_class src ON src.oid = d.classid
         JOIN pg_class ref ON ref.oid = d.refclassid
         LEFT JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid
@@ -277,14 +326,16 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
         LEFT JOIN pg_class rel ON d.refclassid = 'pg_class'::regclass AND rel.oid = d.refobjid
         LEFT JOIN pg_attribute att
           ON att.attrelid = rel.oid AND att.attnum = d.refobjsubid AND d.refobjsubid > 0
+        LEFT JOIN pg_constraint key
+          ON rel.relkind IN ('i', 'I') AND key.conindid = rel.oid AND key.contype IN ('p', 'u', 'x')
+        LEFT JOIN pg_class key_table ON key_table.oid = key.conrelid
         LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
         LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
         LEFT JOIN pg_collation coll
           ON d.refclassid = 'pg_collation'::regclass AND coll.oid = d.refobjid
         WHERE d.objid >= 16384
-          AND (d.deptype = 'n'
-               OR (d.deptype = 'a' AND d.classid = 'pg_class'::regclass AND d.objsubid > 0))
-        ORDER BY 1, 2, 3, 4, 5, 9
+          AND d.deptype IN ('n', 'a', 'i')
+        ORDER BY 1, 2, 3, 4, 5, 6, 10
         "#
     )
     .fetch_all(&mut *conn)
@@ -300,12 +351,20 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
             .or_default()
             .push(RawReference {
                 source_column: row.source_column,
+                hold: if row.goes_with {
+                    Hold::GoesWith
+                } else {
+                    Hold::Blocks
+                },
                 ref_class: Class::from_name(&row.ref_class),
                 ref_oid: row.ref_oid,
                 relation_kind: row.relation_kind,
                 relation_namespace: row.relation_namespace,
                 relation_name: row.relation_name,
                 relation_column: row.relation_column,
+                index_contype: row.index_contype,
+                index_constraint: row.index_constraint,
+                index_table: row.index_table,
                 routine_kind: row.routine_kind,
                 routine_namespace: row.routine_namespace,
                 routine_name: row.routine_name,

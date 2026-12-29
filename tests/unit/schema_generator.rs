@@ -1,7 +1,7 @@
 use pgmt::catalog::Catalog;
+use pgmt::catalog::dependency::Dependency;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::table::{Column, Table};
-use pgmt::catalog::target::AttrTarget;
 use pgmt::catalog::view::View;
 use pgmt::schema_generator::{SchemaGenerator, SchemaGeneratorConfig};
 use std::collections::BTreeMap;
@@ -27,8 +27,6 @@ fn test_schema_generator_basic() {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "name".to_string(),
@@ -39,8 +37,6 @@ fn test_schema_generator_basic() {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
         ],
         None,   // primary_key
@@ -89,8 +85,6 @@ fn test_file_organization_by_object_type() {
             identity: None,
             collation: None,
             comment: None,
-            depends_on: vec![],
-            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -104,7 +98,7 @@ fn test_file_organization_by_object_type() {
         columns: vec![], // Empty for test
         comment: None,
         options: Default::default(),
-        depends_on: vec![AttrTarget::object(DbObjectId::Table {
+        depends_on: vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "products".to_string(),
         })],
@@ -114,7 +108,7 @@ fn test_file_organization_by_object_type() {
     let mut forward_deps = BTreeMap::new();
     forward_deps.insert(
         view.id(),
-        vec![AttrTarget::object(DbObjectId::Table {
+        vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "products".to_string(),
         })],
@@ -170,8 +164,6 @@ fn test_config_filtering() {
             identity: None,
             collation: None,
             comment: None,
-            depends_on: vec![],
-            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -217,8 +209,6 @@ fn test_no_self_referential_dependencies() {
             identity: None,
             collation: None,
             comment: None,
-            depends_on: vec![],
-            expression_depends_on: vec![],
         }],
         None,   // primary_key
         None,   // comment
@@ -248,7 +238,7 @@ fn test_no_self_referential_dependencies() {
         tablespace: None,
         storage_parameters: vec![],
         comment: None,
-        depends_on: vec![AttrTarget::object(DbObjectId::Table {
+        depends_on: vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "users".to_string(),
         })],
@@ -258,7 +248,7 @@ fn test_no_self_referential_dependencies() {
     let mut forward_deps = BTreeMap::new();
     forward_deps.insert(
         index.id(),
-        vec![AttrTarget::object(DbObjectId::Table {
+        vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "users".to_string(),
         })],
@@ -313,8 +303,6 @@ fn test_gist_index_rendering() {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "first_name".to_string(),
@@ -325,8 +313,6 @@ fn test_gist_index_rendering() {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "last_name".to_string(),
@@ -337,8 +323,6 @@ fn test_gist_index_rendering() {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
         ],
         None,
@@ -369,7 +353,7 @@ fn test_gist_index_rendering() {
         tablespace: None,
         storage_parameters: vec![],
         comment: None,
-        depends_on: vec![AttrTarget::object(DbObjectId::Table {
+        depends_on: vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "customers".to_string(),
         })],
@@ -424,8 +408,6 @@ fn test_detailed_config_variations() {
             identity: None,
             collation: None,
             comment: Some("Primary key".to_string()),
-            depends_on: vec![],
-            expression_depends_on: vec![],
         }],
         None,
         Some("Test table comment".to_string()),

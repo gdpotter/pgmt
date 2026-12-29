@@ -8,7 +8,6 @@
 //! A policy depends on what its expressions name. The columns among those make a
 //! cascade precise enough to recreate only the policies reading a changed one.
 
-use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -19,7 +18,6 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
-use crate::catalog::id::DbObjectId;
 use crate::catalog::policy::{Policy, PolicyCommand};
 
 /// One `pg_policy` row, before names are resolved and OIDs are discarded.
@@ -135,6 +133,10 @@ pub fn convert(raw: &RawPolicies, shared: &SharedCatalog) -> Result<Converted<(O
             continue;
         }
 
+        let mut depends_on = shared.references(Class::PgPolicy, row.oid);
+        // An expression references the same relation once per column it reads.
+        dedup_preserving_order(&mut depends_on);
+
         converted.objects.push((
             row.oid,
             Policy {
@@ -147,20 +149,9 @@ pub fn convert(raw: &RawPolicies, shared: &SharedCatalog) -> Result<Converted<(O
                 using_expr: row.using_expr.clone(),
                 with_check_expr: row.with_check_expr.clone(),
                 comment: None,
-                depends_on: vec![AttrTarget::object(DbObjectId::Table {
-                    schema: schema.to_string(),
-                    name: row.table_name.clone(),
-                })],
+                depends_on,
             },
         ));
-    }
-
-    for (oid, policy) in &mut converted.objects {
-        policy
-            .depends_on
-            .extend(shared.references(Class::PgPolicy, *oid));
-        // An expression references the same relation once per column it reads.
-        dedup_preserving_order(&mut policy.depends_on);
     }
 
     // The raw fetch orders by OID; ordering by name is what callers see.

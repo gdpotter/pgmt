@@ -1,3 +1,4 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::migration::MigrationTestHelper;
 use crate::helpers::raw::load_converted;
@@ -684,7 +685,7 @@ async fn test_domain_with_custom_type_dependency() -> Result<()> {
 
                 // Should have dependency on the type
                 use pgmt::catalog::id::DbObjectId;
-                assert!(domain.depends_on.contains(&AttrTarget::object(DbObjectId::Type {
+                assert!(uses(&domain.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
                     schema: "test_schema".to_string(),
                     name: "priority".to_string(),
                 })));

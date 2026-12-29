@@ -1,12 +1,16 @@
 //! Tests for constraint catalog functionality
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
+use pgmt::catalog::Catalog;
 use pgmt::catalog::constraint::{Constraint, ConstraintType, Deferral};
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::dependency::Hold;
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::constraint as raw_constraint;
 use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
+use std::collections::HashSet;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Constraint>> {
     load_converted(conn, raw_constraint::load).await
@@ -242,22 +246,20 @@ async fn test_fetch_constraint_dependencies() -> Result<()> {
             .find(|c| matches!(c.constraint_type, ConstraintType::ForeignKey { .. }))
             .expect("Should have foreign key constraint");
 
-        // Should depend on both tables, and on the column it references
-        assert_eq!(fk_constraint.depends_on().len(), 3);
-        assert!(
-            fk_constraint
-                .depends_on()
-                .iter()
-                .any(|dep| { dep.column_name() == Some("id") && dep.name() == "users" })
+        let table = |name: &str| DbObjectId::Table {
+            schema: "public".to_string(),
+            name: name.to_string(),
+        };
+        let used: HashSet<AttrTarget> = uses(&fk_constraint.depends_on).into_iter().collect();
+        assert_eq!(
+            used,
+            HashSet::from([
+                table("orders").into(),
+                AttrTarget::column(table("orders"), "user_id"),
+                table("users").into(),
+                AttrTarget::column(table("users"), "id"),
+            ])
         );
-        assert!(fk_constraint.depends_on().iter().any(|dep| {
-            matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
-                if schema == "public" && name == "orders")
-        }));
-        assert!(fk_constraint.depends_on().iter().any(|dep| {
-            matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
-                if schema == "public" && name == "users")
-        }));
 
         Ok(())
     })
@@ -295,21 +297,19 @@ async fn test_fetch_foreign_key_depends_on_referenced_unique_key() -> Result<()>
         };
 
         assert!(
-            fk_on("tenant_id")
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Constraint {
+            uses(&fk_on("tenant_id").depends_on).contains(&AttrTarget::object(
+                DbObjectId::Constraint {
                     schema: "public".to_string(),
                     table: "users".to_string(),
                     name: "users_tenant_id_key".to_string(),
-                }))
+                }
+            ))
         );
         assert!(
-            fk_on("email")
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Index {
-                    schema: "public".to_string(),
-                    name: "users_email_key_idx".to_string(),
-                }))
+            uses(&fk_on("email").depends_on).contains(&AttrTarget::object(DbObjectId::Index {
+                schema: "public".to_string(),
+                name: "users_email_key_idx".to_string(),
+            }))
         );
 
         Ok(())
@@ -341,12 +341,11 @@ async fn test_fetch_check_constraint_dependencies_from_its_expression() -> Resul
 
         let constraints = fetch(&mut *db.conn().await).await.unwrap();
         let by_name = |name: &str| {
-            constraints
+            let constraint = constraints
                 .iter()
                 .find(|constraint| constraint.name == name)
-                .unwrap_or_else(|| panic!("constraint {name} is in the catalog"))
-                .depends_on()
-                .to_vec()
+                .unwrap_or_else(|| panic!("constraint {name} is in the catalog"));
+            uses(&constraint.depends_on)
         };
 
         assert!(
@@ -368,6 +367,39 @@ async fn test_fetch_check_constraint_dependencies_from_its_expression() -> Resul
             by_name("reflexive")
         );
 
+        Ok(())
+    })
+    .await
+}
+
+/// A foreign key to its own table goes with the table, and also names it as what
+/// it references.
+#[tokio::test]
+async fn test_self_referencing_foreign_key_dependencies() -> Result<()> {
+    with_test_db(async |db| {
+        db.execute("CREATE TABLE node (id int PRIMARY KEY, parent int REFERENCES node (id))")
+            .await;
+        let catalog = Catalog::load_unfiltered(db.pool()).await?;
+        let table = DbObjectId::Table {
+            schema: "public".to_string(),
+            name: "node".to_string(),
+        };
+        let holds = |on: AttrTarget| -> Vec<Hold> {
+            let dependencies = catalog.constraints[0].depends_on.iter();
+            dependencies
+                .filter(|d| d.on == on)
+                .map(|d| d.hold)
+                .collect()
+        };
+        assert_eq!(
+            holds(AttrTarget::column(table.clone(), "parent")),
+            [Hold::GoesWith]
+        );
+        assert_eq!(
+            holds(AttrTarget::column(table.clone(), "id")),
+            [Hold::Blocks]
+        );
+        assert_eq!(holds(table.into()).len(), 2);
         Ok(())
     })
     .await

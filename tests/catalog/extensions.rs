@@ -1,3 +1,4 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
@@ -105,7 +106,7 @@ async fn test_fetch_extensions_dependencies() -> Result<()> {
         // Extensions typically depend on their schema if not in public
         // For public schema extensions, dependencies are usually empty
         // Verify the depends_on field is properly initialized and contains valid dependencies
-        for dep in &ext.depends_on {
+        for dep in &uses(&ext.depends_on) {
             if let DbObjectId::Schema { name } = &dep.object {
                 assert!(
                     !name.is_empty(),

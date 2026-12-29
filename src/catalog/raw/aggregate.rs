@@ -8,7 +8,7 @@
 //! `search_path`, which is why the fetch and the shared state must run on one
 //! connection.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -234,12 +234,12 @@ pub fn convert(
 
         // Dependencies: the schema, the routines the aggregate is built from, and
         // the state type.
-        let mut depends_on = vec![AttrTarget::object(DbObjectId::Schema {
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
 
         if !is_system_schema(state_func_schema) {
-            depends_on.push(AttrTarget::object(DbObjectId::Function {
+            depends_on.push(Dependency::on(DbObjectId::Function {
                 schema: state_func_schema.to_string(),
                 name: row.state_func_name.clone(),
                 arguments: row.state_func_args.clone(),
@@ -261,7 +261,7 @@ pub fn convert(
                 (routine_schema, routine_name, routine_args)
                 && !is_system_schema(routine_schema)
             {
-                depends_on.push(AttrTarget::object(DbObjectId::Function {
+                depends_on.push(Dependency::on(DbObjectId::Function {
                     schema: routine_schema.to_string(),
                     name: name.clone(),
                     arguments: args.clone(),
@@ -271,7 +271,7 @@ pub fn convert(
 
         let state_type = shared.resolve_type(row.state_type_oid);
         if let Some(dep) = state_type.as_ref().and_then(|t| t.dependency()) {
-            depends_on.push(dep.into());
+            depends_on.push(Dependency::on(dep));
         }
         // The state type's name and schema are the element type's for an array
         // state type, which is what dependency tracking compares against.

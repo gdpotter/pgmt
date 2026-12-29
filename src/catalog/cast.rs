@@ -3,7 +3,7 @@
 //! Loading lives in `catalog::raw::cast`.
 
 use super::id::{DbObjectId, DependsOn};
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 
 /// A user-defined PostgreSQL cast (`CREATE CAST`).
 ///
@@ -16,7 +16,7 @@ pub struct Cast {
     /// The full reconstructed `CREATE CAST` statement (no trailing `;`).
     pub definition: String,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 }
 
 impl Cast {
@@ -36,7 +36,7 @@ impl DependsOn for Cast {
         }
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

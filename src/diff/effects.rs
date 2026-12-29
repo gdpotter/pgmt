@@ -14,10 +14,8 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::constraint::ConstraintType;
-use crate::catalog::domain::Domain;
 use crate::catalog::id::DbObjectId;
-use crate::catalog::table::{Column, Table};
-use crate::catalog::target::AttrTarget;
+use crate::catalog::target::{AttrTarget, SubObject};
 use crate::diff::operations::{
     ColumnAction, DomainOperation, ExtensionOperation, GrantOperation, IndexOperation,
     MigrationStep, OperationKind, SequenceOperation, SqlRenderer, TableOperation,
@@ -51,7 +49,11 @@ impl Effects {
                 name,
                 actions,
             }) => {
-                let table = AlteredTable::new(schema, name, old, new);
+                let id = DbObjectId::Table {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                };
+                let table = AlteredTable { id, old, new };
                 let mut effects = Self::default();
                 for action in actions {
                     table.apply(action, &mut effects);
@@ -104,48 +106,31 @@ impl Effects {
     /// waits for what is only taken away.
     fn of_domain_alter(op: &DomainOperation, old: &Catalog, new: &Catalog) -> Self {
         let id = op.db_object_id();
-        let DbObjectId::Domain { schema, name } = &id else {
-            return Self::default();
-        };
-        let before = old.find_domain(schema, name);
-        let after = new.find_domain(schema, name);
-        let check = |domain: Option<&Domain>, name: &str| -> Vec<AttrTarget> {
-            domain
-                .into_iter()
-                .flat_map(|d| &d.check_constraints)
-                .filter(|c| c.name == name)
-                .flat_map(|c| c.depends_on.iter().cloned())
-                .collect()
-        };
-        let set = |dependencies: &[AttrTarget]| {
-            let known = after.map_or(&[][..], |d| &d.depends_on);
-            let mut requires: BTreeSet<AttrTarget> = dependencies.iter().cloned().collect();
-            requires.extend(unattributed_dependencies(&id, known, new));
+        let set = |part: SubObject| {
+            let mut requires = uses(&id, Some(&part), new);
+            requires.extend(uses(&id, None, new));
             Self {
                 requires,
                 provides: BTreeSet::from([AttrTarget::object(id.clone())]),
                 ..Self::default()
             }
         };
-        let take_away = |dependencies: &[AttrTarget]| Self {
-            releases: dependencies.iter().cloned().collect(),
+        let take_away = |part: SubObject| Self {
+            releases: uses(&id, Some(&part), old),
             ..Self::default()
         };
+        let check = |name: &String| SubObject::DomainCheck { name: name.clone() };
         match op {
             // As with a column's, the cascade drops an old default first if it
             // uses something the plan drops.
-            DomainOperation::AlterSetDefault { .. } => {
-                set(after.map_or(&[][..], |d| &d.default_depends_on))
-            }
+            DomainOperation::AlterSetDefault { .. } => set(SubObject::DomainDefault),
             DomainOperation::AddConstraint {
                 constraint_name, ..
-            } => set(&check(after, constraint_name)),
-            DomainOperation::AlterDropDefault { .. } => {
-                take_away(before.map_or(&[][..], |d| &d.default_depends_on))
-            }
+            } => set(check(constraint_name)),
+            DomainOperation::AlterDropDefault { .. } => take_away(SubObject::DomainDefault),
             DomainOperation::DropConstraint {
                 constraint_name, ..
-            } => take_away(&check(before, constraint_name)),
+            } => take_away(check(constraint_name)),
             DomainOperation::AlterSetNotNull { .. }
             | DomainOperation::AlterDropNotNull { .. }
             | DomainOperation::Create { .. }
@@ -229,47 +214,25 @@ impl Effects {
     }
 }
 
-/// A table being altered, as each of the two catalogs has it.
+/// A table being altered.
 struct AlteredTable<'a> {
     id: DbObjectId,
-    old_table: Option<&'a Table>,
-    new_table: Option<&'a Table>,
     old: &'a Catalog,
     new: &'a Catalog,
 }
 
-impl<'a> AlteredTable<'a> {
-    fn new(schema: &str, name: &str, old: &'a Catalog, new: &'a Catalog) -> Self {
-        Self {
-            id: DbObjectId::Table {
-                schema: schema.to_string(),
-                name: name.to_string(),
-            },
-            old_table: old.find_table(schema, name),
-            new_table: new.find_table(schema, name),
-            old,
-            new,
-        }
-    }
-
+impl AlteredTable<'_> {
     fn column(&self, name: &str) -> AttrTarget {
         AttrTarget::column(self.id.clone(), name)
     }
 
-    fn old_column(&self, name: &str) -> Option<&'a Column> {
-        self.old_table?.columns.iter().find(|c| c.name == name)
-    }
-
-    fn new_column(&self, name: &str) -> Option<&'a Column> {
-        self.new_table?.columns.iter().find(|c| c.name == name)
-    }
-
-    fn unattributed_dependencies(&self) -> BTreeSet<AttrTarget> {
-        let columns = self.new_table.map_or(&[][..], |t| &t.columns);
-        let known = columns
-            .iter()
-            .flat_map(|c| c.depends_on.iter().chain(&c.expression_depends_on));
-        unattributed_dependencies(&self.id, known, self.new)
+    /// What the column's type, DEFAULT and generation expression use.
+    fn column_uses(&self, name: &str, catalog: &Catalog) -> BTreeSet<AttrTarget> {
+        let dependencies = catalog.dependencies_of(&self.id).iter();
+        dependencies
+            .filter(|d| d.part.as_ref().and_then(SubObject::column) == Some(name))
+            .map(|d| d.on.clone())
+            .collect()
     }
 
     /// Adds what `action` does to `effects`. Actions on the same column keep the
@@ -278,47 +241,52 @@ impl<'a> AlteredTable<'a> {
         match action {
             ColumnAction::Add { column } => {
                 effects.provides.insert(self.column(&column.name));
-                effects.requires.extend(column.depends_on.iter().cloned());
-                effects
-                    .requires
-                    .extend(column.expression_depends_on.iter().cloned());
-                effects.requires.extend(self.unattributed_dependencies());
+                let requires = self.column_uses(&column.name, self.new);
+                effects.requires.extend(requires);
+                effects.requires.extend(uses(&self.id, None, self.new));
             }
             ColumnAction::Drop { name } => {
                 effects.destroys.insert(self.column(name));
-                if let Some(column) = self.old_column(name) {
-                    effects.releases.extend(column.depends_on.iter().cloned());
-                    effects
-                        .releases
-                        .extend(column.expression_depends_on.iter().cloned());
-                }
+                effects.releases.extend(self.column_uses(name, self.old));
             }
             ColumnAction::AlterType { name, .. } => {
                 effects.destroys.insert(self.column(name));
                 effects.provides.insert(self.column(name));
-                let new = self.new_column(name).map_or(&[][..], |c| &c.depends_on);
-                let old = self.old_column(name).map_or(&[][..], |c| &c.depends_on);
-                let released = old.iter().filter(|dependency| !new.contains(dependency));
-                effects.releases.extend(released.cloned());
-                effects.requires.extend(new.iter().cloned());
-                effects.requires.extend(self.unattributed_dependencies());
+                let part = SubObject::Column { name: name.clone() };
+                let requires = uses(&self.id, Some(&part), self.new);
+                let before = uses(&self.id, Some(&part), self.old);
+                effects
+                    .releases
+                    .extend(before.difference(&requires).cloned());
+                effects.requires.extend(requires);
+                effects.requires.extend(uses(&self.id, None, self.new));
             }
             // Releases nothing: when the plan drops something the old default
             // uses, the cascade adds a DROP DEFAULT ahead of this.
             ColumnAction::SetDefault { name, .. } => {
-                if let Some(column) = self.new_column(name) {
-                    effects
-                        .requires
-                        .extend(column.expression_depends_on.iter().cloned());
-                }
-                effects.requires.extend(self.unattributed_dependencies());
+                let part = SubObject::ColumnDefault {
+                    column: name.clone(),
+                };
+                effects
+                    .requires
+                    .extend(uses(&self.id, Some(&part), self.new));
+                effects.requires.extend(uses(&self.id, None, self.new));
             }
-            ColumnAction::DropDefault { name } | ColumnAction::DropGenerated { name } => {
-                if let Some(column) = self.old_column(name) {
-                    effects
-                        .releases
-                        .extend(column.expression_depends_on.iter().cloned());
-                }
+            ColumnAction::DropDefault { name } => {
+                let part = SubObject::ColumnDefault {
+                    column: name.clone(),
+                };
+                effects
+                    .releases
+                    .extend(uses(&self.id, Some(&part), self.old));
+            }
+            ColumnAction::DropGenerated { name } => {
+                let part = SubObject::GeneratedExpression {
+                    column: name.clone(),
+                };
+                effects
+                    .releases
+                    .extend(uses(&self.id, Some(&part), self.old));
             }
             // What depends on a key, such as a foreign key or a view grouping by
             // it, is recorded as using its columns. So adding or dropping one
@@ -385,24 +353,20 @@ impl<'a> AlteredTable<'a> {
     }
 }
 
+/// Everything an object uses.
 fn recorded_dependencies(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTarget> {
-    let recorded = catalog.forward_deps.get(id).into_iter().flatten();
-    recorded.cloned().collect()
+    let dependencies = catalog.dependencies_of(id).iter();
+    dependencies.map(|d| d.on.clone()).collect()
 }
 
-/// Dependencies recorded for an object that aren't among those `known` to come
-/// from one of its parts, such as a `-- require:` header. Any change that adds
-/// something to the object may be what needs them.
-fn unattributed_dependencies<'a>(
-    id: &DbObjectId,
-    known: impl IntoIterator<Item = &'a AttrTarget>,
-    catalog: &Catalog,
-) -> BTreeSet<AttrTarget> {
-    let known: BTreeSet<&AttrTarget> = known.into_iter().collect();
-    let recorded = catalog.forward_deps.get(id).into_iter().flatten();
-    recorded
-        .filter(|dep| !known.contains(dep))
-        .cloned()
+/// What one part of an object uses, or what the object uses as a whole. The last
+/// includes what a `-- require:` header says, so any change that adds something
+/// to the object may be what needs it.
+fn uses(id: &DbObjectId, part: Option<&SubObject>, catalog: &Catalog) -> BTreeSet<AttrTarget> {
+    let dependencies = catalog.dependencies_of(id).iter();
+    dependencies
+        .filter(|d| d.part.as_ref() == part)
+        .map(|d| d.on.clone())
         .collect()
 }
 
@@ -488,6 +452,7 @@ pub fn ordering_edges(
 mod tests {
     use super::*;
     use crate::catalog::constraint::Key;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::table::PrimaryKey;
     use crate::catalog::target::SubObject;
     use crate::diff::operations::{ConstraintIdentifier, ConstraintOperation};
@@ -517,13 +482,13 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog.forward_deps.insert(
             foreign_key.clone(),
-            vec![AttrTarget::column(
+            vec![Dependency::on(AttrTarget::column(
                 DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "parent".to_string(),
                 },
                 "id",
-            )],
+            ))],
         );
         (catalog, foreign_key)
     }

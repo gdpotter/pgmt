@@ -5,6 +5,7 @@
 //! is built from are fetched and resolved in `catalog::raw::grant`, where an
 //! ACL row's OID is turned into that identity through the catalog-wide OID
 //! index.
+use super::dependency::Dependency;
 use super::id::{DbObjectId, DependsOn};
 use super::target::AttrTarget;
 
@@ -20,7 +21,7 @@ pub struct Grant {
     pub target: AttrTarget,
     pub privileges: Vec<String>, // e.g., ["SELECT", "INSERT"]
     pub with_grant_option: bool,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
     pub object_owner: String, // Owner role name for this object
     /// Whether this grant came from the default ACL (NULL ACL in pg_catalog).
     /// true = object uses PostgreSQL defaults (e.g., PUBLIC has EXECUTE on functions)
@@ -53,7 +54,7 @@ impl DependsOn for Grant {
         DbObjectId::Grant { id: self.id() }
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

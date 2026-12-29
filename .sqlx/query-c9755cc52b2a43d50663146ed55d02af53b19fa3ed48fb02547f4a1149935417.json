@@ -1,0 +1,200 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT\n            CASE WHEN gen.is_generated THEN 'pg_attrdef' ELSE src.relname::text END AS \"source_class!\",\n            COALESCE(rw.ev_class, ad.adrelid, d.objid) AS \"source_oid!\",\n            COALESCE(ad.adnum::integer, d.objsubid) AS \"source_column!\",\n            ref.relname::text AS \"ref_class!\",\n            d.refobjid AS \"ref_oid!\",\n            d.deptype <> 'n' AND NOT gen.is_generated AS \"goes_with!\",\n\n            rel.relkind::text AS \"relation_kind?\",\n            rel.relnamespace AS \"relation_namespace?\",\n            rel.relname::text AS \"relation_name?\",\n            att.attname::text AS \"relation_column?\",\n            key.contype::text AS \"index_contype?\",\n            key.conname::text AS \"index_constraint?\",\n            key_table.relname::text AS \"index_table?\",\n\n            p.prokind::text AS \"routine_kind?\",\n            p.pronamespace AS \"routine_namespace?\",\n            p.proname::text AS \"routine_name?\",\n            pg_catalog.pg_get_function_identity_arguments(p.oid) AS \"routine_args?\",\n\n            o.oprnamespace AS \"operator_namespace?\",\n            o.oprname::text AS \"operator_name?\",\n            CASE WHEN o.oprleft <> 0 THEN pg_catalog.format_type(o.oprleft, NULL) END AS \"operator_left_type?\",\n            CASE WHEN o.oprright <> 0 THEN pg_catalog.format_type(o.oprright, NULL) END AS \"operator_right_type?\",\n\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname::text AS \"collation_name?\"\n        FROM pg_depend d\n        CROSS JOIN LATERAL (\n            SELECT d.deptype = 'a' AND d.classid = 'pg_class'::regclass AND d.objsubid > 0\n                AS is_generated\n        ) gen\n        JOIN pg_class src ON src.oid = d.classid\n        JOIN pg_class ref ON ref.oid = d.refclassid\n        LEFT JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid\n        LEFT JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid\n        LEFT JOIN pg_class rel ON d.refclassid = 'pg_class'::regclass AND rel.oid = d.refobjid\n        LEFT JOIN pg_attribute att\n          ON att.attrelid = rel.oid AND att.attnum = d.refobjsubid AND d.refobjsubid > 0\n        LEFT JOIN pg_constraint key\n          ON rel.relkind IN ('i', 'I') AND key.conindid = rel.oid AND key.contype IN ('p', 'u', 'x')\n        LEFT JOIN pg_class key_table ON key_table.oid = key.conrelid\n        LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid\n        LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid\n        LEFT JOIN pg_collation coll\n          ON d.refclassid = 'pg_collation'::regclass AND coll.oid = d.refobjid\n        WHERE d.objid >= 16384\n          AND d.deptype IN ('n', 'a', 'i')\n        ORDER BY 1, 2, 3, 4, 5, 6, 10\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_class!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_oid!",
+        "type_info": "Oid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "source_column!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "ref_class!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "ref_oid!",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_depend",
+            "name": "refobjid"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "goes_with!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "relation_kind?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "relation_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "relation_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "relation_column?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "index_contype?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "index_constraint?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "index_table?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "routine_kind?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "routine_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_proc",
+            "name": "pronamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "routine_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "routine_args?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "operator_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_operator",
+            "name": "oprnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "operator_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "operator_left_type?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "operator_right_type?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "collation_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_collation",
+            "name": "collnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "collation_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      false,
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "c9755cc52b2a43d50663146ed55d02af53b19fa3ed48fb02547f4a1149935417"
+}

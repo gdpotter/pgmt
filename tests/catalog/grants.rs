@@ -1,9 +1,10 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use pgmt::catalog::target::AttrTarget;
 
 use pgmt::catalog::Catalog;
 use pgmt::catalog::grant::GranteeType;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 
 #[tokio::test]
 async fn test_fetch_table_grants() {
@@ -96,12 +97,10 @@ async fn test_fetch_column_grants() {
 
         // Column grant depends on its parent table for ordering.
         assert!(
-            email_grant
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Table {
-                    schema: "test_col".to_string(),
-                    name: "users".to_string(),
-                }))
+            uses(&email_grant.depends_on).contains(&AttrTarget::object(DbObjectId::Table {
+                schema: "test_col".to_string(),
+                name: "users".to_string(),
+            }))
         );
     })
     .await;
@@ -259,13 +258,13 @@ async fn test_grant_dependencies() {
 
         // Verify dependencies
         assert_eq!(
-            table_grant.depends_on().len(),
+            uses(&table_grant.depends_on).len(),
             1,
             "Grant should depend on target object"
         );
 
         // The dependency should be on the table
-        let table_dep = &table_grant.depends_on()[0];
+        let table_dep = &uses(&table_grant.depends_on)[0];
         assert!(
             matches!(&table_dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
             if schema == "test_dep_schema" && name == "dep_table")
@@ -331,9 +330,9 @@ async fn test_function_grant_with_custom_type_arguments_match() {
                 // The grant's dependency should match the function's ID exactly
                 let function_id = function.id();
                 assert!(
-                    grant.depends_on().contains(&function_id.clone().into()),
+                    uses(&grant.depends_on).contains(&function_id.clone().into()),
                     "Grant should depend on function with matching ID. Grant depends on {:?}, function ID is {:?}",
-                    grant.depends_on(),
+                    uses(&grant.depends_on),
                     function_id
                 );
             }

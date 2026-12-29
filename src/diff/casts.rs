@@ -43,8 +43,8 @@ fn casts_differ_structurally(old: &Cast, new: &Cast) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
-    use crate::catalog::target::AttrTarget;
 
     fn test_cast(target: &str) -> Cast {
         Cast {
@@ -55,7 +55,7 @@ mod tests {
                 target
             ),
             comment: None,
-            depends_on: vec![AttrTarget::object(DbObjectId::Type {
+            depends_on: vec![Dependency::on(DbObjectId::Type {
                 schema: "public".to_string(),
                 name: "celsius".to_string(),
             })],

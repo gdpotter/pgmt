@@ -2,6 +2,7 @@
 
 use crate::helpers::harness::with_test_db;
 use pgmt::catalog::Catalog;
+use pgmt::catalog::dependency::{Dependency, Hold};
 use pgmt::catalog::file_dependencies::{
     FileDependencyAugmentation, FileToObjectMapping, create_dependency_augmentation,
 };
@@ -96,7 +97,7 @@ async fn test_augmented_catalog_loading() {
 
         let deps = table_deps.unwrap();
         assert!(
-            deps.contains(&schema_id.clone().into()),
+            deps.contains(&Dependency::on(schema_id.clone())),
             "Table should have file-based dependency on schema"
         );
 
@@ -105,7 +106,7 @@ async fn test_augmented_catalog_loading() {
         assert!(schema_reverse_deps.is_some());
         let reverse_deps = schema_reverse_deps.unwrap();
         assert!(
-            reverse_deps.contains(&table_id),
+            reverse_deps.contains(&(table_id.into(), Hold::Blocks)),
             "Schema should be in reverse dependencies of table"
         );
     })

@@ -103,8 +103,8 @@ fn sanitize_description(description: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
-    use crate::catalog::target::AttrTarget;
     use crate::catalog::{
         schema::Schema,
         table::{Column, Table},
@@ -172,7 +172,7 @@ mod tests {
         let old_catalog = Catalog::empty();
         let mut new_catalog = Catalog::empty();
 
-        let mut table = Table::new(
+        let table = Table::new(
             "public".to_string(),
             "users".to_string(),
             vec![
@@ -185,8 +185,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: Some("Primary key".to_string()),
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "name".to_string(),
@@ -197,17 +195,14 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             None,
             Some("User accounts".to_string()),
-            vec![AttrTarget::object(DbObjectId::Schema {
+            vec![Dependency::on(DbObjectId::Schema {
                 name: "public".to_string(),
             })],
         );
-        table.update_all_dependencies();
         new_catalog.tables.push(table);
 
         let result = generate_migration(MigrationGenerationInput {

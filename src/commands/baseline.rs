@@ -146,7 +146,7 @@ pub async fn cmd_migrate_baseline(
                     .get(&step_id)
                     .map(|deps| {
                         deps.iter()
-                            .map(|d| d.to_string())
+                            .map(|d| d.on.to_string())
                             .collect::<Vec<_>>()
                             .join(", ")
                     })

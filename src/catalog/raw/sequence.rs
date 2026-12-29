@@ -12,6 +12,7 @@ use tracing::info;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
+use crate::catalog::dependency::Dependency;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::{Sequence, SequenceSettings};
 use crate::catalog::target::AttrTarget;
@@ -180,7 +181,7 @@ pub fn convert(raw: &RawSequences, shared: &SharedCatalog) -> Result<Converted<(
         // depends on the sequence through its column default, and the reverse
         // edge would close a cycle. Ownership is restated by its own
         // `ALTER SEQUENCE ... OWNED BY` step.
-        let depends_on = vec![AttrTarget::object(DbObjectId::Schema {
+        let depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
 

@@ -52,7 +52,7 @@ fn render_drop_aggregate(identifier: &AggregateIdentifier) -> RenderedSql {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::target::AttrTarget;
+    use crate::catalog::dependency::Dependency;
     use crate::render::Safety;
 
     fn create_test_aggregate() -> Aggregate {
@@ -73,10 +73,10 @@ mod tests {
             definition: "CREATE AGGREGATE public.group_concat(text) (\n    SFUNC = public.group_concat_state,\n    STYPE = text,\n    INITCOND = ''\n)".to_string(),
             comment: None,
             depends_on: vec![
-                AttrTarget::object(DbObjectId::Schema {
+                Dependency::on(DbObjectId::Schema {
                     name: "public".to_string(),
                 }),
-                AttrTarget::object(DbObjectId::Function {
+                Dependency::on(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "group_concat_state".to_string(),
                     arguments: "text, text".to_string(),

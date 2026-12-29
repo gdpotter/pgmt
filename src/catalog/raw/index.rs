@@ -6,7 +6,6 @@
 //! reconstruction from `pg_attribute` recovers one), and `pg_get_expr` for a
 //! partial index's predicate.
 
-use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -18,7 +17,6 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
-use crate::catalog::id::DbObjectId;
 use crate::catalog::index::{Index, IndexColumn, IndexType};
 
 /// One `pg_index` row with its `pg_class` metadata, before names are resolved
@@ -212,10 +210,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
                 tablespace: row.tablespace.clone(),
                 storage_parameters: storage_parameters(&row.reloptions),
                 comment: None,
-                depends_on: vec![AttrTarget::object(DbObjectId::Table {
-                    schema: table_schema.to_string(),
-                    name: row.table_name.clone(),
-                })],
+                depends_on: Vec::new(),
             },
         ));
     }
@@ -244,20 +239,11 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
 
         let is_btree = index.index_type == IndexType::Btree;
         let column = key_column(row, expression, is_btree, shared);
-        // A user-defined key collation must exist before the index that uses
-        // it; the collations PostgreSQL ships are not managed objects.
-        if let Some(collation) = &column.collation
-            && !is_system_schema(&collation.schema)
-        {
-            index.depends_on.push(collation.id().into());
-        }
         index.columns.push(column);
     }
 
     for (oid, index) in &mut converted.objects {
-        index
-            .depends_on
-            .extend(shared.references(Class::PgClass, *oid));
+        index.depends_on = shared.references(Class::PgClass, *oid);
         // Several referents can resolve to the same extension, and an index
         // references the same type once per column that has it.
         dedup_preserving_order(&mut index.depends_on);

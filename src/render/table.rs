@@ -309,8 +309,6 @@ mod tests {
             identity: None,
             collation: None,
             comment: None,
-            depends_on: vec![],
-            expression_depends_on: vec![],
         }
     }
 
@@ -326,8 +324,6 @@ mod tests {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             create_simple_column(),
         ];
@@ -393,8 +389,6 @@ mod tests {
             identity: None,
             collation: None,
             comment: None,
-            depends_on: vec![],
-            expression_depends_on: vec![],
         };
         let op = TableOperation::Alter {
             schema: "app".to_string(),

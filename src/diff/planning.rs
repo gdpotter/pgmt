@@ -118,9 +118,9 @@ fn missing_dependencies(
             (new_catalog, &new_ids)
         };
         let id = step.id();
-        for dep in catalog.forward_deps.get(&id).into_iter().flatten() {
-            if !Catalog::id_present_in(ids, &dep.object) {
-                missing.insert((id.clone(), dep.clone()));
+        for dep in catalog.dependencies_of(&id) {
+            if !Catalog::id_present_in(ids, &dep.on.object) {
+                missing.insert((id.clone(), dep.on.clone()));
             }
         }
     }
@@ -510,6 +510,7 @@ pub fn affinity_order(planned: Vec<PlannedStep>) -> anyhow::Result<Vec<PlannedSt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::target::AttrTarget;
     use crate::diff::operations::{SchemaOperation, SequenceOperation};
 
@@ -946,7 +947,7 @@ mod tests {
         };
         let steps = vec![table_create("public", "a"), table_create("public", "b")];
         let mut new_catalog = Catalog::empty();
-        new_catalog.forward_deps.insert(a, vec![b.into()]);
+        new_catalog.forward_deps.insert(a, vec![Dependency::on(b)]);
         let empty = Catalog::empty();
         let edges = collect_edges(&steps, &empty, &new_catalog);
         assert!(
@@ -970,7 +971,7 @@ mod tests {
         };
         let steps = vec![table_drop("public", "a"), table_drop("public", "b")];
         let mut old_catalog = Catalog::empty();
-        old_catalog.forward_deps.insert(a, vec![b.into()]);
+        old_catalog.forward_deps.insert(a, vec![Dependency::on(b)]);
         let empty = Catalog::empty();
         let edges = collect_edges(&steps, &old_catalog, &empty);
         assert!(
@@ -994,7 +995,7 @@ mod tests {
             target: AttrTarget::object(schema.clone()),
             privileges: vec!["USAGE".to_string()],
             with_grant_option: false,
-            depends_on: vec![schema.into()],
+            depends_on: vec![Dependency::on(schema)],
             object_owner: "owner".to_string(),
             is_default_acl: false,
         };

@@ -5,7 +5,7 @@
 //! operand strings that *are* an operator's identity, and the identity-argument
 //! strings of the routines it names.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -233,12 +233,12 @@ pub fn convert(raw: &[RawOperator], shared: &SharedCatalog) -> Result<Converted<
         // Dependencies: schema, the implementing function, the operand types, and
         // any user-defined selectivity functions. Commutator/negator are
         // intentionally excluded (they reference each other and resolve via shells).
-        let mut depends_on = vec![AttrTarget::object(DbObjectId::Schema {
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
 
         if !is_system_schema(function_schema) {
-            depends_on.push(AttrTarget::object(DbObjectId::Function {
+            depends_on.push(Dependency::on(DbObjectId::Function {
                 schema: function_schema.to_string(),
                 name: row.function_name.clone(),
                 arguments: row.function_args.clone(),
@@ -248,7 +248,7 @@ pub fn convert(raw: &[RawOperator], shared: &SharedCatalog) -> Result<Converted<
         // An absent operand is `0`, which resolves to nothing.
         for operand in [row.oprleft, row.oprright] {
             if let Some(dep) = shared.resolve_type(operand).and_then(|t| t.dependency()) {
-                depends_on.push(dep.into());
+                depends_on.push(Dependency::on(dep));
             }
         }
 
@@ -260,7 +260,7 @@ pub fn convert(raw: &[RawOperator], shared: &SharedCatalog) -> Result<Converted<
                 (routine_schema, routine_name, routine_args)
                 && !is_system_schema(routine_schema)
             {
-                depends_on.push(AttrTarget::object(DbObjectId::Function {
+                depends_on.push(Dependency::on(DbObjectId::Function {
                     schema: routine_schema.to_string(),
                     name: name.clone(),
                     arguments: args.clone(),

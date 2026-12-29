@@ -79,9 +79,9 @@ fn policies_differ_in_alterable_fields(old: &Policy, new: &Policy) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::policy::PolicyCommand;
-    use crate::catalog::target::AttrTarget;
 
     fn create_test_policy(name: &str) -> Policy {
         Policy {
@@ -94,7 +94,7 @@ mod tests {
             using_expr: Some("true".to_string()),
             with_check_expr: None,
             comment: None,
-            depends_on: vec![AttrTarget::object(DbObjectId::Table {
+            depends_on: vec![Dependency::on(DbObjectId::Table {
                 schema: "public".to_string(),
                 name: "users".to_string(),
             })],

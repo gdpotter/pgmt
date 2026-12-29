@@ -1,6 +1,7 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::diff::operations::{
     ColumnAction, CommentOperation, MigrationStep, TableOperation, TypeOperation, ViewOperation,
 };
@@ -268,7 +269,7 @@ async fn test_table_with_dependent_view_migration() -> Result<()> {
             assert_eq!(final_view.columns.len(), 2);
 
             // Verify view dependencies are still tracked
-            let depends_on_users = final_view.depends_on().iter().any(|dep| {
+            let depends_on_users = uses(&final_view.depends_on).iter().any(|dep| {
                 matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "test_schema" && name == "users")
             });

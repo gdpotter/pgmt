@@ -1,8 +1,9 @@
 //! Integration tests for sequence catalog functionality
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::sequence as raw_sequence;
 use pgmt::catalog::sequence::Sequence;
 use pgmt::catalog::target::AttrTarget;
@@ -34,9 +35,9 @@ async fn test_fetch_basic_sequence() -> Result<()> {
         assert_eq!(seq.settings.max_value, 10000);
         assert!(!seq.settings.cycle);
 
-        assert_eq!(seq.depends_on().len(), 1);
+        assert_eq!(uses(&seq.depends_on).len(), 1);
         assert_eq!(
-            seq.depends_on()[0],
+            uses(&seq.depends_on)[0],
             AttrTarget::object(DbObjectId::Schema {
                 name: "test_schema".to_string()
             })
@@ -182,7 +183,6 @@ async fn test_sequence_id_and_dependencies() -> Result<()> {
         assert_eq!(sequences.len(), 1);
         let seq = &sequences[0];
 
-        // Test sequence.id() method
         assert_eq!(
             seq.id(),
             DbObjectId::Sequence {
@@ -191,8 +191,7 @@ async fn test_sequence_id_and_dependencies() -> Result<()> {
             }
         );
 
-        // Test sequence.depends_on() method
-        let deps = seq.depends_on();
+        let deps = uses(&seq.depends_on);
         assert_eq!(deps.len(), 1);
         assert_eq!(
             deps[0],

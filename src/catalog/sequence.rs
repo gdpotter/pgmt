@@ -3,6 +3,7 @@
 //!
 //! Loading lives in `catalog::raw::sequence`.
 
+use crate::catalog::dependency::Dependency;
 use crate::catalog::id::{DbObjectId, DependsOn};
 use crate::catalog::target::AttrTarget;
 
@@ -81,7 +82,7 @@ pub struct Sequence {
     /// The column the sequence is dropped with, such as a SERIAL one.
     pub owned_by: Option<AttrTarget>,
     pub comment: Option<String>,
-    pub depends_on: Vec<AttrTarget>,
+    pub depends_on: Vec<Dependency>,
 }
 
 impl Sequence {
@@ -98,7 +99,7 @@ impl DependsOn for Sequence {
         self.id()
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
     }
 }

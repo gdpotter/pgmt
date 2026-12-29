@@ -1,8 +1,8 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
-use pgmt::catalog::id::DependsOn;
 use pgmt::diff::operations::{
     CollationOperation, CommentOperation, MigrationStep, SchemaOperation, SqlRenderer,
     TableOperation, TypeOperation, ViewOperation,
@@ -47,7 +47,7 @@ async fn test_create_view_migration() -> Result<()> {
             assert_eq!(created_view.columns[0].name, "id");
             assert_eq!(created_view.columns[1].name, "name");
 
-            let depends_on_users = created_view.depends_on().iter().any(|dep| {
+            let depends_on_users = uses(&created_view.depends_on).iter().any(|dep| {
                 matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "test_schema" && name == "users")
             });
@@ -259,7 +259,7 @@ async fn test_table_column_type_change_cascades_to_view() -> Result<()> {
             assert_eq!(final_view.columns.len(), 2);
 
             // View should still depend on the table
-            let depends_on_users = final_view.depends_on().iter().any(|dep| {
+            let depends_on_users = uses(&final_view.depends_on).iter().any(|dep| {
                 matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "test_schema" && name == "users")
             });
@@ -429,7 +429,7 @@ async fn test_cross_schema_view_dependencies() -> Result<()> {
             assert_eq!(low_stock_view.columns[1].name, "name");
 
             // Should depend on the table in the other schema
-            let depends_on_items = low_stock_view.depends_on().iter().any(|dep| {
+            let depends_on_items = uses(&low_stock_view.depends_on).iter().any(|dep| {
                 matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "inventory" && name == "items")
             });
@@ -539,7 +539,7 @@ async fn test_view_with_custom_type_dependency() -> Result<()> {
             assert_eq!(active_accounts.columns[0].name, "id");
             assert_eq!(active_accounts.columns[1].name, "name");
 
-            let depends_on_accounts = active_accounts.depends_on().iter().any(|dep| {
+            let depends_on_accounts = uses(&active_accounts.depends_on).iter().any(|dep| {
                 matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "test_schema" && name == "accounts")
             });
@@ -1060,7 +1060,7 @@ async fn test_view_using_collation_orders_collation_first() -> Result<()> {
                     .find(|v| v.name == "sorted_people")
                     .expect("view should round-trip");
                 assert!(
-                    view.depends_on().iter().any(|d| matches!(
+                    uses(&view.depends_on).iter().any(|d| matches!(
                         &d.object,
                         pgmt::catalog::id::DbObjectId::Collation { name, .. }
                             if name == "case_insensitive"

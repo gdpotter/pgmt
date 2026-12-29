@@ -269,7 +269,8 @@ pub(crate) fn detect_partition_divergence(
             continue;
         };
         let mut breaking: BTreeSet<&str> = BTreeSet::new();
-        for referrer in referrers {
+        for (referrer, _) in referrers {
+            let referrer = &referrer.object;
             let referrer_module = match historical.module_of(referrer) {
                 Some(m) => Some(m),
                 None => partition.module_for_object(referrer, desired_mapping)?,
@@ -456,7 +457,7 @@ pub fn validate_module_references(
         }
 
         // Each column an object uses is a dependency of its own.
-        let used: BTreeSet<&DbObjectId> = deps.iter().map(|dep| &dep.object).collect();
+        let used: BTreeSet<&DbObjectId> = deps.iter().map(|dep| &dep.on.object).collect();
         for dep in used {
             let to = partition.module_for_object(dep, mapping)?;
             match (from, to) {
@@ -519,6 +520,7 @@ fn dependency_closures(config: &Config) -> BTreeMap<String, BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::target::AttrTarget;
     use crate::config::types::{ModuleSpec, Modules};
 
@@ -661,20 +663,20 @@ mod tests {
         // billing → core: declared dependency, fine.
         catalog
             .forward_deps
-            .insert(invoices.clone(), vec![users.clone().into()]);
+            .insert(invoices.clone(), vec![Dependency::on(users.clone())]);
         // analytics → core: NOT declared → one warning, for all it uses of it.
         catalog.forward_deps.insert(
             events.clone(),
             vec![
-                AttrTarget::column(users.clone(), "id"),
-                AttrTarget::column(users.clone(), "email"),
-                users.clone().into(),
+                Dependency::on(AttrTarget::column(users.clone(), "id")),
+                Dependency::on(AttrTarget::column(users.clone(), "email")),
+                Dependency::on(users.clone()),
             ],
         );
         // base → billing: error.
         catalog
             .forward_deps
-            .insert(base_view.clone(), vec![invoices.clone().into()]);
+            .insert(base_view.clone(), vec![Dependency::on(invoices.clone())]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "errors: {:?}", report.errors);
@@ -712,7 +714,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(c_obj.clone(), vec![base_obj.clone().into()]);
+            .insert(c_obj.clone(), vec![Dependency::on(base_obj.clone())]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert!(report.is_clean(), "{:?}", report);
@@ -739,7 +741,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(owner_grant.clone(), vec![users.clone().into()]);
+            .insert(owner_grant.clone(), vec![Dependency::on(users.clone())]);
 
         // Attached state with no owning file is intra-module by construction.
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
@@ -769,7 +771,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(explicit_grant.clone(), vec![users.clone().into()]);
+            .insert(explicit_grant.clone(), vec![Dependency::on(users.clone())]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "{:?}", report);
@@ -865,7 +867,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(us_obj.clone(), vec![eu_obj.clone().into()]);
+            .insert(us_obj.clone(), vec![Dependency::on(eu_obj.clone())]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "{:?}", report);

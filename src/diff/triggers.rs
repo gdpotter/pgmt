@@ -56,8 +56,8 @@ fn triggers_differ_structurally(old: &Trigger, new: &Trigger) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
-    use crate::catalog::target::AttrTarget;
 
     fn create_test_trigger(name: &str) -> Trigger {
         Trigger {
@@ -70,11 +70,11 @@ mod tests {
             function_args: "".to_string(),
             comment: None,
             depends_on: vec![
-                AttrTarget::object(DbObjectId::Table {
+                Dependency::on(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "users".to_string(),
                 }),
-                AttrTarget::object(DbObjectId::Function {
+                Dependency::on(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "set_updated_at".to_string(),
                     arguments: "".to_string(),

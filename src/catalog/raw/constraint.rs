@@ -8,7 +8,6 @@
 //! Primary keys are not raw rows here: the table catalog carries a table's
 //! primary key, including its comment.
 
-use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -22,7 +21,6 @@ use super::shared::{Class, SharedCatalog};
 use crate::catalog::constraint::{
     Constraint, ConstraintType, Deferral, ExclusionElement, Key, Validity,
 };
-use crate::catalog::id::DbObjectId;
 
 /// One `pg_constraint` row, before names are resolved and OIDs are discarded.
 #[derive(Debug, Clone)]
@@ -49,13 +47,6 @@ pub struct RawConstraint {
     pub referenced_namespace: Option<Oid>,
     pub referenced_table: Option<String>,
     pub referenced_columns: Vec<String>,
-    /// The unique key a foreign key's referenced columns match, which must
-    /// exist before the foreign key can be added: the index Postgres resolved
-    /// it to (`conindid`), and the primary-key or unique constraint that index
-    /// implements, if any, with its `contype`.
-    pub referenced_key_index: Option<String>,
-    pub referenced_key_constraint: Option<String>,
-    pub referenced_key_contype: Option<String>,
     /// `pg_constraint.confdeltype` / `confupdtype`: the referential action char.
     pub on_delete: Option<String>,
     pub on_update: Option<String>,
@@ -152,9 +143,6 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
                     )
                 ELSE ARRAY[]::name[]
             END AS "referenced_columns!: Vec<String>",
-            ki.relname AS "referenced_key_index?",
-            kc.conname AS "referenced_key_constraint?",
-            kc.contype::text AS "referenced_key_contype?",
 
             NULLIF(c.confdeltype, '')::text AS "on_delete?",
             NULLIF(c.confupdtype, '')::text AS "on_update?",
@@ -216,11 +204,6 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
         JOIN pg_class cl ON c.conrelid = cl.oid
         LEFT JOIN pg_class fcl ON c.confrelid = fcl.oid
         LEFT JOIN pg_index ui ON c.contype = 'u' AND ui.indexrelid = c.conindid
-        LEFT JOIN pg_class ki ON c.contype = 'f' AND ki.oid = c.conindid
-        LEFT JOIN pg_constraint kc ON c.contype = 'f'
-            AND kc.conindid = c.conindid
-            AND kc.conrelid = c.confrelid
-            AND kc.contype IN ('p', 'u')
         WHERE cl.relkind = 'r'
           AND c.contype IN ('u', 'f', 'c', 'x')
         ORDER BY c.oid
@@ -245,9 +228,6 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             referenced_namespace: row.referenced_namespace,
             referenced_table: row.referenced_table,
             referenced_columns: row.referenced_columns,
-            referenced_key_index: row.referenced_key_index,
-            referenced_key_constraint: row.referenced_key_constraint,
-            referenced_key_contype: row.referenced_key_contype,
             on_delete: row.on_delete,
             on_update: row.on_update,
             on_delete_columns: row.on_delete_columns,
@@ -345,11 +325,6 @@ pub fn convert(
             continue;
         }
 
-        let mut depends_on = vec![AttrTarget::object(DbObjectId::Table {
-            schema: schema.to_string(),
-            name: row.table_name.clone(),
-        })];
-
         let deferral = Deferral::new(row.deferrable, row.initially_deferred);
         let constraint_type = match row.contype.as_str() {
             "u" => ConstraintType::Unique {
@@ -391,35 +366,6 @@ pub fn convert(
                     })?
                     .to_string();
 
-                depends_on.push(AttrTarget::object(DbObjectId::Table {
-                    schema: referenced_schema.clone(),
-                    name: referenced_table.clone(),
-                }));
-                // The referenced columns must already carry a unique key. A
-                // primary key is part of its table; a unique constraint or a
-                // standalone unique index is an object of its own, and an
-                // index lives in its table's schema.
-                match (
-                    row.referenced_key_contype.as_deref(),
-                    &row.referenced_key_constraint,
-                    &row.referenced_key_index,
-                ) {
-                    (Some("u"), Some(constraint), _) => {
-                        depends_on.push(AttrTarget::object(DbObjectId::Constraint {
-                            schema: referenced_schema.clone(),
-                            table: referenced_table.clone(),
-                            name: constraint.clone(),
-                        }))
-                    }
-                    (None, _, Some(index)) => {
-                        depends_on.push(AttrTarget::object(DbObjectId::Index {
-                            schema: referenced_schema.clone(),
-                            name: index.clone(),
-                        }))
-                    }
-                    _ => {}
-                }
-
                 ConstraintType::ForeignKey {
                     columns: row.columns.clone(),
                     referenced_schema,
@@ -443,10 +389,11 @@ pub fn convert(
             other => bail!("Unknown constraint type: {}", other),
         };
 
-        // What a CHECK expression names is recorded under the constraint. An
+        // Its table, a foreign key's referenced table and unique key, and what a
+        // CHECK expression names are recorded under the constraint. An
         // exclusion constraint's expressions and predicate are recorded under
         // the index that implements it.
-        depends_on.extend(shared.references(Class::PgConstraint, row.oid));
+        let mut depends_on = shared.references(Class::PgConstraint, row.oid);
         if let Some(index) = row.exclusion_index_oid {
             depends_on.extend(shared.references(Class::PgClass, index));
         }
@@ -569,9 +516,6 @@ mod tests {
             referenced_namespace,
             referenced_table: referenced_table.map(String::from),
             referenced_columns: vec!["id".to_string()],
-            referenced_key_index: None,
-            referenced_key_constraint: None,
-            referenced_key_contype: None,
             on_delete: None,
             on_update: None,
             on_delete_columns: Vec::new(),
@@ -623,46 +567,6 @@ mod tests {
         assert!(
             error.to_string().contains("namespace map"),
             "unexpected error: {error}"
-        );
-    }
-
-    /// A self-referencing foreign key names its own table both as the
-    /// constrained relation and as the referent.
-    #[test]
-    fn test_self_referencing_foreign_key_depends_on_its_table_once() {
-        let mut row = foreign_key(Some(Oid(100)), Some("orders"));
-        row.columns = vec!["parent_id".to_string()];
-        let converted = convert(&only(row), &shared_with_app_schema()).expect("converts");
-        let (_, constraint) = &converted.objects[0];
-
-        let orders = DbObjectId::Table {
-            schema: "app".to_string(),
-            name: "orders".to_string(),
-        };
-        assert_eq!(
-            constraint
-                .depends_on
-                .iter()
-                .filter(|dep| dep.object == orders)
-                .count(),
-            1,
-            "expected one edge to the table, got {:?}",
-            constraint.depends_on
-        );
-    }
-
-    #[test]
-    fn test_foreign_key_names_its_referent() {
-        let raw = only(foreign_key(Some(Oid(100)), Some("users")));
-        let converted = convert(&raw, &shared_with_app_schema()).expect("converts");
-        let (_, constraint) = &converted.objects[0];
-        assert!(
-            constraint
-                .depends_on
-                .contains(&AttrTarget::object(DbObjectId::Table {
-                    schema: "app".to_string(),
-                    name: "users".to_string(),
-                }))
         );
     }
 

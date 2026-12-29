@@ -5,7 +5,7 @@
 
 use pgmt::catalog::Catalog;
 use pgmt::catalog::id::{DbObjectId, ObjectName};
-use pgmt::catalog::target::AttrTarget;
+use pgmt::catalog::target::{AttrTarget, SubObject};
 use pgmt::diff::operations::{
     ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation, ViewOperation,
 };
@@ -24,19 +24,9 @@ struct Use {
     /// The table or view `by` is part of, for an index, constraint, trigger,
     /// policy or owned sequence.
     on: Option<DbObjectId>,
-    part: Part,
+    /// The part of `by` that has the dependency.
+    part: Option<SubObject>,
     used: AttrTarget,
-}
-
-/// The part of an object a dependency comes from, for the kinds whose parts can
-/// change on their own.
-#[derive(Clone, PartialEq, Eq)]
-enum Part {
-    Whole,
-    ColumnType(String),
-    ColumnExpression(String),
-    DomainDefault,
-    DomainCheck(String),
 }
 
 /// What a step does to the dependencies of one part of an object.
@@ -81,49 +71,14 @@ pub fn still_in_use(steps: &[MigrationStep], old: &Catalog, new: &Catalog) -> Ve
 
 fn all_uses(catalog: &Catalog) -> Vec<Use> {
     let mut uses = Vec::new();
-    let mut add = |by: &DbObjectId, part: Part, dependencies: &[AttrTarget]| {
-        uses.extend(dependencies.iter().map(|dependency| Use {
-            by: by.clone(),
-            on: relation_of(by, catalog),
-            part: part.clone(),
-            used: dependency.clone(),
-        }));
-    };
     for object in catalog.objects() {
-        let id = object.id();
-        if !matches!(id, DbObjectId::Table { .. } | DbObjectId::Domain { .. }) {
-            add(&id, Part::Whole, object.depends_on());
-        }
-    }
-    for table in &catalog.tables {
-        let id = DbObjectId::Table {
-            schema: table.schema.clone(),
-            name: table.name.clone(),
-        };
-        for column in &table.columns {
-            let name = &column.name;
-            add(&id, Part::ColumnType(name.clone()), &column.depends_on);
-            add(
-                &id,
-                Part::ColumnExpression(name.clone()),
-                &column.expression_depends_on,
-            );
-        }
-    }
-    for domain in &catalog.domains {
-        let id = DbObjectId::Domain {
-            schema: domain.schema.clone(),
-            name: domain.name.clone(),
-        };
-        add(&id, Part::Whole, &domain.type_depends_on);
-        add(&id, Part::DomainDefault, &domain.default_depends_on);
-        for check in &domain.check_constraints {
-            add(
-                &id,
-                Part::DomainCheck(check.name.clone()),
-                &check.depends_on,
-            );
-        }
+        let by = object.id();
+        uses.extend(object.depends_on().iter().map(|dependency| Use {
+            by: by.clone(),
+            on: relation_of(&by, catalog),
+            part: dependency.part.clone(),
+            used: dependency.on.clone(),
+        }));
     }
     uses
 }
@@ -166,21 +121,21 @@ fn change(step: &MigrationStep, u: &Use) -> Change {
             .find(|change| *change != Change::Unchanged)
             .unwrap_or(Change::Unchanged),
         MigrationStep::Domain(DomainOperation::AlterSetDefault { .. })
-            if u.part == Part::DomainDefault =>
+            if u.part == Some(SubObject::DomainDefault) =>
         {
             Change::Replaces
         }
         MigrationStep::Domain(DomainOperation::AlterDropDefault { .. })
-            if u.part == Part::DomainDefault =>
+            if u.part == Some(SubObject::DomainDefault) =>
         {
             Change::Ends
         }
         MigrationStep::Domain(DomainOperation::AddConstraint {
             constraint_name, ..
-        }) if u.part == Part::DomainCheck(constraint_name.clone()) => Change::Starts,
+        }) if is_check(&u.part, constraint_name) => Change::Starts,
         MigrationStep::Domain(DomainOperation::DropConstraint {
             constraint_name, ..
-        }) if u.part == Part::DomainCheck(constraint_name.clone()) => Change::Ends,
+        }) if is_check(&u.part, constraint_name) => Change::Ends,
         MigrationStep::View(ViewOperation::SetOption { .. }) => Change::Unchanged,
         _ => match step.operation_kind() {
             OperationKind::Create => Change::Starts,
@@ -191,14 +146,17 @@ fn change(step: &MigrationStep, u: &Use) -> Change {
     }
 }
 
-fn change_column(action: &ColumnAction, part: &Part) -> Change {
-    let is_type = |name: &String| *part == Part::ColumnType(name.clone());
-    let is_expression = |name: &String| *part == Part::ColumnExpression(name.clone());
+fn is_check(part: &Option<SubObject>, check: &str) -> bool {
+    matches!(part, Some(SubObject::DomainCheck { name }) if name == check)
+}
+
+fn change_column(action: &ColumnAction, part: &Option<SubObject>) -> Change {
+    let is_in = |name: &str| part.as_ref().and_then(SubObject::column) == Some(name);
+    let is_type = |name: &str| is_in(name) && matches!(part, Some(SubObject::Column { .. }));
+    let is_expression = |name: &str| is_in(name) && !is_type(name);
     match action {
-        ColumnAction::Add { column } if is_type(&column.name) || is_expression(&column.name) => {
-            Change::Starts
-        }
-        ColumnAction::Drop { name } if is_type(name) || is_expression(name) => Change::Ends,
+        ColumnAction::Add { column } if is_in(&column.name) => Change::Starts,
+        ColumnAction::Drop { name } if is_in(name) => Change::Ends,
         ColumnAction::AlterType { name, .. } if is_type(name) => Change::Replaces,
         ColumnAction::SetDefault { name, .. } if is_expression(name) => Change::Replaces,
         ColumnAction::DropDefault { name } | ColumnAction::DropGenerated { name }
@@ -216,7 +174,8 @@ fn goes_along(u: &Use, dropped: &AttrTarget) -> bool {
     if u.by == dropped.object {
         // A column can't go while another column of the table is generated from
         // it. Nothing else a table has gets in the way of its own DROP.
-        return dropped.sub.is_none() || !matches!(u.part, Part::ColumnExpression(_));
+        return dropped.sub.is_none()
+            || !matches!(u.part, Some(SubObject::GeneratedExpression { .. }));
     }
     // An index or constraint goes with a column it covers, and is rebuilt when
     // the column's type changes. A trigger or policy stands in the way.

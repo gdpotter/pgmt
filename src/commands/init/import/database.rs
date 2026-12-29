@@ -203,8 +203,6 @@ mod tests {
             check_constraints: vec![],
             comment: None,
             depends_on: vec![],
-            type_depends_on: vec![],
-            default_depends_on: vec![],
         });
         assert_eq!(
             kinds_in_schema(&catalog, "other"),

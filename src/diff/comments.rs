@@ -183,7 +183,7 @@ mod tests {
                     name: "f".into(),
                 }
             }
-            fn depends_on(&self) -> &[AttrTarget] {
+            fn depends_on(&self) -> &[crate::catalog::dependency::Dependency] {
                 &[]
             }
         }

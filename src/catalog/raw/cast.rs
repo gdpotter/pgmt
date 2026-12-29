@@ -5,7 +5,7 @@
 //! names of the source and target types, which *are* a cast's identity, and the
 //! identity-argument string of the implementing function.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use anyhow::Result;
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -181,7 +181,7 @@ pub fn convert(raw: &[RawCast], shared: &SharedCatalog) -> Result<Converted<(Oid
         let mut depends_on = Vec::new();
         for side in [&source, &target] {
             if let Some(dep) = side.as_ref().and_then(|t| t.dependency()) {
-                depends_on.push(dep.into());
+                depends_on.push(Dependency::on(dep));
             }
         }
 
@@ -191,7 +191,7 @@ pub fn convert(raw: &[RawCast], shared: &SharedCatalog) -> Result<Converted<(Oid
         let function = match (function_schema, &row.function_name, &row.function_args) {
             (Some(schema), Some(name), Some(args)) => {
                 if !is_system_schema(schema) {
-                    depends_on.push(AttrTarget::object(DbObjectId::Function {
+                    depends_on.push(Dependency::on(DbObjectId::Function {
                         schema: schema.to_string(),
                         name: name.clone(),
                         arguments: args.clone(),

@@ -48,8 +48,8 @@ fn operators_differ_structurally(old: &Operator, new: &Operator) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::dependency::Dependency;
     use crate::catalog::id::DbObjectId;
-    use crate::catalog::target::AttrTarget;
 
     fn test_operator(name: &str) -> Operator {
         Operator {
@@ -62,10 +62,10 @@ mod tests {
             ),
             comment: None,
             depends_on: vec![
-                AttrTarget::object(DbObjectId::Schema {
+                Dependency::on(DbObjectId::Schema {
                     name: "public".to_string(),
                 }),
-                AttrTarget::object(DbObjectId::Function {
+                Dependency::on(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "my_eq".to_string(),
                     arguments: "integer, integer".to_string(),

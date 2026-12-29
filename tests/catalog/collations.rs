@@ -1,9 +1,10 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
 use pgmt::catalog::collation::{Collation, CollationProvider};
 use pgmt::catalog::domain::Domain;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::collation as raw_collation;
 use pgmt::catalog::raw::domain as raw_domain;
 use pgmt::catalog::target::AttrTarget;
@@ -121,7 +122,7 @@ async fn test_fetch_collation_dependencies() {
             }
         );
         assert_eq!(
-            collation.depends_on(),
+            uses(&collation.depends_on),
             &[AttrTarget::object(DbObjectId::Schema {
                 name: "app".to_string()
             })]
@@ -177,7 +178,7 @@ async fn test_domain_collation_is_schema_qualified() {
         assert_eq!(collation.name, "ci");
 
         // The domain must depend on the collation so CREATE COLLATION orders first.
-        assert!(domain.depends_on.contains(&AttrTarget::object(DbObjectId::Collation {
+        assert!(uses(&domain.depends_on).contains(&AttrTarget::object(DbObjectId::Collation {
             schema: "app".to_string(),
             name: "ci".to_string()
         })));
@@ -202,8 +203,7 @@ async fn test_domain_with_system_collation_records_no_managed_dependency() {
 
         // ...but system collations are not managed objects, so no dependency.
         assert!(
-            !domain
-                .depends_on
+            !uses(&domain.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, DbObjectId::Collation { .. }))
         );

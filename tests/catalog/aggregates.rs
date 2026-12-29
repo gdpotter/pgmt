@@ -1,8 +1,9 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
 use pgmt::catalog::aggregate::Aggregate;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::aggregate as raw_aggregate;
 use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
@@ -160,7 +161,7 @@ async fn test_fetch_aggregate_dependencies() -> Result<()> {
         let agg = &aggregates[0];
 
         // Should depend on schema
-        let deps = agg.depends_on();
+        let deps = uses(&agg.depends_on);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
             name: "public".to_string()
         })));
@@ -269,7 +270,7 @@ async fn test_fetch_aggregate_with_custom_state_type() -> Result<()> {
         assert_eq!(agg.state_type_schema, "public");
 
         // Should depend on custom state type
-        let deps = agg.depends_on();
+        let deps = uses(&agg.depends_on);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "running_stats".to_string(),
@@ -436,7 +437,7 @@ async fn test_aggregate_with_custom_array_state_type() -> Result<()> {
         assert!(agg.state_type_formatted.contains("item[]"));
 
         // Should depend on base type "item", not internal "_item"
-        let deps = agg.depends_on();
+        let deps = uses(&agg.depends_on);
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "item".to_string()
@@ -491,7 +492,7 @@ async fn test_aggregate_with_extension_state_type() -> Result<()> {
         assert_eq!(agg.state_type, "hstore");
 
         // Should depend on Extension, not Type
-        let deps = agg.depends_on();
+        let deps = uses(&agg.depends_on);
         assert!(
             deps.contains(&AttrTarget::object(DbObjectId::Extension {
                 name: "hstore".to_string()
@@ -551,7 +552,7 @@ async fn test_aggregate_with_domain_state_type() -> Result<()> {
         assert_eq!(agg.state_type, "positive_int");
 
         // Should depend on Domain, not Type
-        let deps = agg.depends_on();
+        let deps = uses(&agg.depends_on);
         assert!(
             deps.contains(&AttrTarget::object(DbObjectId::Domain {
                 schema: "public".to_string(),
@@ -614,14 +615,13 @@ async fn test_aggregate_reusing_one_routine_depends_on_it_once() {
             arguments: "state integer, val integer".to_string(),
         };
         assert_eq!(
-            aggregate
-                .depends_on
+            uses(&aggregate.depends_on)
                 .iter()
                 .filter(|d| d.object == accumulate)
                 .count(),
             1,
             "expected one edge to accumulate, got {:?}",
-            aggregate.depends_on
+            uses(&aggregate.depends_on)
         );
     })
     .await;

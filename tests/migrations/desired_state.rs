@@ -35,7 +35,8 @@ fn beta_deps(catalog: &pgmt::catalog::Catalog) -> Vec<AttrTarget> {
         schema: "public".to_string(),
         name: "beta".to_string(),
     };
-    catalog.forward_deps.get(&beta).cloned().unwrap_or_default()
+    let dependencies = catalog.dependencies_of(&beta).iter();
+    dependencies.map(|d| d.on.clone()).collect()
 }
 
 #[tokio::test]

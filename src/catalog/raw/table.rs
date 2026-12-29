@@ -5,7 +5,8 @@
 //! `format_type` for a column's rendered type, `pg_get_expr` for defaults and
 //! generation expressions, and the aggregated column list of a primary key.
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
+use crate::catalog::target::SubObject;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -274,7 +275,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             Vec::new(),
             None,
             None,
-            vec![AttrTarget::object(DbObjectId::Schema {
+            vec![Dependency::on(DbObjectId::Schema {
                 name: schema.to_string(),
             })],
         );
@@ -313,19 +314,14 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         };
 
         let resolved = shared.resolve_type(row.type_oid);
-        let mut depends_on = Vec::new();
+        let column = SubObject::Column {
+            name: row.name.clone(),
+        };
+        let table = &mut converted.objects[idx].table;
         if let Some(dep) = resolved.as_ref().and_then(|t| t.dependency()) {
-            depends_on.push(dep.into());
+            let dependency = Dependency::on(dep).of_part(column.clone());
+            table.depends_on.push(dependency);
         }
-
-        // A DEFAULT can only name its own table through a constant such as
-        // `'t'::regclass`, and a generation expression reads its own columns;
-        // neither is a dependency on anything else.
-        let own = converted.objects[idx].table.id();
-        let mut expression_depends_on =
-            shared.column_references(Class::PgAttrdef, row.attrelid, row.attnum);
-        expression_depends_on.retain(|dep| dep.object != own);
-        dedup_preserving_order(&mut expression_depends_on);
 
         // A user-defined type is rendered schema-qualified; a built-in or an
         // extension-provided one keeps the server's rendering (extension types
@@ -361,7 +357,8 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            depends_on.push(collation.id().into());
+            let dependency = Dependency::on(collation.id()).of_part(column);
+            table.depends_on.push(dependency);
         }
 
         let identity = match IdentityKind::from_attidentity(row.attidentity.as_deref()) {
@@ -385,7 +382,25 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             ),
             (default, _) => (default, None),
         };
-        converted.objects[idx].table.columns.push(Column {
+        let expression = match &generated {
+            Some(_) => SubObject::GeneratedExpression {
+                column: row.name.clone(),
+            },
+            None => SubObject::ColumnDefault {
+                column: row.name.clone(),
+            },
+        };
+        // A DEFAULT can only name its own table through a constant such as
+        // `'t'::regclass`, and a generation expression reads its own columns;
+        // neither is a dependency on anything else.
+        let own = table.id();
+        let mut used = shared.column_references(Class::PgAttrdef, row.attrelid, row.attnum);
+        used.retain(|dep| dep.on.object != own);
+        dedup_preserving_order(&mut used);
+        let used = used.into_iter().map(|dep| dep.of_part(expression.clone()));
+        table.depends_on.extend(used);
+
+        table.columns.push(Column {
             name: row.name.clone(),
             data_type,
             default,
@@ -394,8 +409,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             identity,
             collation,
             comment: None,
-            depends_on,
-            expression_depends_on,
         });
         converted.objects[idx].column_attnums.push(row.attnum);
     }
@@ -415,10 +428,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             comment: None,
         });
         converted.objects[idx].primary_key_oid = Some(row.oid);
-    }
-
-    for entry in &mut converted.objects {
-        entry.table.update_all_dependencies();
     }
 
     // The raw fetches order by OID; ordering by name is what callers see.

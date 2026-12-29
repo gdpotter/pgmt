@@ -22,6 +22,7 @@ use tracing::{debug, info};
 
 use super::oid_index::OidIndex;
 use super::shared::Class;
+use crate::catalog::dependency::Dependency;
 use crate::catalog::grant::{Grant, GranteeType, target_key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
@@ -196,7 +197,7 @@ pub fn convert(raw: &RawGrants, index: &OidIndex) -> Vec<Grant> {
             _ => grants.push(Grant {
                 // A grant depends on the object it is on, and on nothing else:
                 // the grantee role is assumed to exist outside pgmt.
-                depends_on: vec![entry.target.db_object_id().into()],
+                depends_on: vec![Dependency::on(entry.target.db_object_id())],
                 target: entry.target,
                 grantee: entry.grantee,
                 privileges: vec![entry.privilege],
@@ -446,7 +447,7 @@ mod tests {
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].privileges, vec!["INSERT", "SELECT"]);
         assert_eq!(grants[0].grantee, GranteeType::Role("app_user".to_string()));
-        assert_eq!(grants[0].depends_on, vec![table("users").into()]);
+        assert_eq!(grants[0].depends_on, vec![Dependency::on(table("users"))]);
     }
 
     /// `WITH GRANT OPTION` is a property of a whole statement, so privileges

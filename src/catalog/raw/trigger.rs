@@ -6,7 +6,6 @@
 //! (timing, events, WHEN clause, arguments), and
 //! `pg_get_function_identity_arguments` for the trigger function's identity.
 
-use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -17,7 +16,6 @@ use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
-use crate::catalog::id::DbObjectId;
 use crate::catalog::triggers::{Trigger, TriggerState};
 
 /// One `pg_trigger` row, before names are resolved and OIDs are discarded.
@@ -208,25 +206,11 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
                 )
             })?;
 
-        let mut depends_on = vec![
-            AttrTarget::object(DbObjectId::Table {
-                schema: schema.to_string(),
-                name: row.table_name.clone(),
-            }),
-            AttrTarget::object(DbObjectId::Function {
-                schema: function_schema.to_string(),
-                name: row.function_name.clone(),
-                arguments: row.function_args.clone(),
-            }),
-        ];
-        if let (Some(namespace), Some(name)) = (row.from_table_namespace, &row.from_table_name)
-            && let Some(from_schema) = shared.namespaces.name(namespace)
-        {
-            depends_on.push(AttrTarget::object(DbObjectId::Table {
-                schema: from_schema.to_string(),
-                name: name.clone(),
-            }));
-        }
+        // The table or view it is on, its function, what the WHEN clause names, and
+        // the columns it names. PostgreSQL refuses to retype such a column, so a
+        // type change cascades to the trigger through it.
+        let mut depends_on = shared.references(Class::PgTrigger, row.oid);
+        dedup_preserving_order(&mut depends_on);
 
         converted.objects.push((
             row.oid,
@@ -243,17 +227,6 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
                 state: TriggerState::from_tgenabled(&row.tgenabled)?,
             },
         ));
-    }
-
-    for (oid, trigger) in &mut converted.objects {
-        // What the WHEN clause names, and the columns of its table the trigger
-        // names. PostgreSQL refuses to retype such a column, so a type change
-        // cascades to the trigger through it.
-        trigger
-            .depends_on
-            .extend(shared.references(Class::PgTrigger, *oid));
-        // The trigger function is both `tgfoid` and a `pg_depend` edge.
-        dedup_preserving_order(&mut trigger.depends_on);
     }
 
     // The raw fetch orders by OID; ordering by name is what callers see.

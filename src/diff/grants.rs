@@ -1,5 +1,6 @@
 //! Diff grants between catalogs
 
+use crate::catalog::dependency::Dependency;
 use crate::catalog::grant::{Grant, GranteeType, target_key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
@@ -50,7 +51,7 @@ fn revoke_missing_default_public(id: &DbObjectId, object_grants: &[&Grant]) -> V
                     target: AttrTarget::object(id.clone()),
                     privileges: vec![privilege],
                     with_grant_option: false,
-                    depends_on: vec![id.clone().into()],
+                    depends_on: vec![Dependency::on(id.clone())],
                     object_owner: sample.object_owner.clone(),
                     is_default_acl: false,
                 },

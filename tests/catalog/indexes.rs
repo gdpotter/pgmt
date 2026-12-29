@@ -1,7 +1,7 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::id::DependsOn;
 use pgmt::catalog::index::{Index, IndexType};
 use pgmt::catalog::raw::index as raw_index;
 use pgmt::catalog::target::AttrTarget;
@@ -258,10 +258,10 @@ async fn test_fetch_index_dependencies() {
             .unwrap();
 
         // Should depend on the table and potentially the custom type
-        assert!(!priority_index.depends_on().is_empty());
+        assert!(!uses(&priority_index.depends_on).is_empty());
 
         // Should include dependency on the tasks table
-        let table_dep = priority_index.depends_on().iter().find(|dep| {
+        let table_dep = uses(&priority_index.depends_on).into_iter().find(|dep| {
             matches!(&dep.object,
                 pgmt::catalog::id::DbObjectId::Table { schema, name }
                 if schema == "public" && name == "tasks"
@@ -447,13 +447,13 @@ async fn test_index_extension_opclass_dependency() {
             .find(|i| i.name == "idx_film_title_trgm")
             .expect("trigram index should be in catalog");
         assert!(
-            idx.depends_on().contains(&AttrTarget::object(
+            uses(&idx.depends_on).contains(&AttrTarget::object(
                 pgmt::catalog::id::DbObjectId::Extension {
                     name: "pg_trgm".to_string()
                 }
             )),
             "Index using gin_trgm_ops should depend on pg_trgm, got: {:?}",
-            idx.depends_on()
+            uses(&idx.depends_on)
         );
     })
     .await;
@@ -475,13 +475,13 @@ async fn test_index_extension_function_dependency() {
             .find(|i| i.name == "idx_people_soundex")
             .expect("soundex expression index should be in catalog");
         assert!(
-            idx.depends_on().contains(&AttrTarget::object(
+            uses(&idx.depends_on).contains(&AttrTarget::object(
                 pgmt::catalog::id::DbObjectId::Extension {
                     name: "fuzzystrmatch".to_string()
                 }
             )),
             "Expression index using soundex() should depend on fuzzystrmatch, got: {:?}",
-            idx.depends_on()
+            uses(&idx.depends_on)
         );
     })
     .await;
@@ -561,13 +561,13 @@ async fn test_fetch_index_with_explicit_collation_override() {
             "explicit per-key COLLATE override must be fetched from indcollation"
         );
         assert!(
-            idx.depends_on()
+            uses(&idx.depends_on)
                 .contains(&AttrTarget::object(pgmt::catalog::id::DbObjectId::Collation {
                     schema: "public".to_string(),
                     name: "german_ci".to_string(),
                 })),
             "index with custom key collation should depend on the collation, got: {:?}",
-            idx.depends_on()
+            uses(&idx.depends_on)
         );
     })
     .await;
@@ -596,7 +596,7 @@ async fn test_fetch_index_inheriting_column_collation_records_none() {
             "a key that merely inherits its column's collation must not record one"
         );
         assert!(
-            idx.depends_on()
+            uses(&idx.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, pgmt::catalog::id::DbObjectId::Collation { .. })),
             "PostgreSQL won't drop a collation an index key uses, inherited or not"
@@ -630,7 +630,7 @@ async fn test_fetch_expression_index_with_collation_override() {
             })
         );
         assert!(
-            idx.depends_on()
+            uses(&idx.depends_on)
                 .contains(&AttrTarget::object(pgmt::catalog::id::DbObjectId::Collation {
                     schema: "public".to_string(),
                     name: "german_ci".to_string(),
@@ -664,13 +664,14 @@ async fn test_index_on_domain_expression_depends_on_the_domain() {
             .find(|i| i.name == "idx_products_code")
             .expect("the domain-cast expression index should be in the catalog");
         assert!(
-            idx.depends_on()
-                .contains(&AttrTarget::object(pgmt::catalog::id::DbObjectId::Domain {
+            uses(&idx.depends_on).contains(&AttrTarget::object(
+                pgmt::catalog::id::DbObjectId::Domain {
                     schema: "app".to_string(),
                     name: "short_code".to_string()
-                })),
+                }
+            )),
             "an index casting to a domain should depend on the domain, got: {:?}",
-            idx.depends_on()
+            uses(&idx.depends_on)
         );
     })
     .await;
@@ -699,7 +700,7 @@ async fn test_fetch_index_with_system_collation_override() {
         );
         // ...but a pg_catalog collation is not a managed object, so no edge.
         assert!(
-            !idx.depends_on()
+            !uses(&idx.depends_on)
                 .iter()
                 .any(|d| matches!(&d.object, pgmt::catalog::id::DbObjectId::Collation { .. }))
         );

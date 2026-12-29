@@ -1,7 +1,9 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::dependency::Dependency;
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::trigger as raw_trigger;
 use pgmt::catalog::target::AttrTarget;
 use pgmt::catalog::triggers::Trigger;
@@ -151,11 +153,11 @@ async fn test_fetch_trigger_with_when_condition() {
 #[tokio::test]
 async fn test_trigger_dependencies() -> Result<()> {
     let depends_on = vec![
-        AttrTarget::object(DbObjectId::Table {
+        Dependency::on(DbObjectId::Table {
             schema: "app".to_string(),
             name: "users".to_string(),
         }),
-        AttrTarget::object(DbObjectId::Function {
+        Dependency::on(DbObjectId::Function {
             schema: "app".to_string(),
             name: "set_timestamp".to_string(),
             arguments: "".to_string(),
@@ -175,7 +177,7 @@ async fn test_trigger_dependencies() -> Result<()> {
         state: Default::default(),
     };
 
-    let deps = trigger.depends_on();
+    let deps = uses(&trigger.depends_on);
 
     assert_eq!(deps.len(), 2);
     assert!(deps.contains(&AttrTarget::object(DbObjectId::Table {

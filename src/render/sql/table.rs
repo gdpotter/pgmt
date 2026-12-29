@@ -119,8 +119,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "email".to_string(),
@@ -131,8 +129,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             None,
@@ -162,8 +158,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "email".to_string(),
@@ -174,8 +168,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             Some(PrimaryKey {
@@ -212,8 +204,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "role_id".to_string(),
@@ -224,8 +214,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             Some(PrimaryKey {
@@ -262,8 +250,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "title".to_string(),
@@ -274,8 +260,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "content".to_string(),
@@ -286,8 +270,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "created_at".to_string(),
@@ -298,8 +280,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             Some(PrimaryKey {
@@ -336,8 +316,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "last_name".to_string(),
@@ -348,8 +326,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
                 Column {
                     name: "full_name".to_string(),
@@ -363,8 +339,6 @@ mod tests {
                     identity: None,
                     collation: None,
                     comment: None,
-                    depends_on: vec![],
-                    expression_depends_on: vec![],
                 },
             ],
             None,
@@ -393,8 +367,6 @@ mod tests {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             }],
             None,
             None,

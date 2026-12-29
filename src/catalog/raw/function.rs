@@ -20,9 +20,9 @@ use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
+use crate::catalog::dependency::Dependency;
 use crate::catalog::function::{Function, FunctionKind, FunctionParam};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::target::AttrTarget;
 use crate::render::quote_ident;
 
 /// One `pg_proc` row of `prokind` function or procedure, before names are
@@ -232,21 +232,21 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
         // The signature's own dependencies: the schema, each parameter type and
         // the return type. What the body references is added from `pg_depend`
         // below.
-        let mut depends_on = vec![AttrTarget::object(DbObjectId::Schema {
+        let mut depends_on = vec![Dependency::on(DbObjectId::Schema {
             name: schema.to_string(),
         })];
         if let Some(params) = converted_parameters {
             depends_on.extend(
                 params
                     .iter()
-                    .filter_map(|p| p.dependency.clone().map(AttrTarget::object)),
+                    .filter_map(|p| p.dependency.clone().map(Dependency::on)),
             );
         }
         if let Some(dep) = shared
             .resolve_type(row.return_type_oid)
             .and_then(|t| t.dependency())
         {
-            depends_on.push(dep.into());
+            depends_on.push(Dependency::on(dep));
         }
 
         converted.objects.push((
@@ -289,7 +289,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             shared
                 .references(Class::PgProc, *oid)
                 .into_iter()
-                .filter(|dep| dep.object != function_id),
+                .filter(|dep| dep.on.object != function_id),
         );
         // A `BEGIN ATOMIC` body records a referent once per column it reads, and
         // a signature can name one type in several parameters.

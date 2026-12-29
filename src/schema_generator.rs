@@ -262,11 +262,9 @@ impl SchemaGenerator {
 
     /// Get the objects a migration step depends on
     fn get_step_dependencies(&self, step: &MigrationStep) -> Vec<DbObjectId> {
-        let recorded = self.catalog.forward_deps.get(&step.id());
+        let recorded = self.catalog.dependencies_of(&step.id()).iter();
         recorded
-            .into_iter()
-            .flatten()
-            .map(|dependency| dependency.object.clone())
+            .map(|dependency| dependency.on.object.clone())
             .collect()
     }
 

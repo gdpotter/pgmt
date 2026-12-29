@@ -25,7 +25,7 @@
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 use crate::render::quote_ident;
 use oid_index::OidIndex;
 
@@ -36,7 +36,7 @@ use oid_index::OidIndex;
 /// it — a self-referencing foreign key, a composite with two attributes of one
 /// type, an aggregate whose SFUNC is also its FINALFUNC. The surviving order is
 /// the derivation order, which is what callers see.
-pub fn dedup_preserving_order(dependencies: &mut Vec<AttrTarget>) {
+pub fn dedup_preserving_order(dependencies: &mut Vec<Dependency>) {
     let mut seen = HashSet::new();
     dependencies.retain(|dependency| seen.insert(dependency.clone()));
 }

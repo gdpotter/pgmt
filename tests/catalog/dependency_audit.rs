@@ -13,11 +13,13 @@ use crate::helpers::every_kind;
 use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
+use pgmt::catalog::dependency::Hold;
 use pgmt::catalog::id::DbObjectId;
 use std::collections::BTreeSet;
 
-/// A dependency as the `Display` forms of its two ends: `(dependent, referent)`.
-type Edge = (String, String);
+/// A dependency as the `Display` forms of its two ends, `(dependent, referent)`,
+/// and what dropping the referent does to the dependent.
+type Edge = (String, String, Hold);
 
 /// Differences an audit accepts: every edge whose ends match these globs.
 struct Known {
@@ -41,16 +43,6 @@ const NOT_NEEDED: &[Known] = &[
         "extension *",
         &["schema public"],
         "public is in every database, so nothing has to create it first",
-    ),
-    known(
-        "index *",
-        &["column *"],
-        "the edge to the table orders it, and PostgreSQL drops or rebuilds it with the column",
-    ),
-    known(
-        "constraint *",
-        &["column *"],
-        "the edge to the table orders it, and the cascade finds the foreign keys on a retyped column",
     ),
     known(
         "sequence *",
@@ -187,7 +179,11 @@ SELECT DISTINCT
     CASE WHEN m.id IS NULL AND d.refobjsubid > 0 AND tgt.id ~ '^(table|view) ' THEN (
         SELECT format('column %s.%s', substr(tgt.id, strpos(tgt.id, ' ') + 1), a.attname)
           FROM pg_attribute a
-         WHERE a.attrelid = d.refobjid AND a.attnum = d.refobjsubid) END
+         WHERE a.attrelid = d.refobjid AND a.attnum = d.refobjsubid) END,
+    -- Before PostgreSQL 15 what a generation expression names is recorded as
+    -- automatic, under the column.
+    d.deptype <> 'n'
+      AND NOT (d.deptype = 'a' AND d.classid = 'pg_class'::regclass AND d.objsubid > 0)
 FROM pg_depend d
 LEFT JOIN raw_id src ON src.classid = d.classid AND src.objid = d.objid
 LEFT JOIN member m ON m.classid = d.refclassid AND m.objid = d.refobjid
@@ -394,6 +390,8 @@ fn fixture(pg_version: u32) -> Vec<String> {
         "CREATE CAST (misc.comp AS misc.sub) WITH FUNCTION misc.to_sub(misc.comp)".into(),
         "CREATE FUNCTION misc.fire() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'".into(),
         "CREATE TRIGGER upd BEFORE UPDATE OF u ON misc.t FOR EACH ROW EXECUTE FUNCTION misc.fire()".into(),
+        "CREATE VIEW misc.writable AS SELECT id FROM misc.t".into(),
+        "CREATE TRIGGER instead INSTEAD OF INSERT ON misc.writable FOR EACH ROW EXECUTE FUNCTION misc.fire()".into(),
         "CREATE CONSTRAINT TRIGGER con AFTER INSERT ON misc.t FROM misc.child FOR EACH ROW EXECUTE FUNCTION misc.fire()".into(),
         "CREATE TRIGGER trans AFTER UPDATE ON misc.t REFERENCING NEW TABLE AS n FOR EACH STATEMENT EXECUTE FUNCTION misc.fire()".into(),
         "CREATE FUNCTION misc.st(integer, integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'".into(),
@@ -417,18 +415,18 @@ fn unexplained(edges: &BTreeSet<Edge>, accepted: &[Known]) -> Vec<String> {
 
     let new = edges
         .iter()
-        .filter(|(from, to)| {
+        .filter(|(from, to, _)| {
             !entries
                 .iter()
                 .any(|(k, pattern)| matches(k.from, from) && matches(pattern, to))
         })
-        .map(|(from, to)| format!("not listed: {from} -> {to}"));
+        .map(|(from, to, hold)| format!("not listed: {from} -> {to} ({hold:?})"));
     let stale = entries
         .iter()
         .filter(|(k, pattern)| {
             !edges
                 .iter()
-                .any(|(from, to)| matches(k.from, from) && matches(pattern, to))
+                .any(|(from, to, _)| matches(k.from, from) && matches(pattern, to))
         })
         .map(|(k, pattern)| {
             format!(
@@ -453,7 +451,10 @@ async fn test_recorded_dependencies_match_pg_depend() -> Result<()> {
             .forward_deps
             .iter()
             .filter(|(id, _)| !matches!(id, DbObjectId::Grant { .. }))
-            .flat_map(|(id, deps)| deps.iter().map(|d| (id.to_string(), d.to_string())))
+            .flat_map(|(id, deps)| {
+                deps.iter()
+                    .map(|d| (id.to_string(), d.on.to_string(), d.hold))
+            })
             .collect();
 
         // Argument types are printed relative to the search path, so it has to
@@ -462,16 +463,21 @@ async fn test_recorded_dependencies_match_pg_depend() -> Result<()> {
         sqlx::query("SET search_path = public, pg_catalog")
             .execute(&mut *conn)
             .await?;
-        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(PG_DEPEND_EDGES)
+        let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(PG_DEPEND_EDGES)
             .fetch_all(&mut *conn)
             .await?;
         let actual: BTreeSet<Edge> = rows
             .into_iter()
             // A table's default on its own column, or a view's own rule.
-            .filter(|(from, to, _)| from != to)
-            .flat_map(|(from, to, column)| {
-                let column = column.map(|column| (from.clone(), column));
-                std::iter::once((from, to)).chain(column)
+            .filter(|(from, to, ..)| from != to)
+            .flat_map(|(from, to, column, goes_with)| {
+                let hold = if goes_with {
+                    Hold::GoesWith
+                } else {
+                    Hold::Blocks
+                };
+                let column = column.map(|column| (from.clone(), column, hold));
+                std::iter::once((from, to, hold)).chain(column)
             })
             .collect();
 

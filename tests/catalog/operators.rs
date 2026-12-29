@@ -1,7 +1,8 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::operator::Operator;
 use pgmt::catalog::raw::operator as raw_operator;
 use pgmt::catalog::target::AttrTarget;
@@ -68,7 +69,7 @@ async fn test_fetch_operator_dependencies() {
 
         let operators = fetch(&mut *db.conn().await).await.unwrap();
         assert_eq!(operators.len(), 1);
-        let deps = operators[0].depends_on();
+        let deps = uses(&operators[0].depends_on);
 
         // Schema, implementing function, and the operand type are all dependencies.
         assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
@@ -175,7 +176,7 @@ async fn test_fetch_operator_with_array_operand() {
 
         // The dependency must resolve to the ELEMENT type `color`, never the array
         // type `_color`.
-        let deps = op.depends_on();
+        let deps = uses(&op.depends_on);
         assert!(
             deps.contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),

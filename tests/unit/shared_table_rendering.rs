@@ -24,8 +24,6 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "email".to_string(),
@@ -36,8 +34,6 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "full_name".to_string(),
@@ -51,8 +47,6 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "created_at".to_string(),
@@ -63,8 +57,6 @@ fn test_shared_table_rendering_consistency() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
         ],
         Some(PrimaryKey {
@@ -139,8 +131,6 @@ fn test_shared_table_rendering_simple() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "level".to_string(),
@@ -151,8 +141,6 @@ fn test_shared_table_rendering_simple() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
         ],
         None, // No primary key
@@ -200,8 +188,6 @@ fn test_shared_table_rendering_compound_key() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
             Column {
                 name: "permission_id".to_string(),
@@ -212,8 +198,6 @@ fn test_shared_table_rendering_compound_key() -> Result<()> {
                 identity: None,
                 collation: None,
                 comment: None,
-                depends_on: vec![],
-                expression_depends_on: vec![],
             },
         ],
         Some(PrimaryKey {

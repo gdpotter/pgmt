@@ -1,3 +1,4 @@
+use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::file_dependencies::FileDependencyAugmentation;
 use crate::catalog::id::{DbObjectId, DependsOn};
 use crate::catalog::object::CatalogObject;
@@ -10,6 +11,7 @@ pub mod cast;
 pub mod collation;
 pub mod constraint;
 pub mod custom_type;
+pub mod dependency;
 pub mod domain;
 pub mod extension;
 pub mod file_dependencies;
@@ -88,9 +90,9 @@ pub struct Catalog {
     pub grants: Vec<grant::Grant>,
 
     /// What each object uses.
-    pub forward_deps: BTreeMap<DbObjectId, Vec<AttrTarget>>,
+    pub forward_deps: BTreeMap<DbObjectId, Vec<Dependency>>,
     /// What uses each object or column.
-    pub reverse_deps: BTreeMap<AttrTarget, Vec<DbObjectId>>,
+    pub reverse_deps: BTreeMap<AttrTarget, Vec<(AttrTarget, Hold)>>,
 
     /// Each object's place in the order this database created them. Two
     /// databases with the same schema can differ here, so it orders a plan and
@@ -281,8 +283,8 @@ impl Catalog {
 
             for additional_dep in additional_deps {
                 let additional_dep = AttrTarget::object(additional_dep.clone());
-                if !existing_deps.contains(&additional_dep) {
-                    existing_deps.push(additional_dep);
+                if !existing_deps.iter().any(|dep| dep.on == additional_dep) {
+                    existing_deps.push(Dependency::on(additional_dep));
                 }
             }
         }
@@ -306,10 +308,14 @@ impl Catalog {
         self.reverse_deps.clear();
         for (object_id, deps) in &self.forward_deps {
             for dep in deps {
+                let dependent = AttrTarget {
+                    object: object_id.clone(),
+                    sub: dep.part.clone(),
+                };
                 self.reverse_deps
-                    .entry(dep.clone())
+                    .entry(dep.on.clone())
                     .or_default()
-                    .push(object_id.clone());
+                    .push((dependent, dep.hold));
             }
         }
     }
@@ -333,37 +339,43 @@ impl Catalog {
     /// any pathological cycle (e.g. a cast's operand type whose CHECK calls the
     /// cast's function) is still caught by the ordering cycle detector.
     fn apply_cast_function_routing(&mut self) {
-        // Collect (consumer -> cast) edges first; we mutate forward_deps after.
-        let mut new_edges: Vec<(DbObjectId, DbObjectId)> = Vec::new();
+        let mut casts_by_function: BTreeMap<AttrTarget, Vec<DbObjectId>> = BTreeMap::new();
         for cast in &self.casts {
-            let cast_id = cast.id();
             for dep in &cast.depends_on {
-                if !matches!(dep.object, DbObjectId::Function { .. }) {
-                    continue;
-                }
-                if let Some(consumers) = self.reverse_deps.get(dep) {
-                    for consumer in consumers {
-                        if consumer != &cast_id && !matches!(consumer, DbObjectId::Cast { .. }) {
-                            new_edges.push((consumer.clone(), cast_id.clone()));
-                        }
-                    }
+                if matches!(dep.on.object, DbObjectId::Function { .. }) {
+                    let casts = casts_by_function.entry(dep.on.clone()).or_default();
+                    casts.push(cast.id());
                 }
             }
         }
 
-        if new_edges.is_empty() {
-            return;
-        }
-
-        for (consumer, cast_id) in new_edges {
-            let deps = self.forward_deps.entry(consumer).or_default();
-            let cast = AttrTarget::object(cast_id);
-            if !deps.contains(&cast) {
-                deps.push(cast);
+        for (consumer, deps) in &mut self.forward_deps {
+            if matches!(consumer, DbObjectId::Cast { .. }) {
+                continue;
+            }
+            let through_casts: Vec<Dependency> = deps
+                .iter()
+                .flat_map(|dep| {
+                    let casts = casts_by_function.get(&dep.on).into_iter().flatten();
+                    casts.map(|cast| Dependency {
+                        on: cast.clone().into(),
+                        ..dep.clone()
+                    })
+                })
+                .collect();
+            for dep in through_casts {
+                if !deps.contains(&dep) {
+                    deps.push(dep);
+                }
             }
         }
 
         self.rebuild_reverse_deps();
+    }
+
+    /// What an object depends on.
+    pub fn dependencies_of(&self, id: &DbObjectId) -> &[Dependency] {
+        self.forward_deps.get(id).map_or(&[], Vec::as_slice)
     }
 
     pub fn find_view(&self, schema: &str, name: &str) -> Option<&view::View> {
@@ -449,39 +461,6 @@ impl Catalog {
             .collect()
     }
 
-    /// The DEFAULTs and CHECKs that can be taken off what they are on, each with
-    /// what it uses.
-    pub fn removable_parts(&self) -> Vec<(AttrTarget, &[AttrTarget])> {
-        let mut parts: Vec<(AttrTarget, &[AttrTarget])> = Vec::new();
-        for table in &self.tables {
-            for column in table.columns.iter().filter(|c| c.default.is_some()) {
-                let column_default = SubObject::ColumnDefault {
-                    column: column.name.clone(),
-                };
-                parts.push((
-                    AttrTarget::part(table.id(), column_default),
-                    &column.expression_depends_on,
-                ));
-            }
-        }
-        for domain in &self.domains {
-            if domain.default.is_some() {
-                parts.push((
-                    AttrTarget::part(domain.id(), SubObject::DomainDefault),
-                    &domain.default_depends_on,
-                ));
-            }
-            for check in &domain.check_constraints {
-                let name = check.name.clone();
-                parts.push((
-                    AttrTarget::part(domain.id(), SubObject::DomainCheck { name }),
-                    &check.depends_on,
-                ));
-            }
-        }
-        parts
-    }
-
     /// This catalog without `removed`, which can be objects, with the grants on
     /// them, and parts of objects.
     ///
@@ -559,6 +538,12 @@ impl Catalog {
                 let columns = table.into_iter().flat_map(|t| &mut t.columns);
                 for column in columns.filter(|c| &c.name == column) {
                     column.default = None;
+                }
+            }
+            SubObject::GeneratedExpression { column } => {
+                let columns = table.into_iter().flat_map(|t| &mut t.columns);
+                for column in columns.filter(|c| &c.name == column) {
+                    column.generated = None;
                 }
             }
             SubObject::DomainDefault => {

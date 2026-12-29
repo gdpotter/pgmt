@@ -16,13 +16,27 @@ pub enum SubObject {
     /// Keyed by name only — `attnum` is a physical coordinate that is not stable
     /// across databases, so it never enters the model.
     Column { name: String },
-    /// The DEFAULT of a table's column. A generation expression is not one: it
-    /// can't be taken off the column.
+    /// The DEFAULT of a table's column.
     ColumnDefault { column: String },
+    /// The expression of a generated column. Unlike a DEFAULT, it can't be taken
+    /// off the column and put back.
+    GeneratedExpression { column: String },
     /// The DEFAULT of a domain.
     DomainDefault,
     /// A CHECK of a domain. One of a table is a [`DbObjectId::Constraint`].
     DomainCheck { name: String },
+}
+
+impl SubObject {
+    /// The column this is, or is part of.
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            Self::Column { name: column }
+            | Self::ColumnDefault { column }
+            | Self::GeneratedExpression { column } => Some(column),
+            Self::DomainDefault | Self::DomainCheck { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -63,7 +77,9 @@ impl AttrTarget {
     /// What this is directly part of, or `None` for a whole object.
     pub fn parent(&self) -> Option<Self> {
         Some(match self.sub.as_ref()? {
-            SubObject::ColumnDefault { column } => Self::column(self.object.clone(), column),
+            SubObject::ColumnDefault { column } | SubObject::GeneratedExpression { column } => {
+                Self::column(self.object.clone(), column)
+            }
             SubObject::Column { .. } | SubObject::DomainDefault | SubObject::DomainCheck { .. } => {
                 Self::object(self.object.clone())
             }
@@ -85,6 +101,7 @@ impl AttrTarget {
             None => self.object.kind(),
             Some(SubObject::Column { .. }) => "column",
             Some(SubObject::ColumnDefault { .. } | SubObject::DomainDefault) => "default",
+            Some(SubObject::GeneratedExpression { .. }) => "generation expression",
             Some(SubObject::DomainCheck { .. }) => "constraint",
         }
     }
@@ -97,6 +114,7 @@ impl AttrTarget {
             Some(
                 SubObject::Column { name: part }
                 | SubObject::ColumnDefault { column: part }
+                | SubObject::GeneratedExpression { column: part }
                 | SubObject::DomainCheck { name: part },
             ) => format!("{object}.{part}"),
         }
@@ -168,6 +186,11 @@ impl Serialize for AttrTarget {
                 table: &'a str,
                 column: &'a str,
             },
+            GeneratedExpression {
+                schema: &'a str,
+                table: &'a str,
+                column: &'a str,
+            },
             DomainDefault {
                 schema: &'a str,
                 domain: &'a str,
@@ -191,6 +214,11 @@ impl Serialize for AttrTarget {
                 column: name,
             },
             SubObject::ColumnDefault { column } => Part::ColumnDefault {
+                schema,
+                table: owner,
+                column,
+            },
+            SubObject::GeneratedExpression { column } => Part::GeneratedExpression {
                 schema,
                 table: owner,
                 column,

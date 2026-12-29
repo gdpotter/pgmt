@@ -1,10 +1,11 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use pgmt::catalog::target::AttrTarget;
 
 use anyhow::Result;
 use pgmt::catalog::function::{Function, FunctionKind};
-use pgmt::catalog::id::{DbObjectId, DependsOn};
+use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::function as raw_function;
 use sqlx::postgres::PgConnection;
 
@@ -49,7 +50,7 @@ async fn test_fetch_basic_function() {
         assert_eq!(func.parameters[1].mode, None);
 
         assert_eq!(
-            func.depends_on,
+            uses(&func.depends_on),
             vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
             })]
@@ -87,19 +88,17 @@ async fn test_fetch_function_with_custom_types() {
         assert_eq!(func.parameters.len(), 1);
         assert_eq!(func.parameters[0].data_type, "\"public\".\"status\"");
 
-        assert_eq!(func.depends_on().len(), 2);
+        assert_eq!(uses(&func.depends_on).len(), 2);
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "status".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "status".to_string()
+            }))
         );
     })
     .await;
@@ -126,7 +125,7 @@ async fn test_fetch_function_with_extension_type_dependency() -> anyhow::Result<
             .expect("function should exist");
 
         // Should depend on Extension, NOT Type
-        let deps = func.depends_on();
+        let deps = uses(&func.depends_on);
         assert!(
             deps.contains(&AttrTarget::object(DbObjectId::Extension {
                 name: "citext".to_string(),
@@ -311,7 +310,7 @@ async fn test_fetch_functions_different_schemas() {
             .unwrap();
         assert_eq!(public_func.parameters.len(), 0);
         assert_eq!(
-            public_func.depends_on,
+            uses(&public_func.depends_on),
             vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
             })]
@@ -323,7 +322,7 @@ async fn test_fetch_functions_different_schemas() {
             .unwrap();
         assert_eq!(utils_func.parameters.len(), 1);
         assert_eq!(
-            utils_func.depends_on,
+            uses(&utils_func.depends_on),
             vec![AttrTarget::object(DbObjectId::Schema {
                 name: "utils".to_string()
             })]
@@ -366,7 +365,7 @@ async fn test_function_id_and_dependencies() {
             }
         );
 
-        let deps = func.depends_on();
+        let deps = uses(&func.depends_on);
         assert_eq!(deps.len(), 1);
         assert_eq!(
             deps[0],
@@ -553,19 +552,17 @@ async fn test_fetch_function_with_custom_return_type() {
         let return_type = func.return_type.as_ref().unwrap();
         assert!(return_type.contains("priority")); // May be "priority" or "public.priority"
 
-        assert_eq!(func.depends_on().len(), 2);
+        assert_eq!(uses(&func.depends_on).len(), 2);
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "priority".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "priority".to_string()
+            }))
         );
     })
     .await;
@@ -711,19 +708,17 @@ async fn test_fetch_function_with_domain_parameter() {
         assert_eq!(func.parameters[0].data_type, "\"public\".\"positive_int\"");
 
         // Should contain DbObjectId::Domain, not DbObjectId::Type
-        assert_eq!(func.depends_on().len(), 2);
+        assert_eq!(uses(&func.depends_on).len(), 2);
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Schema {
-                    name: "public".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
+                name: "public".to_string()
+            }))
         );
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Domain {
-                    schema: "public".to_string(),
-                    name: "positive_int".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Domain {
+                schema: "public".to_string(),
+                name: "positive_int".to_string()
+            }))
         );
     })
     .await;
@@ -755,11 +750,10 @@ async fn test_fetch_function_with_domain_return_type() {
 
         // Should contain DbObjectId::Domain, not DbObjectId::Type
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Domain {
-                    schema: "public".to_string(),
-                    name: "positive_int".to_string()
-                }))
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Domain {
+                schema: "public".to_string(),
+                name: "positive_int".to_string()
+            }))
         );
     })
     .await;
@@ -801,25 +795,22 @@ async fn test_fetch_function_with_custom_type_array_parameter() {
         // Critical: Should depend on "item_status", NOT "_item_status"
         // Before the fix, pg_depend returns the internal array type name (_typename)
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "item_status".to_string()
-                })),
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "item_status".to_string()
+            })),
             "Function should depend on base type 'item_status', not '_item_status'. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
 
         // Should NOT depend on the internal array type name
         assert!(
-            !func
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "_item_status".to_string()
-                })),
+            !uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "_item_status".to_string()
+            })),
             "Function should NOT depend on internal array type '_item_status'. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
     })
     .await;
@@ -858,24 +849,21 @@ async fn test_function_returns_table_type() {
         assert_eq!(func.return_type, Some("policies".to_string()));
 
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Table {
-                    schema: "public".to_string(),
-                    name: "policies".to_string()
-                })),
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Table {
+                schema: "public".to_string(),
+                name: "policies".to_string()
+            })),
             "Function should depend on Table 'policies', not Type. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
 
         assert!(
-            !func
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "policies".to_string()
-                })),
+            !uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "policies".to_string()
+            })),
             "Function should NOT depend on Type 'policies'. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
     })
     .await;
@@ -921,25 +909,22 @@ async fn test_function_returns_view_type() {
 
         // Critical: Should depend on the View, NOT a Type
         assert!(
-            func.depends_on()
-                .contains(&AttrTarget::object(DbObjectId::View {
-                    schema: "public".to_string(),
-                    name: "active_items".to_string()
-                })),
+            uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::View {
+                schema: "public".to_string(),
+                name: "active_items".to_string()
+            })),
             "Function should depend on View 'active_items', not Type. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
 
         // Should NOT depend on a Type with the same name
         assert!(
-            !func
-                .depends_on()
-                .contains(&AttrTarget::object(DbObjectId::Type {
-                    schema: "public".to_string(),
-                    name: "active_items".to_string()
-                })),
+            !uses(&func.depends_on).contains(&AttrTarget::object(DbObjectId::Type {
+                schema: "public".to_string(),
+                name: "active_items".to_string()
+            })),
             "Function should NOT depend on Type 'active_items'. Got: {:?}",
-            func.depends_on()
+            uses(&func.depends_on)
         );
     })
     .await;
@@ -986,7 +971,7 @@ async fn test_begin_atomic_function_column_dependency() {
         assert_eq!(func.schema, "public");
         assert_eq!(func.name, "complete_work_order");
 
-        let deps = func.depends_on();
+        let deps = uses(&func.depends_on);
 
         // Should depend on the table
         assert!(
@@ -1046,7 +1031,7 @@ async fn test_regular_function_no_column_dependency() {
 
         assert_eq!(func.name, "get_order_status");
 
-        let deps = func.depends_on();
+        let deps = uses(&func.depends_on);
 
         // Should NOT have column-level dependencies (PostgreSQL limitation for $$ functions)
         let has_column_dep = deps.iter().any(|d| d.column_name().is_some());

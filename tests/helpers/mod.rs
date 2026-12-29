@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod dependencies;
 pub mod docker;
 pub mod every_kind;
 pub mod harness;

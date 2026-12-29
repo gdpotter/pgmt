@@ -1,3 +1,4 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
@@ -311,7 +312,7 @@ async fn test_same_named_collations_in_different_schemas() -> Result<()> {
                 assert_eq!(collation.name, "ci");
 
                 // The domain's dependency points at the right collation.
-                assert!(final_catalog.domains[0].depends_on.contains(
+                assert!(uses(&final_catalog.domains[0].depends_on).contains(
                     &AttrTarget::object(DbObjectId::Collation {
                         schema: "schema_b".to_string(),
                         name: "ci".to_string()

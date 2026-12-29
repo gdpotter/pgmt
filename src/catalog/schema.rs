@@ -4,7 +4,7 @@
 //! map into these.
 
 use super::id::{DbObjectId, DependsOn};
-use crate::catalog::target::AttrTarget;
+use crate::catalog::dependency::Dependency;
 
 #[derive(Debug, Clone)]
 pub struct Schema {
@@ -20,7 +20,7 @@ impl DependsOn for Schema {
         }
     }
 
-    fn depends_on(&self) -> &[AttrTarget] {
+    fn depends_on(&self) -> &[Dependency] {
         &[]
     }
 }

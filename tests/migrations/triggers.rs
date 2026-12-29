@@ -1,3 +1,4 @@
+use crate::helpers::dependencies::uses;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::target::AttrTarget;
@@ -712,23 +713,19 @@ async fn test_trigger_dependency_ordering() -> Result<()> {
 
                 // Verify trigger dependencies
                 use pgmt::catalog::id::DbObjectId;
-                assert!(
-                    trigger
-                        .depends_on
-                        .contains(&AttrTarget::object(DbObjectId::Table {
-                            schema: "test_schema".to_string(),
-                            name: "users".to_string(),
-                        }))
-                );
-                assert!(
-                    trigger
-                        .depends_on
-                        .contains(&AttrTarget::object(DbObjectId::Function {
-                            schema: "test_schema".to_string(),
-                            name: "generic_audit".to_string(),
-                            arguments: "".to_string(),
-                        }))
-                );
+                assert!(uses(&trigger.depends_on).contains(&AttrTarget::object(
+                    DbObjectId::Table {
+                        schema: "test_schema".to_string(),
+                        name: "users".to_string(),
+                    }
+                )));
+                assert!(uses(&trigger.depends_on).contains(&AttrTarget::object(
+                    DbObjectId::Function {
+                        schema: "test_schema".to_string(),
+                        name: "generic_audit".to_string(),
+                        arguments: "".to_string(),
+                    }
+                )));
 
                 Ok(())
             },
@@ -787,6 +784,38 @@ async fn test_changed_trigger_keeps_its_comment() -> Result<()> {
             |_, migrated| {
                 let comment = migrated.triggers[0].comment.as_deref();
                 assert_eq!(comment, Some("keeps updated_at"));
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Changing the column's type takes the view down, and its trigger with it.
+#[tokio::test]
+async fn test_recreated_view_keeps_its_instead_of_trigger() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    helper
+        .run_migration_test(
+            &[
+                "CREATE FUNCTION save() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+            ],
+            &[
+                "CREATE TABLE users (id integer)",
+                "CREATE VIEW user_ids AS SELECT id FROM users",
+                "CREATE TRIGGER save INSTEAD OF INSERT ON user_ids FOR EACH ROW EXECUTE FUNCTION save()",
+                "COMMENT ON TRIGGER save ON user_ids IS 'writes to users'",
+            ],
+            &[
+                "CREATE TABLE users (id bigint)",
+                "CREATE VIEW user_ids AS SELECT id FROM users",
+                "CREATE TRIGGER save INSTEAD OF INSERT ON user_ids FOR EACH ROW EXECUTE FUNCTION save()",
+                "COMMENT ON TRIGGER save ON user_ids IS 'writes to users'",
+            ],
+            |_, migrated| {
+                assert_eq!(migrated.triggers.len(), 1);
+                let comment = migrated.triggers[0].comment.as_deref();
+                assert_eq!(comment, Some("writes to users"));
                 Ok(())
             },
         )
