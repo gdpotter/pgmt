@@ -2059,6 +2059,27 @@ async fn test_modules_all_rides_the_crossing_at_a_split() -> Result<()> {
             "brand-new collections stamps only the source:\n{baseline_sql}"
         );
 
+        // A dry run reports the crossing and leaves the target where it was.
+        helper
+            .command()
+            .args([
+                "migrate",
+                "apply",
+                "--target-url",
+                &helper.dev_database_url,
+                "--modules",
+                "all",
+                "--dry-run",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Crossed re-anchor"));
+        assert_eq!(
+            subscription_modules(&pool).await?,
+            vec!["billing".to_string()]
+        );
+        assert_ne!(consumed_cursor(&pool).await?, Some(re_anchor_version as i64));
+
         // The fix: --modules all succeeds and rides the crossing.
         helper
             .command()
@@ -2455,17 +2476,7 @@ async fn test_membrane_and_baseline_refusal_coexist_at_a_block() -> Result<()> {
         // Destination NOT named: the real loop's membrane surfaces unpreempted
         // (adopt-b guidance), and b's plain z is never created.
         helper
-            .command()
-            .args([
-                "migrate",
-                "apply",
-                "--target-url",
-                &helper.dev_database_url,
-                "--modules",
-                "a",
-            ])
-            .assert()
-            .failure()
+            .refused_deploy("apply", &["--modules", "a"])
             .stderr(predicate::str::contains(format!(
                 "Adopt b before applying past {re_anchor_version}"
             )))
@@ -2482,17 +2493,7 @@ async fn test_membrane_and_baseline_refusal_coexist_at_a_block() -> Result<()> {
         // Destination NAMED: b genuinely needs baseline content, so the guard
         // refuses toward provision BEFORE running anything (no half-adopted z).
         helper
-            .command()
-            .args([
-                "migrate",
-                "apply",
-                "--target-url",
-                &helper.dev_database_url,
-                "--modules",
-                "a,b",
-            ])
-            .assert()
-            .failure()
+            .refused_deploy("apply", &["--modules", "a,b"])
             .stderr(predicate::str::contains("requires baseline content"))
             .stderr(predicate::str::contains("provision --modules b"));
         assert_eq!(subscription_modules(&pool).await?, vec!["a".to_string()]);

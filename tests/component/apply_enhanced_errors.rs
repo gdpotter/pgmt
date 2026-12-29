@@ -174,6 +174,7 @@ CREATE TABLE users (
             1,
             &sections,
             "V001__test_migration.sql",
+            pgmt::commands::migrate::section_executor::ExecutionMode::Production,
         )
         .await;
 

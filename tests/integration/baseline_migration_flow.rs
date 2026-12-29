@@ -395,6 +395,7 @@ async fn test_apply_baseline_to_target_creates_objects() -> Result<()> {
             1,
             &sections,
             "baseline_1.sql",
+            pgmt::commands::migrate::section_executor::ExecutionMode::Production,
         )
         .await?;
 
@@ -436,6 +437,7 @@ async fn test_apply_baseline_to_target_is_atomic() -> Result<()> {
             1,
             &sections,
             "bad.sql",
+            pgmt::commands::migrate::section_executor::ExecutionMode::Production,
         )
         .await;
         assert!(result.is_err(), "duplicate table should fail the baseline");

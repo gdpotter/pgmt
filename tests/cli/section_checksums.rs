@@ -147,10 +147,7 @@ CREATE TABLE t2 (id INT REFERENCES nonexistent(id));
         )?;
 
         helper
-            .command()
-            .args(["migrate", "apply", "--target-url", &helper.dev_database_url])
-            .assert()
-            .failure()
+            .refused_deploy("apply", &[])
             .stderr(predicate::str::contains("section 's1'"))
             .stderr(predicate::str::contains(
                 "was modified after it was applied",

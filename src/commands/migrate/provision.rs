@@ -1,4 +1,5 @@
-use crate::commands::migrate::pending::{apply_pending_migrations, preview_pending_migrations};
+use crate::commands::migrate::pending::apply_pending_migrations;
+use crate::commands::migrate::section_executor::ExecutionMode;
 use crate::commands::migrate::target::with_target;
 use crate::config::Config;
 use crate::migration::baseline::{BaselineFile, apply_baseline_to_target};
@@ -157,17 +158,9 @@ async fn provision_inner(
                 );
             }
 
-            if dry_run {
-                println!(
-                    "Would adopt module(s) {} from baseline {} (then apply pending sections).",
-                    needs_baseline.join(", "),
-                    baseline.version
-                );
-                return Ok(());
-            }
-
             println!(
-                "Adopting module(s) {} from baseline {}...",
+                "{} module(s) {} from baseline {}...",
+                if dry_run { "Would adopt" } else { "Adopting" },
                 needs_baseline.join(", "),
                 baseline.version
             );
@@ -190,12 +183,13 @@ async fn provision_inner(
                 })
                 .into_iter()
                 .partition(|(_, section)| remap_source_held(section, runtime.established()));
-            register_and_apply_baseline(pool, config, &baseline, &to_run, &satisfied).await?;
-            println!("✅ Adopted module(s) {}.", needs_baseline.join(", "));
+            register_and_apply_baseline(pool, config, &baseline, &to_run, &satisfied, dry_run)
+                .await?;
+            if !dry_run {
+                println!("✅ Adopted module(s) {}.", needs_baseline.join(", "));
+            }
         } else if dry_run {
             println!("Database is already provisioned; previewing any pending migrations.");
-            return preview_pending_migrations(pool, config, &migrations, &selection, &runtime)
-                .await;
         } else {
             println!("Database is already provisioned; applying any pending migrations.");
         }
@@ -207,7 +201,8 @@ async fn provision_inner(
             runtime.record_adopted(named).await?;
         }
         let applied_any =
-            apply_pending_migrations(pool, config, &migrations, &selection, &mut runtime).await?;
+            apply_pending_migrations(pool, config, &migrations, &selection, &mut runtime, dry_run)
+                .await?;
         if !applied_any {
             println!("Nothing to apply — up to date.");
         }
@@ -229,10 +224,9 @@ async fn provision_inner(
                     baseline.version,
                     post_baseline.len()
                 );
-                return Ok(());
+            } else {
+                println!("Applying baseline {}...", baseline.version);
             }
-
-            println!("Applying baseline {}...", baseline.version);
             // Parity with apply's per-module skip line: a subset provision drops
             // the baseline sections of modules it wasn't asked for. Name them so
             // the run isn't silent about what it left out — those modules are
@@ -244,6 +238,7 @@ async fn provision_inner(
                 &baseline,
                 &baseline.select(|section| selection.selects(section.module.as_deref())),
                 &[],
+                dry_run,
             )
             .await?;
 
@@ -256,32 +251,44 @@ async fn provision_inner(
                 .record_provisioned(&selection.named().cloned().unwrap_or_default())
                 .await?;
 
-            apply_pending_migrations(pool, config, &post_baseline, &selection, &mut runtime)
-                .await?;
-            println!("✅ Provisioned from baseline {}.", baseline.version);
+            apply_pending_migrations(
+                pool,
+                config,
+                &post_baseline,
+                &selection,
+                &mut runtime,
+                dry_run,
+            )
+            .await?;
+            if !dry_run {
+                println!("✅ Provisioned from baseline {}.", baseline.version);
+            }
         }
         None => {
             // No baseline: replay all migrations from scratch (valid on a fresh DB).
+            if migrations.is_empty() {
+                println!("Nothing to provision: no baseline and no migrations found.");
+                return Ok(());
+            }
             if dry_run {
                 println!(
                     "Would provision: apply {} migration(s) (no baseline).",
                     migrations.len()
                 );
-                return Ok(());
+            } else {
+                println!("No baseline found; applying all migrations.");
             }
-            if migrations.is_empty() {
-                println!("Nothing to provision: no baseline and no migrations found.");
-                return Ok(());
-            }
-            println!("No baseline found; applying all migrations.");
             // Subscribe the requested modules; no baseline exists, so the
             // derived cursor stays None (and there are no re-anchors either —
             // re-anchors are baselines).
             runtime
                 .record_provisioned(&selection.named().cloned().unwrap_or_default())
                 .await?;
-            apply_pending_migrations(pool, config, &migrations, &selection, &mut runtime).await?;
-            println!("✅ Provisioned from migrations.");
+            apply_pending_migrations(pool, config, &migrations, &selection, &mut runtime, dry_run)
+                .await?;
+            if !dry_run {
+                println!("✅ Provisioned from migrations.");
+            }
         }
     }
 
@@ -314,6 +321,7 @@ async fn register_and_apply_baseline(
     baseline: &BaselineFile,
     to_run: &[(i32, MigrationSection)],
     satisfied: &[(i32, MigrationSection)],
+    dry_run: bool,
 ) -> Result<()> {
     let tracking_table = &config.migration.tracking_table;
     let version = baseline.version;
@@ -338,5 +346,6 @@ async fn register_and_apply_baseline(
         satisfied,
     )
     .await?;
-    apply_baseline_to_target(pool, tracking_table, version, to_run, &baseline.name).await
+    let mode = ExecutionMode::deploy(dry_run);
+    apply_baseline_to_target(pool, tracking_table, version, to_run, &baseline.name, mode).await
 }

@@ -105,8 +105,22 @@ non-transactional section before this one.",
 pub enum ExecutionMode {
     /// Production mode: full retry logic, timeouts, and progress tracking
     Production,
+    /// Name each section and record it as done, without running its SQL. For a
+    /// target opened as a dry run, where what is recorded doesn't last.
+    DryRun,
     /// Validation mode: no retries or timeouts, just execute SQL
     Validation,
+}
+
+impl ExecutionMode {
+    /// The mode a deploy command runs its sections in.
+    pub fn deploy(dry_run: bool) -> Self {
+        if dry_run {
+            Self::DryRun
+        } else {
+            Self::Production
+        }
+    }
 }
 
 pub struct SectionExecutor {
@@ -163,6 +177,20 @@ impl SectionExecutor {
         {
             self.reporter.skip_section(&section.name);
             return Ok(());
+        }
+
+        if matches!(self.mode, ExecutionMode::DryRun) {
+            println!("  Would run section '{}'", section.name);
+            return record_section_complete(
+                &self.pool,
+                &self.tracking_table,
+                migration_version,
+                self.is_baseline,
+                &section.name,
+                None,
+                0,
+            )
+            .await;
         }
 
         // An empty section is a no-op, never a driver round-trip. It has no DDL

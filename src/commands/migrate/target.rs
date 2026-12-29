@@ -38,5 +38,8 @@ pub async fn with_target<T>(
     let released = lock.release().await;
     let value = result?;
     released?;
+    if dry_run {
+        println!("\nThis was a dry run: the target database was not changed.");
+    }
     Ok(value)
 }

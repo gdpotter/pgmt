@@ -221,15 +221,11 @@ pub async fn apply_baseline_to_target(
     version: u64,
     sections: &[(i32, MigrationSection)],
     source: &str,
+    mode: ExecutionMode,
 ) -> Result<()> {
     let reporter = SectionReporter::new(sections.len(), false);
-    let mut executor = SectionExecutor::new(
-        pool.clone(),
-        tracking_table.clone(),
-        reporter,
-        ExecutionMode::Production,
-        true,
-    );
+    let mut executor =
+        SectionExecutor::new(pool.clone(), tracking_table.clone(), reporter, mode, true);
     for (_, section) in sections {
         executor
             .execute_section(version, section)

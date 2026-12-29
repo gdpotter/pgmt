@@ -160,6 +160,25 @@ migration:
         cmd
     }
 
+    /// Run a deploy command (`migrate apply` or `migrate provision`) that must
+    /// be refused, as a dry run and then for real. Both have to refuse it with
+    /// the same words.
+    pub fn refused_deploy(&self, command: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+        let run = |extra: &[&str]| {
+            let target = ["--target-url", &self.dev_database_url];
+            let mut cmd = self.command();
+            cmd.args(["migrate", command]).args(target).args(args);
+            cmd.args(extra).assert().failure()
+        };
+        let stderr = |assert: &assert_cmd::assert::Assert| {
+            String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
+        };
+        let preview = run(&["--dry-run"]);
+        let real = run(&[]);
+        assert_eq!(stderr(&preview), stderr(&real));
+        real
+    }
+
     /// Create an interactive session for testing prompts using expectrl
     /// Use this for commands that require user input
     #[cfg(not(windows))]

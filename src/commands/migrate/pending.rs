@@ -10,6 +10,7 @@ use crate::migration_tracking::section_tracking::{
 use crate::migration_tracking::{TrackingStore, calculate_checksum, register_migration_start};
 use crate::modules::{
     ModuleRuntime, ModuleSelection, SectionClassification, SkipNotice, acquisition_pairs,
+    classify_sections,
 };
 use crate::progress::SectionReporter;
 use anyhow::{Context, Result};
@@ -35,6 +36,9 @@ use tracing::debug;
 /// re-anchors after every migration, which is how a pure re-tag lands on a
 /// target that is otherwise up to date.
 ///
+/// A dry run is the same run on a target that keeps none of it: every decision
+/// and refusal is the real one, and only the sections' SQL is left out.
+///
 /// Returns whether any migration ran or resumed.
 pub(super) async fn apply_pending_migrations(
     pool: &PgPool,
@@ -42,6 +46,7 @@ pub(super) async fn apply_pending_migrations(
     migrations: &[ParsedMigration],
     selection: &ModuleSelection,
     runtime: &mut ModuleRuntime,
+    dry_run: bool,
 ) -> Result<bool> {
     let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
     // One read for the whole run: a version's rows are only used before that
@@ -78,9 +83,9 @@ pub(super) async fn apply_pending_migrations(
             work.report_skipped();
             if !work.is_empty() {
                 applied_any = true;
-                work.announce();
+                work.announce(dry_run);
                 work.record(pool, config).await?;
-                work.run(pool, config).await?;
+                work.run(pool, config, dry_run).await?;
             }
         }
 
@@ -212,15 +217,14 @@ impl AppliedState {
     ) -> Result<MigrationWork<'a>> {
         let version = file.migration.version;
         let registered = self.registered(version).is_some();
-        let (statuses, classification) = classify_migration(
+        let statuses = section_statuses(self.sections.for_version(version))?;
+        let classification = classify_sections(
             &file.sections,
-            &self.sections,
-            version,
-            registered,
+            &statuses,
             vocabulary,
             selection,
             established,
-        )?;
+        );
 
         if let Some(v) = &classification.coupling_violation {
             anyhow::bail!(
@@ -274,7 +278,7 @@ impl MigrationWork<'_> {
             match skip.notice {
                 SkipNotice::Drift => eprintln!(
                     "Warning: module '{module}' is established on this target but not in the \
-                     requested set — its sections in migration {version} were skipped. This is \
+                     requested set — its sections in migration {version} are skipped. This is \
                      schema drift until a deploy names it (--modules ...,{module})."
                 ),
                 SkipNotice::NotEstablished => println!(
@@ -285,7 +289,7 @@ impl MigrationWork<'_> {
         }
     }
 
-    fn announce(&self) {
+    fn announce(&self, dry_run: bool) {
         let ParsedMigration {
             version,
             description,
@@ -297,13 +301,15 @@ impl MigrationWork<'_> {
                 .iter()
                 .filter(|(_, s)| self.statuses.get(&s.name).is_some_and(|st| st.is_covered()))
                 .count();
+            let resuming = if dry_run { "Would resume" } else { "Resuming" };
             println!(
-                "\nResuming migration {version} - {description} ({done}/{} selected sections \
+                "\n{resuming} migration {version} - {description} ({done}/{} selected sections \
                  already complete)",
                 selected.len()
             );
         } else {
-            println!("\nApplying migration {version} - {description}");
+            let applying = if dry_run { "Would apply" } else { "Applying" };
+            println!("\n{applying} migration {version} - {description}");
         }
         for (_, section) in &self.sections.to_satisfy {
             println!(
@@ -330,7 +336,7 @@ impl MigrationWork<'_> {
     }
 
     /// Run the sections, each recorded as it completes.
-    async fn run(&self, pool: &PgPool, config: &Config) -> Result<()> {
+    async fn run(&self, pool: &PgPool, config: &Config, dry_run: bool) -> Result<()> {
         let version = self.file.migration.version;
         let to_run = &self.sections.to_run;
         let start = Instant::now();
@@ -338,7 +344,7 @@ impl MigrationWork<'_> {
             pool.clone(),
             config.migration.tracking_table.clone(),
             SectionReporter::new(to_run.len(), false),
-            ExecutionMode::Production,
+            ExecutionMode::deploy(dry_run),
             false,
         );
         for (_, section) in to_run {
@@ -349,138 +355,10 @@ impl MigrationWork<'_> {
                     format!("Migration {version} failed at section '{}'", section.name)
                 })?;
         }
-        SectionReporter::new(to_run.len(), false).migration_summary(start.elapsed(), to_run.len());
+        if !dry_run {
+            SectionReporter::new(to_run.len(), false)
+                .migration_summary(start.elapsed(), to_run.len());
+        }
         Ok(())
     }
-}
-
-/// The recorded per-section state of one migration plus the deploy verdict for
-/// it. An unregistered version has no section rows, so its statuses are empty
-/// and every selected section is still to run.
-fn classify_migration(
-    sections: &[MigrationSection],
-    recorded_sections: &RecordedSections,
-    version: u64,
-    registered: bool,
-    vocabulary: &BTreeSet<String>,
-    selection: &ModuleSelection,
-    established: &BTreeSet<String>,
-) -> Result<(BTreeMap<String, SectionStatus>, SectionClassification)> {
-    let statuses = if registered {
-        section_statuses(recorded_sections.for_version(version))?
-    } else {
-        Default::default()
-    };
-    let classification =
-        crate::modules::classify_sections(sections, &statuses, vocabulary, selection, established);
-    Ok((statuses, classification))
-}
-
-/// Report what `migrate apply` would do, without doing any of it.
-///
-/// Read-only by construction: it reads the tracking tables and the migration
-/// files, classifies each pending migration's sections exactly as the apply
-/// loop does, and prints. No DDL runs, no tracking row is written, and no
-/// re-anchor is crossed — so the preview describes the run as it stands now,
-/// with each migration judged against the target's current state rather than
-/// the state its predecessors would have left behind.
-pub(super) async fn preview_pending_migrations(
-    pool: &PgPool,
-    config: &Config,
-    migrations: &[ParsedMigration],
-    selection: &ModuleSelection,
-    runtime: &ModuleRuntime,
-) -> Result<()> {
-    let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
-    let applied = AppliedState::load(pool, config, &store).await?;
-
-    let mut would_run_any = false;
-    for migration in migrations {
-        if applied.covered_by_baseline(migration.version) {
-            continue;
-        }
-
-        let sections = MigrationFile::read(migration)?.sections;
-        let registered = applied.registered(migration.version).is_some();
-        let (
-            statuses,
-            SectionClassification {
-                to_run,
-                to_satisfy,
-                selected,
-                skipped,
-                coupling_violation: _,
-            },
-        ) = classify_migration(
-            &sections,
-            &applied.sections,
-            migration.version,
-            registered,
-            runtime.established(),
-            selection,
-            runtime.established(),
-        )?;
-
-        if to_run.is_empty() && to_satisfy.is_empty() && skipped.is_empty() {
-            continue;
-        }
-
-        if !to_run.is_empty() || !to_satisfy.is_empty() {
-            would_run_any = true;
-            let done = selected
-                .iter()
-                .filter(|(_, s)| statuses.get(&s.name).is_some_and(|st| st.is_covered()))
-                .count();
-            if registered {
-                println!(
-                    "\nWould resume migration {} - {} ({}/{} selected sections already complete)",
-                    migration.version,
-                    migration.description,
-                    done,
-                    selected.len()
-                );
-            } else {
-                println!(
-                    "\nWould apply migration {} - {}",
-                    migration.version, migration.description
-                );
-            }
-        } else {
-            println!(
-                "\nMigration {} - {}",
-                migration.version, migration.description
-            );
-        }
-
-        for (_, section) in &to_run {
-            println!("  Would run section '{}'", section.name);
-        }
-        for (_, section) in &to_satisfy {
-            println!(
-                "  Would record section '{}' satisfied: source '{}' is established here \
-                 (objects already present; nothing to run)",
-                section.name,
-                section.remaps.as_deref().unwrap_or("?"),
-            );
-        }
-        for skip in &skipped {
-            match skip.notice {
-                SkipNotice::Drift => println!(
-                    "  Would skip module '{}' sections (established on this target but not in \
-                     the requested set - this is schema drift until a deploy names it: \
-                     --modules ...,{})",
-                    skip.module, skip.module
-                ),
-                SkipNotice::NotEstablished => println!(
-                    "  Would skip module '{}' sections (not established here)",
-                    skip.module
-                ),
-            }
-        }
-    }
-
-    if !would_run_any {
-        println!("Nothing to apply — up to date.");
-    }
-    Ok(())
 }

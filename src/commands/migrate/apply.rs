@@ -1,4 +1,4 @@
-use crate::commands::migrate::pending::{apply_pending_migrations, preview_pending_migrations};
+use crate::commands::migrate::pending::apply_pending_migrations;
 use crate::commands::migrate::target::with_target;
 use crate::config::Config;
 use crate::migration::{ParsedMigration, discover_migrations};
@@ -55,10 +55,6 @@ pub async fn cmd_migrate_apply(
 }
 
 /// The module-aware body of `migrate apply`.
-///
-/// Under `dry_run` every guard still runs — a refusal is exactly what a preview
-/// must surface — but nothing is subscribed, recorded or executed: the run ends
-/// in the read-only preview instead of the apply loop.
 async fn apply_with_module_guard(
     config: &Config,
     root_dir: &Path,
@@ -226,17 +222,12 @@ async fn apply_with_module_guard(
             .filter(|m| !would_subscribe.contains(*m))
             .cloned()
             .collect();
-        if !dry_run {
-            runtime.record_adopted(&to_adopt).await?;
-        }
-    }
-
-    if dry_run {
-        return preview_pending_migrations(pool, config, migrations, selection, &runtime).await;
+        runtime.record_adopted(&to_adopt).await?;
     }
 
     let applied_any =
-        apply_pending_migrations(pool, config, migrations, selection, &mut runtime).await?;
+        apply_pending_migrations(pool, config, migrations, selection, &mut runtime, dry_run)
+            .await?;
     if !applied_any {
         println!("Nothing to apply — up to date.");
     }

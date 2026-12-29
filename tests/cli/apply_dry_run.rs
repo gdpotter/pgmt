@@ -102,9 +102,11 @@ async fn test_provision_dry_run_previews_without_touching_target() -> Result<()>
             command.assert().success()
         };
 
-        provision(true).stdout(predicate::str::contains(
-            "Would provision: apply 1 migration",
-        ));
+        provision(true)
+            .stdout(predicate::str::contains(
+                "Would provision: apply 1 migration",
+            ))
+            .stdout(predicate::str::contains("Would apply migration 1000"));
         assert_eq!(relations(helper).await?, Vec::<String>::new());
 
         provision(false);
@@ -194,10 +196,10 @@ async fn test_apply_dry_run_reports_skipped_module_sections() -> Result<()> {
             .success()
             .stdout(predicate::str::contains("Would apply migration"))
             .stdout(predicate::str::contains(
-                "Would skip module 'core' sections (not established here)",
+                "Skipping module 'core' sections in migration",
             ))
             .stdout(predicate::str::contains(
-                "Would skip module 'analytics' sections (not established here)",
+                "Skipping module 'analytics' sections in migration",
             ));
 
         assert!(
@@ -206,6 +208,34 @@ async fn test_apply_dry_run_reports_skipped_module_sections() -> Result<()> {
         );
         assert!(!helper.table_exists_in_dev("public", "users").await?);
 
+        Ok(())
+    })
+    .await
+}
+
+/// Previewing a fresh provision from a baseline names the baseline's own
+/// sections, and lays none of them down.
+#[tokio::test]
+async fn test_provision_dry_run_previews_the_baseline() -> Result<()> {
+    with_cli_helper(async |helper| {
+        helper.init_project()?;
+        helper.write_schema_file("users.sql", "CREATE TABLE users (id int);")?;
+        helper
+            .command()
+            .args(["migrate", "new", "initial", "--create-baseline"])
+            .assert()
+            .success();
+
+        helper
+            .command()
+            .args(["migrate", "provision", "--dry-run", "--target-url"])
+            .arg(&helper.dev_database_url)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Would provision: apply baseline"))
+            .stdout(predicate::str::contains("Would run section 'default'"))
+            .stdout(predicate::str::contains("Provisioned from").not());
+        assert_eq!(relations(helper).await?, Vec::<String>::new());
         Ok(())
     })
     .await

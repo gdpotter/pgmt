@@ -267,17 +267,7 @@ async fn test_coupled_migration_refuses_partial_deploy() -> Result<()> {
         // Deploying core alone would drop the table out from under billing's
         // pending FK-drop: refused.
         helper
-            .command()
-            .args([
-                "migrate",
-                "apply",
-                "--target-url",
-                &helper.dev_database_url,
-                "--modules",
-                "core",
-            ])
-            .assert()
-            .failure()
+            .refused_deploy("apply", &["--modules", "core"])
             .stderr(predicate::str::contains("couples module 'billing'"))
             .stderr(predicate::str::contains("deploy them together"));
 
