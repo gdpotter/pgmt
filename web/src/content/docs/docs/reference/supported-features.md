@@ -52,14 +52,16 @@ functions, and operator classes (an index using `gin_trgm_ops` is ordered
 after `CREATE EXTENSION pg_trgm`).
 
 The one gap PostgreSQL itself has: it records no dependencies for the _bodies_
-of SQL functions. When a function body references another object, add an
-explicit [`-- require:` header](/docs/concepts/dependency-tracking) to the
-file.
+of functions, except those written with `BEGIN ATOMIC`. Where no dependency
+decides, pgmt follows the order your schema files create things in. So write a
+function after what its body uses, and if that is in another file, add a
+[`-- require:` header](/docs/concepts/dependency-tracking).
 
 ## Known Issues and Sharp Edges
 
 - **Function body dependencies** — PostgreSQL doesn't track them (including
-  `COLLATE` clauses inside a body); use `-- require:` (see above).
+  `COLLATE` clauses inside a body), so the order of your files matters (see
+  above).
 - **Collation changes are drop + recreate** — PostgreSQL can't alter a
   collation's provider, locale, determinism, or rules, so any attribute change
   recreates the collation and the objects that use it. A table is never

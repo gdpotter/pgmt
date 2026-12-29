@@ -37,7 +37,11 @@ pub fn order_planned(
     new_catalog: &Catalog,
     module_of: &mut dyn FnMut(&MigrationStep) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<Vec<PlannedStep>> {
-    let steps = split_table_alters(grants::coalesce_column_grants(steps));
+    let mut steps = split_table_alters(grants::coalesce_column_grants(steps));
+    // The traversal keeps this order where no edge decides. PostgreSQL doesn't
+    // record everything an object uses, such as what a function's body calls,
+    // but the new catalog's objects were created in an order that works.
+    steps.sort_by_key(|step| new_catalog.creation_order.get(&step.id()).copied());
     let planned = annotate(steps, old_catalog, new_catalog, module_of)?;
     Ok(join_table_alters(affinity_order(planned)?))
 }

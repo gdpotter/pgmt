@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Bug Fixes
+
+- Functions that call each other are now created in the order your schema files create them ([#7](https://github.com/gdpotter/pgmt/issues/7)). Postgres doesn't record which functions a SQL function calls, so pgmt went by name, and creating a function before one it calls failed with `function ... does not exist`. A migration now follows the order of your schema files for everything that no dependency puts in order, so a new migration can list its statements in another order than before.
+
 ## 0.6.8 - 2026-12-28
 
 ### Removed

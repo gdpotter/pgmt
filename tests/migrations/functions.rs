@@ -1441,3 +1441,57 @@ async fn test_function_signature_change_cascades_through_view_chain() -> Result<
 
     Ok(())
 }
+
+/// PostgreSQL doesn't record that one of these calls another, and creates none
+/// before the one it calls. Neither order by name would work.
+#[tokio::test]
+async fn test_functions_are_created_in_the_order_they_were_written() -> Result<()> {
+    let functions = [
+        "CREATE FUNCTION c() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE FUNCTION a() RETURNS int LANGUAGE sql AS 'SELECT c()'",
+        "CREATE FUNCTION b() RETURNS int LANGUAGE sql AS 'SELECT a()'",
+    ];
+    let helper = MigrationTestHelper::new().await;
+    for already_there in 0..functions.len() {
+        helper
+            .run_migration_test(&[], &functions[..already_there], &functions, |_, _| Ok(()))
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_changed_function_calls_a_new_one() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &[],
+            &["CREATE FUNCTION a() RETURNS int LANGUAGE sql AS 'SELECT 1'"],
+            &[
+                "CREATE FUNCTION b() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                "CREATE FUNCTION a() RETURNS int LANGUAGE sql AS 'SELECT b()'",
+            ],
+            |_, _| Ok(()),
+        )
+        .await?;
+    Ok(())
+}
+
+/// A dependency PostgreSQL does record goes first, whatever was created first.
+#[tokio::test]
+async fn test_dependency_outranks_the_order_of_creation() -> Result<()> {
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(
+            &[],
+            &[],
+            &[
+                "CREATE TABLE t (id int)",
+                "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                "ALTER TABLE t ADD COLUMN n int DEFAULT f()",
+            ],
+            |_, _| Ok(()),
+        )
+        .await?;
+    Ok(())
+}

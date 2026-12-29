@@ -87,6 +87,11 @@ pub struct Catalog {
 
     pub forward_deps: BTreeMap<DbObjectId, Vec<DbObjectId>>,
     pub reverse_deps: BTreeMap<DbObjectId, Vec<DbObjectId>>,
+
+    /// Each object's place in the order this database created them. Two
+    /// databases with the same schema can differ here, so it orders a plan and
+    /// is never compared.
+    pub creation_order: BTreeMap<DbObjectId, usize>,
 }
 
 impl Catalog {
@@ -235,6 +240,7 @@ impl Catalog {
             grants,
             forward_deps: BTreeMap::new(),
             reverse_deps: BTreeMap::new(),
+            creation_order: oid_index.creation_order(),
         };
         catalog.rebuild_dependencies();
 
@@ -406,6 +412,7 @@ impl Catalog {
             grants: _,
             forward_deps: _,
             reverse_deps: _,
+            creation_order: _,
         } = self;
 
         fn list<T: CatalogObject>(objects: &[T]) -> impl Iterator<Item = &dyn CatalogObject> {

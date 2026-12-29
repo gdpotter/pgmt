@@ -134,6 +134,7 @@ impl ObjectFilter {
             grants,
             forward_deps: _,
             reverse_deps: _,
+            creation_order: _,
         } = &mut catalog;
 
         schemas.retain(|x| self.should_include_schema(&x.name));

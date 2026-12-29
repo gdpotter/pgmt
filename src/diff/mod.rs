@@ -140,6 +140,7 @@ fn diff_objects(
         grants: _,
         forward_deps: _,
         reverse_deps: _,
+        creation_order: _,
     } = new;
     [
         diff(&old.schemas, schemas, selected, schemas::diff),

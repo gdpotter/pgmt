@@ -96,6 +96,20 @@ impl OidIndex {
     }
 
     /// The entries addressed through one catalog table, in OID order.
+    /// Every identity's place in the order the objects were created. OIDs only
+    /// go up, short of wrapping the 32-bit counter. One with several addresses
+    /// has the place of the first.
+    pub fn creation_order(&self) -> BTreeMap<DbObjectId, usize> {
+        let mut entries: Vec<(Oid, &DbObjectId)> =
+            self.iter().map(|(_, oid, id)| (oid, id)).collect();
+        entries.sort_by_key(|(oid, _)| oid.0);
+        let mut order = BTreeMap::new();
+        for (position, (_, id)) in entries.into_iter().enumerate() {
+            order.entry(id.clone()).or_insert(position);
+        }
+        order
+    }
+
     fn entries_of(&self, class: Class) -> impl Iterator<Item = (Oid, &DbObjectId)> + use<'_> {
         self.by_key
             .range((class, u32::MIN)..=(class, u32::MAX))
@@ -246,5 +260,21 @@ mod tests {
 
         let oids: Vec<u32> = index.iter().map(|(_, oid, _)| oid.0).collect();
         assert_eq!(oids, vec![16400, 16401, 16402]);
+    }
+
+    #[test]
+    fn creation_order_uses_the_first_address() {
+        let mut index = OidIndex::new();
+        index
+            .insert(Class::PgClass, Oid(16402), table("orders"))
+            .unwrap();
+        index
+            .insert(Class::PgClass, Oid(16401), table("users"))
+            .unwrap();
+        index
+            .insert(Class::PgConstraint, Oid(16403), table("users"))
+            .unwrap();
+        let order = index.creation_order();
+        assert!(order[&table("users")] < order[&table("orders")]);
     }
 }

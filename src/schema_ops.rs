@@ -171,7 +171,10 @@ pub async fn settle(
     load: impl AsyncFn(&PgPool) -> Result<Catalog>,
 ) -> Result<Settled> {
     const PLAN_FAILED: &str = "pgmt could not apply its own plan to a fresh shadow \
-        database. This is likely a pgmt bug; please report it with the schema that \
+        database. If something a function's body uses is missing, your schema files \
+        may change an object after creating a function that uses it. Postgres \
+        doesn't record what a function's body uses, so pgmt can't order those. \
+        Otherwise this is likely a pgmt bug; please report it with the schema that \
         triggers it.";
 
     let base = load(pool).await?;
