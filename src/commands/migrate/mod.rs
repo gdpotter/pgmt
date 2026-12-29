@@ -1,6 +1,7 @@
 pub mod apply;
 pub mod diff;
 pub mod new;
+mod pending;
 pub mod pipeline;
 pub mod provision;
 pub mod resolve;

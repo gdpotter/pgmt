@@ -1,4 +1,4 @@
-use crate::commands::migrate::apply::{apply_pending_migrations, preview_pending_migrations};
+use crate::commands::migrate::pending::{apply_pending_migrations, preview_pending_migrations};
 use crate::commands::migrate::target::with_target;
 use crate::config::Config;
 use crate::migration::baseline::{BaselineFile, apply_baseline_to_target};
