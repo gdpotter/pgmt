@@ -23,16 +23,13 @@ pub fn diff(old: Option<&Trigger>, new: Option<&Trigger>) -> Vec<MigrationStep> 
             })]
         }
 
-        // REPLACE or comment-only changes
+        // Anything but its state takes a drop and a create
         (Some(old_trigger), Some(new_trigger)) => {
             let mut steps = Vec::new();
 
             if triggers_differ_structurally(old_trigger, new_trigger) {
-                // Structural changes require replacement
-                steps.push(MigrationStep::Trigger(TriggerOperation::Replace {
-                    old_trigger: Box::new(old_trigger.clone()),
-                    new_trigger: Box::new(new_trigger.clone()),
-                }));
+                steps.extend(diff(Some(old_trigger), None));
+                steps.extend(diff(None, Some(new_trigger)));
             } else if old_trigger.state != new_trigger.state {
                 steps.push(MigrationStep::Trigger(TriggerOperation::SetState {
                     identifier: TriggerIdentifier::from_trigger(new_trigger),
@@ -133,20 +130,15 @@ mod tests {
         new_trigger.definition = "CREATE TRIGGER test_trigger AFTER UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()".to_string();
 
         let steps = diff(Some(&old_trigger), Some(&new_trigger));
-        assert_eq!(steps.len(), 1);
-
-        match &steps[0] {
-            MigrationStep::Trigger(TriggerOperation::Replace {
-                old_trigger,
-                new_trigger,
-            }) => {
-                // Verify definitions are different (that's what triggers the replace)
-                assert_ne!(old_trigger.definition, new_trigger.definition);
-                assert!(old_trigger.definition.contains("BEFORE"));
-                assert!(new_trigger.definition.contains("AFTER"));
-            }
-            _ => panic!("Expected TriggerOperation::Replace"),
-        }
+        let [
+            MigrationStep::Trigger(TriggerOperation::Drop { identifier }),
+            MigrationStep::Trigger(TriggerOperation::Create { trigger }),
+        ] = steps.as_slice()
+        else {
+            panic!("expected a drop and a create, got {steps:?}");
+        };
+        assert_eq!(identifier.name, "test_trigger");
+        assert!(trigger.definition.contains("AFTER"));
     }
 
     #[test]

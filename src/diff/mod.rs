@@ -24,7 +24,6 @@ pub mod triggers;
 pub mod views;
 
 use crate::catalog::Catalog;
-use crate::catalog::id::DbObjectId;
 use crate::catalog::object::CatalogObject;
 use crate::diff::operations::MigrationStep;
 pub use planning::PlannedStep;
@@ -77,7 +76,7 @@ pub fn plan(old: &Catalog, new: &Catalog) -> anyhow::Result<Vec<MigrationStep>> 
 
 pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
     info!("Diffing catalogs...");
-    let mut out = diff_objects(old, new, &|_| true);
+    let mut out = diff_objects(old, new);
     out.extend(grants::diff_grants(&old.grants, &new.grants));
     // Comments for every object, in one place (the analog of diff_grants).
     out.extend(comments::diff_comments(old, new));
@@ -85,38 +84,17 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
     out
 }
 
-/// The steps that drop the objects in `ids` and create them again, for objects
-/// that are in both catalogs. Their grants and comments aren't included.
-pub fn recreate(ids: &BTreeSet<DbObjectId>, old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
-    let empty = Catalog::empty();
-    let selected = |id: &DbObjectId| ids.contains(id);
-    let mut steps = diff_objects(old, &empty, &selected);
-    steps.extend(diff_objects(&empty, new, &selected));
-    steps
-}
-
-/// Diff the objects `selected` accepts, without their grants and comments.
+/// Diff the objects, without their grants and comments.
 ///
 /// Destructured so that adding a kind of object fails to compile here until it
 /// is diffed.
-fn diff_objects(
-    old: &Catalog,
-    new: &Catalog,
-    selected: &dyn Fn(&DbObjectId) -> bool,
-) -> Vec<MigrationStep> {
+fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
     fn diff<T: CatalogObject>(
         old: &[T],
         new: &[T],
-        selected: &dyn Fn(&DbObjectId) -> bool,
         diff_one: fn(Option<&T>, Option<&T>) -> Vec<MigrationStep>,
     ) -> Vec<MigrationStep> {
-        let select = |object: &&T| selected(&object.id());
-        diff_list(
-            old.iter().filter(select),
-            new.iter().filter(select),
-            T::id,
-            diff_one,
-        )
+        diff_list(old, new, T::id, diff_one)
     }
 
     let Catalog {
@@ -144,22 +122,22 @@ fn diff_objects(
         unmanaged: _,
     } = new;
     [
-        diff(&old.schemas, schemas, selected, schemas::diff),
-        diff(&old.extensions, extensions, selected, extensions::diff),
-        diff(&old.types, types, selected, custom_types::diff),
-        diff(&old.collations, collations, selected, collations::diff),
-        diff(&old.domains, domains, selected, domains::diff),
-        diff(&old.sequences, sequences, selected, sequences::diff),
-        diff(&old.tables, tables, selected, tables::diff),
-        diff(&old.indexes, indexes, selected, indexes::diff),
-        diff(&old.constraints, constraints, selected, constraints::diff),
-        diff(&old.triggers, triggers, selected, triggers::diff),
-        diff(&old.policies, policies, selected, policies::diff),
-        diff(&old.views, views, selected, views::diff),
-        diff(&old.functions, functions, selected, functions::diff),
-        diff(&old.aggregates, aggregates, selected, aggregates::diff),
-        diff(&old.operators, operators, selected, operators::diff),
-        diff(&old.casts, casts, selected, casts::diff),
+        diff(&old.schemas, schemas, schemas::diff),
+        diff(&old.extensions, extensions, extensions::diff),
+        diff(&old.types, types, custom_types::diff),
+        diff(&old.collations, collations, collations::diff),
+        diff(&old.domains, domains, domains::diff),
+        diff(&old.sequences, sequences, sequences::diff),
+        diff(&old.tables, tables, tables::diff),
+        diff(&old.indexes, indexes, indexes::diff),
+        diff(&old.constraints, constraints, constraints::diff),
+        diff(&old.triggers, triggers, triggers::diff),
+        diff(&old.policies, policies, policies::diff),
+        diff(&old.views, views, views::diff),
+        diff(&old.functions, functions, functions::diff),
+        diff(&old.aggregates, aggregates, aggregates::diff),
+        diff(&old.operators, operators, operators::diff),
+        diff(&old.casts, casts, casts::diff),
     ]
     .concat()
 }

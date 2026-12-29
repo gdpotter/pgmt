@@ -859,41 +859,58 @@ async fn test_column_revokes_folded_into_single_statement() -> Result<()> {
     Ok(())
 }
 
-/// A folded column REVOKE must be ordered before the DROP of the table it sits
-/// on. This exercises the `rep_id` ordering hook: the merged op borrows a
-/// constituent grant's identity so the dependency edge to the relation resolves
-/// in the drop direction (revoke -> relation), just like an unfolded revoke.
+/// PostgreSQL rejects a REVOKE that names a column that is gone, so a folded one
+/// comes before the columns are dropped.
 #[tokio::test]
-async fn test_folded_column_revoke_ordered_before_table_drop() -> Result<()> {
+async fn test_folded_column_revoke_ordered_before_column_drop() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
 
     helper
         .run_migration_test(
-            // Initial DB has the table with column grants; target drops the table.
             &[],
             &[
-                "CREATE TABLE doomed (id SERIAL, a TEXT, b TEXT)",
-                "GRANT SELECT (a) ON doomed TO test_app_user",
-                "GRANT SELECT (b) ON doomed TO test_app_user",
+                "CREATE TABLE t (id int, a text, b text)",
+                "GRANT SELECT (a) ON t TO test_app_user",
+                "GRANT SELECT (b) ON t TO test_app_user",
             ],
-            &[],
-            |steps, _final_catalog| {
-                use pgmt::diff::operations::TableOperation;
-
-                let revoke_pos = steps.iter().position(|s| {
+            &["CREATE TABLE t (id int)"],
+            |steps, _| {
+                let revoke = steps.iter().position(|s| {
                     matches!(s, MigrationStep::Grant(GrantOperation::RevokeColumns(_)))
                 });
-                let drop_pos = steps.iter().position(|s| {
-                    matches!(s, MigrationStep::Table(TableOperation::Drop { name, .. }) if name == "doomed")
-                });
+                let drop = steps
+                    .iter()
+                    .position(|s| s.to_sql().iter().any(|sql| sql.sql.contains("DROP COLUMN")));
+                let revoke = revoke.expect("expected a folded column REVOKE");
+                let drop = drop.expect("expected a DROP COLUMN");
+                assert!(revoke < drop, "REVOKE at {revoke}, DROP COLUMN at {drop}");
+                Ok(())
+            },
+        )
+        .await?;
 
-                let revoke_pos = revoke_pos.expect("expected a folded column REVOKE step");
-                let drop_pos = drop_pos.expect("expected a DROP TABLE step");
+    Ok(())
+}
+
+/// Privileges go with the object they are on, so dropping it is enough.
+#[tokio::test]
+async fn test_dropped_table_needs_no_revoke() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+
+    helper
+        .run_migration_test(
+            &[],
+            &[
+                "CREATE TABLE doomed (id int, a text)",
+                "GRANT INSERT ON doomed TO test_app_user",
+                "GRANT SELECT (a) ON doomed TO test_app_user",
+            ],
+            &[],
+            |steps, _| {
                 assert!(
-                    revoke_pos < drop_pos,
-                    "REVOKE (pos {revoke_pos}) must come before DROP TABLE (pos {drop_pos})"
+                    !steps.iter().any(|s| matches!(s, MigrationStep::Grant(_))),
+                    "expected only a drop, got {steps:?}"
                 );
-
                 Ok(())
             },
         )

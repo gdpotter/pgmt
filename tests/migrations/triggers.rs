@@ -154,26 +154,21 @@ async fn test_replace_trigger_migration() -> Result<()> {
              FOR EACH ROW
              EXECUTE FUNCTION test_schema.set_updated_at()"],
             |steps, final_catalog| -> Result<()> {
-                // Should have a ReplaceTrigger step
-                let replace_step = steps
+                let trigger_steps: Vec<&TriggerOperation> = steps
                     .iter()
-                    .find(|s| matches!(s, MigrationStep::Trigger(TriggerOperation::Replace { .. })))
-                    .expect("Should have ReplaceTrigger step");
-
-                match replace_step {
-                    MigrationStep::Trigger(TriggerOperation::Replace {
-                        old_trigger,
-                        new_trigger,
-                    }) => {
-                        assert_eq!(old_trigger.name, "update_timestamp");
-                        assert_eq!(new_trigger.name, "update_timestamp");
-
-                        // Verify the changes by checking the definitions
-                        assert!(old_trigger.definition.contains("BEFORE UPDATE"));
-                        assert!(new_trigger.definition.contains("AFTER INSERT OR UPDATE"));
-                    }
-                    _ => panic!("Expected ReplaceTrigger step"),
-                }
+                    .filter_map(|step| match step {
+                        MigrationStep::Trigger(op) => Some(op),
+                        _ => None,
+                    })
+                    .collect();
+                let [
+                    TriggerOperation::Drop { .. },
+                    TriggerOperation::Create { trigger },
+                ] = trigger_steps.as_slice()
+                else {
+                    panic!("expected a drop and a create, got {trigger_steps:?}");
+                };
+                assert!(trigger.definition.contains("AFTER INSERT OR UPDATE"));
 
                 // Verify final state
                 assert_eq!(final_catalog.triggers.len(), 1);
@@ -760,5 +755,32 @@ async fn test_trigger_when_on_varchar_in_list_converges() -> Result<()> {
         )
         .await?;
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_changed_trigger_keeps_its_comment() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let trigger = |timing: &str| {
+        format!(
+            "CREATE TRIGGER touch {timing} UPDATE ON users FOR EACH ROW EXECUTE FUNCTION touch()"
+        )
+    };
+    let comment = "COMMENT ON TRIGGER touch ON users IS 'keeps updated_at'";
+    helper
+        .run_migration_test(
+            &[
+                "CREATE TABLE users (id integer)",
+                "CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+            ],
+            &[&trigger("BEFORE"), comment],
+            &[&trigger("AFTER"), comment],
+            |_, migrated| {
+                let comment = migrated.triggers[0].comment.as_deref();
+                assert_eq!(comment, Some("keeps updated_at"));
+                Ok(())
+            },
+        )
+        .await?;
     Ok(())
 }

@@ -1,6 +1,5 @@
 //! Diff grants between catalogs
 
-use crate::catalog::Catalog;
 use crate::catalog::grant::{Grant, GranteeType, target_key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
@@ -16,8 +15,7 @@ pub fn is_owner_grant(grant: &Grant) -> bool {
 }
 
 /// The object a grant operation applies to — the `GRANT … ON <object>` target,
-/// not the grant's own synthetic identity. Used to match grant steps against the
-/// set of objects being recreated (column grants resolve to their relation).
+/// not the grant's own synthetic identity. A column grant's is its relation.
 pub fn grant_target_object(op: &GrantOperation) -> DbObjectId {
     match op {
         GrantOperation::Grant { grant } | GrantOperation::Revoke { grant } => {
@@ -25,50 +23,6 @@ pub fn grant_target_object(op: &GrantOperation) -> DbObjectId {
         }
         GrantOperation::GrantColumns(cg) | GrantOperation::RevokeColumns(cg) => cg.relation.clone(),
     }
-}
-
-/// The full desired ACL for an object created from scratch in this migration —
-/// brand-new, or recreated via DROP+CREATE. A DROP discards every privilege and
-/// the CREATE resets the object to PostgreSQL's default ACL, so a delta computed
-/// against the pre-drop object (typically empty) silently loses privileges that
-/// were already in effect. We therefore emit the whole desired state:
-///   - one GRANT per explicit, non-owner grant on the object (owner grants are
-///     implicit in PostgreSQL), and
-///   - one REVOKE … FROM PUBLIC for each default PUBLIC privilege the desired
-///     state drops (e.g. EXECUTE on a function whose schema revokes it).
-///
-/// Column grants are included: a column grant's target resolves to its owning
-/// relation, so filtering by `id` spans them, and `coalesce_column_grants` folds
-/// them into per-relation statements later.
-pub fn desired_acl_steps(id: &DbObjectId, new_catalog: &Catalog) -> Vec<MigrationStep> {
-    let object_grants: Vec<&Grant> = new_catalog
-        .grants
-        .iter()
-        .filter(|g| &g.target.db_object_id() == id)
-        .collect();
-
-    // When the object has no explicit ACL, the freshly CREATEd object already
-    // reproduces the exact desired state (PostgreSQL's default ACL) — emitting
-    // the default grants would be redundant and would flip the object's ACL from
-    // default to explicit. Column ACLs are always explicit (attacl is never the
-    // default), so a relation with column grants still qualifies as explicit.
-    if !object_grants.iter().any(|g| !g.is_default_acl) {
-        return Vec::new();
-    }
-
-    let mut steps: Vec<MigrationStep> = object_grants
-        .iter()
-        .filter(|g| !is_owner_grant(g))
-        .map(|g| {
-            MigrationStep::Grant(GrantOperation::Grant {
-                grant: (*g).clone(),
-            })
-        })
-        .collect();
-
-    steps.extend(revoke_missing_default_public(id, &object_grants));
-
-    steps
 }
 
 /// REVOKE steps for the default PUBLIC privileges of `id` that are absent from

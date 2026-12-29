@@ -27,13 +27,6 @@ impl SqlRenderer for PolicyOperation {
                     new_with_check,
                 )]
             }
-            PolicyOperation::Replace { new_policy, .. } => {
-                // For replace, we drop and recreate
-                vec![
-                    render_drop_policy(&PolicyIdentifier::from_policy(new_policy)),
-                    render_create_policy(new_policy),
-                ]
-            }
         }
     }
 
@@ -51,11 +44,6 @@ impl SqlRenderer for PolicyOperation {
                     name: identifier.name.clone(),
                 }
             }
-            PolicyOperation::Replace { new_policy, .. } => DbObjectId::Policy {
-                schema: new_policy.schema.clone(),
-                table: new_policy.table_name.clone(),
-                name: new_policy.name.clone(),
-            },
         }
     }
 }

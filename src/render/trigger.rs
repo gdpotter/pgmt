@@ -12,14 +12,6 @@ impl SqlRenderer for TriggerOperation {
             TriggerOperation::Drop { identifier } => {
                 vec![render_drop_trigger(identifier)]
             }
-            TriggerOperation::Replace { new_trigger, .. } => {
-                // For replace, we drop and recreate
-                let mut statements = vec![render_drop_trigger(&TriggerIdentifier::from_trigger(
-                    new_trigger,
-                ))];
-                statements.extend(render_create_trigger(new_trigger));
-                statements
-            }
             TriggerOperation::SetState { identifier, state } => {
                 vec![render_set_state(identifier, *state)]
             }
@@ -38,11 +30,6 @@ impl SqlRenderer for TriggerOperation {
                 schema: identifier.schema.clone(),
                 table: identifier.table.clone(),
                 name: identifier.name.clone(),
-            },
-            TriggerOperation::Replace { new_trigger, .. } => DbObjectId::Trigger {
-                schema: new_trigger.schema.clone(),
-                table: new_trigger.table_name.clone(),
-                name: new_trigger.name.clone(),
             },
         }
     }
@@ -220,23 +207,5 @@ mod tests {
             rendered_list[0].sql,
             "DROP TRIGGER \"update_timestamp\" ON \"public\".\"users\";"
         );
-    }
-
-    #[test]
-    fn test_render_replace_operation() {
-        let old_trigger = create_test_trigger();
-        let mut new_trigger = create_test_trigger();
-        new_trigger.definition = "CREATE TRIGGER update_timestamp AFTER UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()".to_string();
-
-        let operation = TriggerOperation::Replace {
-            old_trigger: Box::new(old_trigger),
-            new_trigger: Box::new(new_trigger),
-        };
-
-        let rendered_list = operation.to_sql();
-        assert_eq!(rendered_list.len(), 2);
-        assert!(rendered_list[0].sql.contains("DROP TRIGGER"));
-        assert!(rendered_list[1].sql.contains("CREATE TRIGGER"));
-        assert!(rendered_list[1].sql.contains("AFTER UPDATE"));
     }
 }

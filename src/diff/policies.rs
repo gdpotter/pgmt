@@ -21,19 +21,15 @@ pub fn diff(old: Option<&Policy>, new: Option<&Policy>) -> Vec<MigrationStep> {
             vec![MigrationStep::Policy(PolicyOperation::Drop { identifier })]
         }
 
-        // REPLACE, ALTER, or comment-only changes
         (Some(old_policy), Some(new_policy)) => {
             let mut steps = Vec::new();
 
-            // Check if we need REPLACE (command or permissive changed)
+            // PostgreSQL can't alter these two, so they take a drop and a create.
             if old_policy.command != new_policy.command
                 || old_policy.permissive != new_policy.permissive
             {
-                // Command type or permissive/restrictive changed - requires DROP + CREATE
-                steps.push(MigrationStep::Policy(PolicyOperation::Replace {
-                    old_policy: Box::new(old_policy.clone()),
-                    new_policy: Box::new(new_policy.clone()),
-                }));
+                steps.extend(diff(Some(old_policy), None));
+                steps.extend(diff(None, Some(new_policy)));
             } else if policies_differ_in_alterable_fields(old_policy, new_policy) {
                 // Only roles, USING, or WITH CHECK changed - can use ALTER
                 let identifier = PolicyIdentifier::from_policy(new_policy);
@@ -148,18 +144,14 @@ mod tests {
         new_policy.command = PolicyCommand::Select;
 
         let steps = diff(Some(&old_policy), Some(&new_policy));
-        assert_eq!(steps.len(), 1);
-
-        match &steps[0] {
-            MigrationStep::Policy(PolicyOperation::Replace {
-                old_policy,
-                new_policy,
-            }) => {
-                assert_eq!(old_policy.command, PolicyCommand::All);
-                assert_eq!(new_policy.command, PolicyCommand::Select);
-            }
-            _ => panic!("Expected PolicyOperation::Replace"),
-        }
+        let [
+            MigrationStep::Policy(PolicyOperation::Drop { .. }),
+            MigrationStep::Policy(PolicyOperation::Create { policy }),
+        ] = steps.as_slice()
+        else {
+            panic!("expected a drop and a create, got {steps:?}");
+        };
+        assert_eq!(policy.command, PolicyCommand::Select);
     }
 
     #[test]
@@ -169,14 +161,14 @@ mod tests {
         new_policy.permissive = false; // Change to RESTRICTIVE
 
         let steps = diff(Some(&old_policy), Some(&new_policy));
-        assert_eq!(steps.len(), 1);
-
-        match &steps[0] {
-            MigrationStep::Policy(PolicyOperation::Replace { .. }) => {
-                // Expected
-            }
-            _ => panic!("Expected PolicyOperation::Replace"),
-        }
+        let [
+            MigrationStep::Policy(PolicyOperation::Drop { .. }),
+            MigrationStep::Policy(PolicyOperation::Create { policy }),
+        ] = steps.as_slice()
+        else {
+            panic!("expected a drop and a create, got {steps:?}");
+        };
+        assert!(!policy.permissive);
     }
 
     #[test]

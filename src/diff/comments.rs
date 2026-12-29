@@ -4,12 +4,10 @@
 //! [`crate::catalog::object`]). Every comment step is decided here, and none in
 //! the per-object diffs:
 //!
-//! - **created** object → diff from the comments the server attaches at
-//!   creation (none, except an extension's control-file comment);
+//! - **created** object, or one that is recreated → diff from the comments the
+//!   server attaches at creation (none, except an extension's control-file
+//!   comment);
 //! - **in-place** object → diff its comment targets (set / drop / update);
-//! - **recreated** object → corrected afterward by the cascade recreate pass,
-//!   since a DROP discards the object's comments (see
-//!   [`crate::diff::cascade`]).
 //! - **dropped** object → nothing; the comment dies with the object.
 
 use crate::catalog::Catalog;
@@ -32,7 +30,7 @@ fn drop(target: AttrTarget) -> MigrationStep {
 /// to the desired comments. For most objects that is a `SET` for every present
 /// target; an extension created with a control-file comment it should not keep
 /// needs a `DROP` or a different `SET`.
-pub fn desired_comment_steps(obj: &dyn CatalogObject) -> Vec<MigrationStep> {
+fn desired_comment_steps(obj: &dyn CatalogObject) -> Vec<MigrationStep> {
     diff_targets(&obj.created_comment_targets(), &obj.comment_targets())
 }
 

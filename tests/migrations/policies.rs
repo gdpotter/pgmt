@@ -1,5 +1,6 @@
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
+use pgmt::catalog::policy::{Policy, PolicyCommand};
 use pgmt::diff::operations::{
     ColumnAction, CommentOperation, MigrationStep, PolicyOperation, TableOperation, ViewOperation,
 };
@@ -212,27 +213,8 @@ async fn test_replace_policy_command_change() -> Result<()> {
             // Target DB: FOR SELECT (requires REPLACE)
             &["CREATE POLICY data_policy ON data FOR SELECT TO PUBLIC USING (true)"],
             |steps, final_catalog| -> Result<()> {
-                // Should have a ReplacePolicy step (not Alter, since command changed)
-                let replace_step = steps
-                    .iter()
-                    .find(|s| {
-                        matches!(s, MigrationStep::Policy(PolicyOperation::Replace { new_policy, .. })
-                    if new_policy.name == "data_policy")
-                    })
-                    .expect("Should have ReplacePolicy step");
-
-                match replace_step {
-                    MigrationStep::Policy(PolicyOperation::Replace {
-                        old_policy,
-                        new_policy,
-                    }) => {
-                        assert_eq!(old_policy.name, "data_policy");
-                        assert_eq!(new_policy.name, "data_policy");
-                        // Commands should differ
-                        assert_ne!(old_policy.command, new_policy.command);
-                    }
-                    _ => panic!("Expected ReplacePolicy step"),
-                }
+                let policy = dropped_and_created(steps);
+                assert_eq!(policy.command, PolicyCommand::Select);
 
                 // Verify final state
                 assert_eq!(final_catalog.policies.len(), 1);
@@ -260,25 +242,8 @@ async fn test_replace_policy_permissive_change() -> Result<()> {
             // Target DB: RESTRICTIVE (requires REPLACE)
             &["CREATE POLICY secure_policy ON secure AS RESTRICTIVE FOR ALL TO PUBLIC USING (true)"],
             |steps, _final_catalog| -> Result<()> {
-                // Should have a ReplacePolicy step
-                let replace_step = steps
-                    .iter()
-                    .find(|s| {
-                        matches!(s, MigrationStep::Policy(PolicyOperation::Replace { new_policy, .. })
-                    if new_policy.name == "secure_policy")
-                    })
-                    .expect("Should have ReplacePolicy step");
-
-                match replace_step {
-                    MigrationStep::Policy(PolicyOperation::Replace {
-                        old_policy,
-                        new_policy,
-                    }) => {
-                        assert!(old_policy.permissive);
-                        assert!(!new_policy.permissive);
-                    }
-                    _ => panic!("Expected ReplacePolicy step"),
-                }
+                let policy = dropped_and_created(steps);
+                assert!(!policy.permissive);
 
                 Ok(())
             },
@@ -1052,6 +1017,51 @@ async fn test_drop_tables_whose_policies_read_each_other() -> Result<()> {
             &[],
             |_, final_catalog| {
                 assert!(final_catalog.tables.is_empty());
+                Ok(())
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// The policy a plan drops and creates again, when that is all it does to
+/// policies.
+fn dropped_and_created(steps: &[MigrationStep]) -> &Policy {
+    let policy_steps: Vec<&PolicyOperation> = steps
+        .iter()
+        .filter_map(|step| match step {
+            MigrationStep::Policy(op) => Some(op),
+            _ => None,
+        })
+        .collect();
+    let [
+        PolicyOperation::Drop { .. },
+        PolicyOperation::Create { policy },
+    ] = policy_steps.as_slice()
+    else {
+        panic!("expected a drop and a create, got {policy_steps:?}");
+    };
+    policy
+}
+
+#[tokio::test]
+async fn test_changed_policy_keeps_its_comment() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let comment = "COMMENT ON POLICY own ON docs IS 'own rows only'";
+    helper
+        .run_migration_test(
+            &["CREATE TABLE docs (id integer)"],
+            &[
+                "CREATE POLICY own ON docs FOR SELECT USING (id > 0)",
+                comment,
+            ],
+            &[
+                "CREATE POLICY own ON docs FOR DELETE USING (id > 0)",
+                comment,
+            ],
+            |_, migrated| {
+                let comment = migrated.policies[0].comment.as_deref();
+                assert_eq!(comment, Some("own rows only"));
                 Ok(())
             },
         )

@@ -42,11 +42,6 @@ pub enum PolicyOperation {
         new_using: Option<Option<String>>,
         new_with_check: Option<Option<String>>,
     },
-    /// Policy needs full replacement (command or permissive changed)
-    Replace {
-        old_policy: Box<Policy>,
-        new_policy: Box<Policy>,
-    },
 }
 
 impl PolicyOperation {
@@ -54,7 +49,7 @@ impl PolicyOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Alter { .. } | Self::Replace { .. } => OperationKind::Alter,
+            Self::Alter { .. } => OperationKind::Alter,
         }
     }
 }

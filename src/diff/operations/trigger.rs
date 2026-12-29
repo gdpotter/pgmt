@@ -36,10 +36,6 @@ pub enum TriggerOperation {
     Drop {
         identifier: TriggerIdentifier,
     },
-    Replace {
-        old_trigger: Box<Trigger>,
-        new_trigger: Box<Trigger>,
-    },
     SetState {
         identifier: TriggerIdentifier,
         state: TriggerState,
@@ -51,7 +47,7 @@ impl TriggerOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::Replace { .. } | Self::SetState { .. } => OperationKind::Alter,
+            Self::SetState { .. } => OperationKind::Alter,
         }
     }
 }

@@ -2,7 +2,7 @@ use crate::catalog::file_dependencies::FileDependencyAugmentation;
 use crate::catalog::id::{DbObjectId, DependsOn};
 use crate::catalog::object::CatalogObject;
 use sqlx::{Acquire, PgPool};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub mod aggregate;
 pub mod cast;
@@ -442,6 +442,62 @@ impl Catalog {
             .chain(list(policies))
             .chain(list(extensions))
             .collect()
+    }
+
+    /// This catalog without the objects in `ids` and the grants on them.
+    ///
+    /// Destructured so that adding a kind of object fails to compile here until
+    /// it is listed.
+    pub fn without(&self, ids: &BTreeSet<DbObjectId>) -> Self {
+        let mut rest = self.clone();
+        let Catalog {
+            scope: _,
+            schemas,
+            tables,
+            views,
+            types,
+            domains,
+            collations,
+            functions,
+            aggregates,
+            operators,
+            casts,
+            sequences,
+            indexes,
+            constraints,
+            triggers,
+            policies,
+            extensions,
+            grants,
+            forward_deps,
+            reverse_deps: _,
+            creation_order: _,
+            unmanaged: _,
+        } = &mut rest;
+
+        fn remove<T: DependsOn>(objects: &mut Vec<T>, ids: &BTreeSet<DbObjectId>) {
+            objects.retain(|object| !ids.contains(&object.id()));
+        }
+        remove(schemas, ids);
+        remove(tables, ids);
+        remove(views, ids);
+        remove(types, ids);
+        remove(domains, ids);
+        remove(collations, ids);
+        remove(functions, ids);
+        remove(aggregates, ids);
+        remove(operators, ids);
+        remove(casts, ids);
+        remove(sequences, ids);
+        remove(indexes, ids);
+        remove(constraints, ids);
+        remove(triggers, ids);
+        remove(policies, ids);
+        remove(extensions, ids);
+        grants.retain(|grant| !ids.contains(&grant.target.object));
+        forward_deps.retain(|id, _| !ids.contains(id));
+        rest.rebuild_reverse_deps();
+        rest
     }
 
     /// Everything stored under an identity of its own: the objects and grants.
