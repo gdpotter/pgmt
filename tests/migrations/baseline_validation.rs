@@ -84,10 +84,6 @@ async fn test_baseline_validation_ignores_excluded_substrate() -> Result<()> {
             db.pool(),
             &baseline_path,
             &expected,
-            &pgmt::migration::baseline::BaselineConfig {
-                validate_consistency: true,
-                verbose: false,
-            },
             &config,
         )
         .await

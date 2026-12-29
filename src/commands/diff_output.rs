@@ -22,6 +22,18 @@ pub enum DiffFormat {
     Json,
 }
 
+/// How a diff command prints what it finds
+#[derive(Debug, clap::Args)]
+pub struct DiffOutputArgs {
+    /// Output format
+    #[arg(long, value_enum, default_value = "detailed")]
+    pub format: DiffFormat,
+
+    /// Save SQL output to file
+    #[arg(long)]
+    pub output_sql: Option<String>,
+}
+
 /// Context for diff output - describes what's being compared
 pub struct DiffContext {
     pub from_description: String,
@@ -40,24 +52,23 @@ impl DiffContext {
 /// Output diff results based on format
 pub fn output_diff(
     steps: &[MigrationStep],
-    format: &DiffFormat,
+    output: &DiffOutputArgs,
     context: &DiffContext,
     from_catalog: &Catalog,
     to_catalog: &Catalog,
-    output_file: Option<&str>,
 ) -> Result<()> {
     // `--output-sql` names a destination, not a format: honour it whatever
     // `--format` selects, so `--format json --output-sql fix.sql` still leaves
     // the remediation file beside the JSON a CI job parses.
-    if let Some(file_path) = output_file {
+    if let Some(file_path) = &output.output_sql {
         std::fs::write(file_path, render_sql_script(steps, context))?;
         eprintln!("SQL saved to {}", file_path);
     }
 
-    match format {
+    match output.format {
         // Already written above; a second copy on stdout would break `pgmt
         // migrate diff --format sql > fix.sql` into the same file twice.
-        DiffFormat::Sql if output_file.is_some() => Ok(()),
+        DiffFormat::Sql if output.output_sql.is_some() => Ok(()),
         DiffFormat::Sql => {
             println!("{}", render_sql_script(steps, context));
             Ok(())
@@ -69,11 +80,6 @@ pub fn output_diff(
         DiffFormat::Detailed => output_detailed_format(steps, from_catalog, to_catalog),
         DiffFormat::Json => output_json_format(steps, context),
     }
-}
-
-/// Check if there are differences and return appropriate exit code behavior
-pub fn has_differences(steps: &[MigrationStep]) -> bool {
-    !steps.is_empty()
 }
 
 /// The remediation script: a header naming the two sides, then every rendered

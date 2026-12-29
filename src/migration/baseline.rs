@@ -20,22 +20,6 @@ use crate::modules::HistoricalAttribution;
 use crate::progress::SectionReporter;
 use crate::validation::validate_baseline_consistency;
 
-/// Configuration for baseline operations
-#[derive(Debug, Clone)]
-pub struct BaselineConfig {
-    pub validate_consistency: bool,
-    pub verbose: bool,
-}
-
-impl Default for BaselineConfig {
-    fn default() -> Self {
-        Self {
-            validate_consistency: true,
-            verbose: true,
-        }
-    }
-}
-
 /// Shadow catalogs feed baseline rendering and validation: scope them to the
 /// managed universe. Shadow branches legitimately contain image-provided
 /// substrate (excluded schemas, their extensions), which must never appear in
@@ -272,12 +256,12 @@ async fn replay_migrations(
     shadow_pool: &PgPool,
     migrations: &[ParsedMigration],
     config: &Config,
-    verbose: bool,
+    show_progress: bool,
     mut attribution: Option<&mut HistoricalAttribution>,
 ) -> Result<()> {
     for migration in migrations {
-        if verbose {
-            println!(
+        if show_progress {
+            eprintln!(
                 "  Applying {} - {}",
                 migration.version, migration.description
             );
@@ -339,26 +323,11 @@ pub async fn validate_baseline_against_catalog(
     shadow_pool: &PgPool,
     baseline_path: &Path,
     expected_catalog: &Catalog,
-    baseline_config: &BaselineConfig,
     config: &Config,
 ) -> Result<()> {
-    if !baseline_config.validate_consistency {
-        return Ok(());
-    }
-
-    if baseline_config.verbose {
-        println!("Validating baseline matches intended schema...");
-    }
-
     apply_baseline_file_sections(shadow_pool, baseline_path, config, None).await?;
     let baseline_catalog = load_managed_catalog(shadow_pool, config).await?;
-    validate_baseline_consistency(&baseline_catalog, expected_catalog, config)?;
-
-    if baseline_config.verbose {
-        println!("✓ Baseline validation passed");
-    }
-
-    Ok(())
+    validate_baseline_consistency(&baseline_catalog, expected_catalog, config)
 }
 
 /// Which state a generated migration is a delta from.
@@ -381,15 +350,16 @@ pub enum StartingState {
 /// replayed history's section tags. Module-aware generation needs it to
 /// attribute DROP steps: their objects have no current file, so ownership can
 /// only come from the checksummed history that created them.
-#[allow(clippy::too_many_arguments)]
+///
+/// `show_progress` names each migration on stderr as it is replayed.
 pub async fn get_migration_starting_state(
     shadow_pool: &PgPool,
     state: StartingState,
     baselines_dir: &Path,
     migrations_dir: &Path,
-    baseline_config: &BaselineConfig,
     config: &Config,
     mut attribution: Option<&mut HistoricalAttribution>,
+    show_progress: bool,
 ) -> Result<Catalog> {
     let mut migrations = discover_migrations(migrations_dir)?;
     let baseline = match state {
@@ -401,9 +371,7 @@ pub async fn get_migration_starting_state(
     };
 
     if let Some(baseline) = baseline {
-        if baseline_config.verbose {
-            info!("Loading baseline: {}", baseline.path.display());
-        }
+        info!("Loading baseline: {}", baseline.path.display());
         apply_baseline_file_sections(
             shadow_pool,
             &baseline.path,
@@ -416,81 +384,20 @@ pub async fn get_migration_starting_state(
         }
 
         migrations.retain(|m| m.version > baseline.version);
-        if baseline_config.verbose && !migrations.is_empty() {
-            println!("Applying {} migration(s) after baseline", migrations.len());
+        if show_progress && !migrations.is_empty() {
+            eprintln!("Applying {} migration(s) after baseline", migrations.len());
         }
-    } else {
-        if baseline_config.verbose {
-            info!("No baseline found, reconstructing from existing migrations");
-        }
-
+    } else if show_progress {
         if migrations.is_empty() {
-            println!("No existing migrations found, starting from empty schema");
+            eprintln!("No existing migrations found, starting from empty schema");
         } else {
-            println!(
+            eprintln!(
                 "Applying {} existing migration(s) to reconstruct state",
                 migrations.len()
             );
         }
     }
 
-    replay_migrations(
-        shadow_pool,
-        &migrations,
-        config,
-        baseline_config.verbose,
-        attribution,
-    )
-    .await?;
+    replay_migrations(shadow_pool, &migrations, config, show_progress, attribution).await?;
     load_managed_catalog(shadow_pool, config).await
-}
-
-/// Helper to determine if a baseline should be created or updated for a migration
-pub fn should_manage_baseline_for_migration(
-    _config: &Config,
-    baseline_path: &Path,
-    create_baselines_by_default: bool,
-) -> bool {
-    create_baselines_by_default || baseline_path.exists()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::env;
-
-    #[test]
-    fn test_baseline_config_default() {
-        let config = BaselineConfig::default();
-        assert!(config.validate_consistency);
-        assert!(config.verbose);
-    }
-
-    #[test]
-    fn test_should_manage_baseline_for_migration() {
-        let temp_dir = env::temp_dir().join("pgmt_test_baseline_management");
-        let baseline_path = temp_dir.join("baseline_V123.sql");
-
-        assert!(should_manage_baseline_for_migration(
-            &Config::default(),
-            &baseline_path,
-            true
-        ));
-
-        assert!(!should_manage_baseline_for_migration(
-            &Config::default(),
-            &baseline_path,
-            false
-        ));
-
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        std::fs::write(&baseline_path, "test").unwrap();
-        assert!(should_manage_baseline_for_migration(
-            &Config::default(),
-            &baseline_path,
-            false
-        ));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
 }

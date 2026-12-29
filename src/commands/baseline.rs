@@ -163,26 +163,14 @@ pub async fn cmd_migrate_baseline(
     }
 
     if config.migration.validate_baseline_consistency && !force {
-        use crate::migration::baseline::{BaselineConfig, validate_baseline_against_catalog};
-
-        let baseline_config = BaselineConfig {
-            validate_consistency: true,
-            verbose: false,
-        };
+        use crate::migration::baseline::validate_baseline_against_catalog;
 
         // Baseline validation replays into a pristine shadow, so it needs its
         // own fresh branch — the checkpoint replay above dirtied its own.
         let (baseline_path, catalog) = (&result.path, &replayed);
         let validation_result = shadow
             .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
-                validate_baseline_against_catalog(
-                    &pool,
-                    baseline_path,
-                    catalog,
-                    &baseline_config,
-                    config,
-                )
-                .await
+                validate_baseline_against_catalog(&pool, baseline_path, catalog, config).await
             })
             .await;
         if let Err(validation_error) = validation_result {

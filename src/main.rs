@@ -1,9 +1,12 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use dotenvy::dotenv;
-use pgmt::commands::apply::ExecutionMode;
-use pgmt::commands::diff_output::DiffFormat;
+use pgmt::commands::apply::{ApplyOutcome, ExecutionMode};
+use pgmt::commands::diff_output::DiffOutputArgs;
+use pgmt::config::{Config, ConfigInput};
 use pgmt::{commands, config, db, docker, modules, validation_output};
+use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -59,50 +62,30 @@ struct ApplyArgs {
     shadow: config::ShadowUrlArgs,
 }
 
-/// Arguments for pgmt diff (schema vs dev)
-#[derive(Parser, Debug)]
-pub struct DiffArgs {
-    /// Output format
-    #[arg(long, value_enum, default_value = "detailed")]
-    pub format: DiffFormat,
-
-    /// Save SQL output to file
-    #[arg(long)]
-    pub output_sql: Option<String>,
+/// Arguments for the commands that compare the schema files with dev
+#[derive(clap::Args)]
+struct CompareDevArgs {
+    #[command(flatten)]
+    dev: config::DevUrlArgs,
 
     #[command(flatten)]
-    pub dev: config::DevUrlArgs,
-
-    #[command(flatten)]
-    pub shadow: config::ShadowUrlArgs,
+    shadow: config::ShadowUrlArgs,
 }
 
-/// Arguments for pgmt validate (dev vs schema files)
-#[derive(Parser, Debug)]
-pub struct ValidateArgs {
-    #[command(flatten)]
-    pub dev: config::DevUrlArgs,
-
-    #[command(flatten)]
-    pub shadow: config::ShadowUrlArgs,
-}
-
-/// Arguments for pgmt migrate diff (schema vs target)
-#[derive(Parser, Debug)]
-pub struct MigrateDiffArgs {
-    /// Output format
-    #[arg(long, value_enum, default_value = "detailed")]
-    pub format: DiffFormat,
-
-    /// Save SQL output to file
-    #[arg(long)]
-    pub output_sql: Option<String>,
-
-    #[command(flatten)]
-    pub target: config::TargetUrlArgs,
-
-    #[command(flatten)]
-    pub shadow: config::ShadowUrlArgs,
+impl ApplyArgs {
+    fn execution_mode(&self) -> ExecutionMode {
+        if self.dry_run {
+            ExecutionMode::DryRun
+        } else if self.force {
+            ExecutionMode::Force
+        } else if self.safe_only {
+            ExecutionMode::SafeOnly
+        } else if self.require_approval || !std::io::stdin().is_terminal() {
+            ExecutionMode::RequireApproval
+        } else {
+            ExecutionMode::Interactive
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -110,6 +93,13 @@ enum Commands {
     /// Initialize project
     Init(commands::init::InitArgs),
 
+    #[command(flatten)]
+    Project(ProjectCommands),
+}
+
+/// The commands that work on a project, and so need its configuration.
+#[derive(Subcommand)]
+enum ProjectCommands {
     /// Apply modular schema files to development database
     Apply(ApplyArgs),
 
@@ -120,10 +110,16 @@ enum Commands {
     },
 
     /// Compare schema files with dev database (preview what apply would do)
-    Diff(DiffArgs),
+    Diff {
+        #[command(flatten)]
+        output: DiffOutputArgs,
+
+        #[command(flatten)]
+        compare: CompareDevArgs,
+    },
 
     /// Validate schema consistency
-    Validate(ValidateArgs),
+    Validate(CompareDevArgs),
 
     /// Manage configuration
     Config {
@@ -141,7 +137,16 @@ enum Commands {
 #[derive(Subcommand)]
 enum MigrateCommands {
     /// Check target database for schema drift
-    Diff(MigrateDiffArgs),
+    Diff {
+        #[command(flatten)]
+        output: DiffOutputArgs,
+
+        #[command(flatten)]
+        target: config::TargetUrlArgs,
+
+        #[command(flatten)]
+        shadow: config::ShadowUrlArgs,
+    },
 
     /// Generate migration from diff
     New {
@@ -308,7 +313,7 @@ enum DebugCommands {
     Dependencies {
         /// Output format
         #[arg(long, value_enum, default_value = "json")]
-        format: DebugOutputFormat,
+        format: commands::debug::OutputFormat,
 
         /// Filter to specific object (e.g., "public.users" or "Table:public.users")
         #[arg(long)]
@@ -317,14 +322,6 @@ enum DebugCommands {
         #[command(flatten)]
         shadow: config::ShadowUrlArgs,
     },
-}
-
-#[derive(clap::ValueEnum, Clone, Debug, PartialEq)]
-pub enum DebugOutputFormat {
-    /// JSON output for piping to jq
-    Json,
-    /// Human-readable text format
-    Text,
 }
 
 #[tokio::main]
@@ -409,333 +406,221 @@ fn initialize_logging(cli: &Cli) {
 /// Run the command, and say what to exit with. Only `main` exits, once it has
 /// cleaned up the containers and branches the command started.
 async fn run_main(cli: Cli) -> Result<ExitCode> {
-    match &cli.command {
-        Commands::Init(args) => commands::cmd_init_with_args(args).await?,
-        _ => {
-            let (file_config, root_dir) = config::load_config(&cli.config_file)?;
+    let command = match cli.command {
+        Commands::Init(args) => {
+            commands::cmd_init_with_args(&args).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Project(command) => command,
+    };
 
-            match &cli.command {
-                Commands::Init(_) => unreachable!(),
-                Commands::Apply(args) => {
-                    let config = config::ConfigBuilder::new()
-                        .with_file(file_config.clone())
-                        .resolve()?;
-                    let dev = args.dev.resolve(&file_config)?;
-                    let shadow = args.shadow.resolve(&file_config)?;
+    let (file_config, root_dir) = config::load_config(&cli.config_file)?;
+    let config = config::ConfigBuilder::new()
+        .with_file(file_config.clone())
+        .resolve()?;
 
-                    use commands::apply::ApplyOutcome;
-                    use std::io::IsTerminal;
+    match command {
+        ProjectCommands::Apply(args) => {
+            let dev = args.dev.resolve(&file_config)?;
+            let shadow = args.shadow.resolve(&file_config)?;
+            let mode = args.execution_mode();
 
-                    let execution_mode = if args.dry_run {
-                        ExecutionMode::DryRun
-                    } else if args.force {
-                        ExecutionMode::Force
-                    } else if args.safe_only {
-                        ExecutionMode::SafeOnly
-                    } else if args.require_approval {
-                        ExecutionMode::RequireApproval
-                    } else if std::io::stdin().is_terminal() {
-                        // Interactive: auto-apply safe, prompt for destructive
-                        ExecutionMode::Interactive
-                    } else {
-                        // Non-interactive: fail if destructive
-                        ExecutionMode::RequireApproval
-                    };
-
-                    info!("Applying modular schema to dev");
-                    if args.watch {
-                        commands::cmd_apply_watch(
-                            &config,
-                            &root_dir,
-                            execution_mode,
-                            &dev,
-                            &shadow,
-                        )
-                        .await?;
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    let outcome =
-                        commands::cmd_apply(&config, &root_dir, execution_mode, &dev, &shadow)
-                            .await?;
-
-                    if outcome == ApplyOutcome::DestructiveRequired {
-                        return Ok(ExitCode::from(2));
-                    }
-                }
-                Commands::Migrate { command } => match command {
-                    MigrateCommands::Diff(args) => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let target = args.target.resolve(&file_config)?;
-                        let shadow = args.shadow.resolve(&file_config)?;
-
-                        let diff_args = commands::MigrateDiffArgs {
-                            format: args.format.clone(),
-                            output_sql: args.output_sql.clone(),
-                        };
-
-                        info!("Checking target database for drift");
-                        if commands::cmd_migrate_diff(
-                            &config, &root_dir, diff_args, &target, &shadow,
-                        )
-                        .await?
-                        {
-                            return Ok(ExitCode::FAILURE);
-                        }
-                    }
-                    MigrateCommands::New {
-                        description,
-                        create_baseline,
-                        empty,
-                        shadow,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let shadow = shadow.resolve(&file_config)?;
-
-                        info!("Generating migration from diff");
-                        commands::cmd_migrate_new(
-                            &config,
-                            &root_dir,
-                            description.as_deref(),
-                            *create_baseline,
-                            *empty,
-                            &shadow,
-                        )
-                        .await?
-                    }
-                    MigrateCommands::Update {
-                        migration_version,
-                        backup,
-                        dry_run,
-                        shadow,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let shadow = shadow.resolve(&file_config)?;
-
-                        info!("Updating migration");
-                        commands::cmd_migrate_update(
-                            &config,
-                            &root_dir,
-                            migration_version.as_deref(),
-                            *backup,
-                            *dry_run,
-                            &shadow,
-                        )
-                        .await?
-                    }
-                    MigrateCommands::Apply {
-                        target,
-                        dry_run,
-                        modules,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let target = target.resolve(&file_config)?;
-                        let selection = modules::ModuleSelection::resolve(modules, &config)?;
-
-                        info!("Applying explicit migrations");
-                        commands::cmd_migrate_apply(
-                            &config, &root_dir, &target, *dry_run, selection,
-                        )
-                        .await?
-                    }
-                    MigrateCommands::Provision {
-                        target,
-                        dry_run,
-                        modules,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let target = target.resolve(&file_config)?;
-                        let selection = modules::ModuleSelection::resolve(modules, &config)?;
-
-                        info!("Provisioning database");
-                        commands::cmd_migrate_provision(
-                            &config, &root_dir, &target, *dry_run, selection,
-                        )
-                        .await?
-                    }
-                    MigrateCommands::Status { target, dev } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-
-                        // Precedence: explicit --target-url flag > PGMT_TARGET_URL
-                        // > yaml target > dev fallback. A resolvable target means
-                        // "report on the deployment"; otherwise report on dev
-                        // (and surface dev's own not-configured
-                        // error if neither is set). Both URLs come only through
-                        // their args structs' resolvers.
-                        let (label, url): (&str, String) = if target.lookup(&file_config).is_some()
-                        {
-                            ("target", target.resolve(&file_config)?.as_str().to_string())
-                        } else {
-                            ("dev", dev.resolve(&file_config)?.as_str().to_string())
-                        };
-
-                        info!("Checking migration status");
-                        commands::cmd_migrate_status(&config, &root_dir, label, &url).await?
-                    }
-                    MigrateCommands::Validate {
-                        shadow,
-                        format,
-                        quiet,
-                        verbose,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let shadow = shadow.resolve(&file_config)?;
-
-                        info!("Validating migration consistency");
-
-                        let validation_options = validation_output::ValidationOutputOptions {
-                            format: *format,
-                            quiet: *quiet,
-                            verbose: *verbose,
-                        };
-
-                        commands::cmd_migrate_validate(
-                            &config,
-                            &root_dir,
-                            &validation_options,
-                            &shadow,
-                        )
-                        .await?
-                    }
-                    MigrateCommands::Baseline(args) => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-
-                        match &args.command {
-                            Some(MigrateBaselineSubcommands::List) => {
-                                info!("Listing existing baselines");
-                                commands::cmd_baseline_list(&config, &root_dir).await?
-                            }
-                            None => {
-                                let shadow = args.shadow.resolve(&file_config)?;
-                                info!("Creating baseline");
-                                commands::cmd_migrate_baseline(
-                                    &config,
-                                    &root_dir,
-                                    args.force,
-                                    args.keep_migrations,
-                                    args.dry_run,
-                                    &shadow,
-                                )
-                                .await?
-                            }
-                        }
-                    }
-                    MigrateCommands::Resolve(args) => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let target = args.target.resolve(&file_config)?;
-
-                        // clap guarantees exactly one verb is set.
-                        let verb = if let Some(coord) = &args.verb.mark_completed {
-                            commands::ResolveVerb::MarkCompleted(coord.clone())
-                        } else if let Some(coord) = &args.verb.restamp {
-                            commands::ResolveVerb::Restamp(coord.clone())
-                        } else {
-                            unreachable!("clap requires exactly one resolve verb")
-                        };
-
-                        info!("Resolving tracking state");
-                        commands::cmd_migrate_resolve(
-                            &config,
-                            &root_dir,
-                            &target,
-                            verb,
-                            args.baseline,
-                        )
-                        .await?
-                    }
-                },
-                Commands::Diff(args) => {
-                    let config = config::ConfigBuilder::new()
-                        .with_file(file_config.clone())
-                        .resolve()?;
-                    let dev = args.dev.resolve(&file_config)?;
-                    let shadow = args.shadow.resolve(&file_config)?;
-
-                    let diff_args = commands::diff::DiffArgs {
-                        format: args.format.clone(),
-                        output_sql: args.output_sql.clone(),
-                    };
-
-                    info!("Comparing schema files with dev database");
-                    if commands::cmd_diff(&config, &root_dir, diff_args, &dev, &shadow).await? {
-                        return Ok(ExitCode::FAILURE);
-                    }
-                }
-                Commands::Validate(args) => {
-                    let config = config::ConfigBuilder::new()
-                        .with_file(file_config.clone())
-                        .resolve()?;
-                    let dev = args.dev.resolve(&file_config)?;
-                    let shadow = args.shadow.resolve(&file_config)?;
-
-                    info!("Validating schema consistency");
-                    commands::cmd_validate(&config, &root_dir, &dev, &shadow).await?
-                }
-                Commands::Config { command } => {
-                    match &command {
-                        Some(_) => {
-                            // Don't load config file for config commands, use the raw file path
-                            let (file_config, _) = config::load_config(&cli.config_file)?;
-                            let config = config::ConfigBuilder::new()
-                                .with_file(file_config.clone())
-                                .resolve()?;
-
-                            info!("Managing configuration");
-                            commands::cmd_config(&config, &file_config, command.clone()).await?
-                        }
-                        None => {
-                            // Just show help for config command
-                            let config = config::ConfigBuilder::new()
-                                .with_file(file_config.clone())
-                                .resolve()?;
-                            commands::cmd_config(&config, &file_config, None).await?
-                        }
-                    }
-                }
-                Commands::Debug { command } => match command {
-                    DebugCommands::Dependencies {
-                        format,
-                        object,
-                        shadow,
-                    } => {
-                        let config = config::ConfigBuilder::new()
-                            .with_file(file_config.clone())
-                            .resolve()?;
-                        let shadow = shadow.resolve(&file_config)?;
-
-                        info!("Analyzing dependencies");
-                        let output_format = match format {
-                            DebugOutputFormat::Json => commands::debug::OutputFormat::Json,
-                            DebugOutputFormat::Text => commands::debug::OutputFormat::Text,
-                        };
-                        commands::cmd_debug_dependencies(
-                            &config,
-                            &root_dir,
-                            output_format,
-                            object.as_deref(),
-                            &shadow,
-                        )
-                        .await?
-                    }
-                },
+            info!("Applying modular schema to dev");
+            if args.watch {
+                commands::cmd_apply_watch(&config, &root_dir, mode, &dev, &shadow).await?;
+                return Ok(ExitCode::SUCCESS);
             }
+            let outcome = commands::cmd_apply(&config, &root_dir, mode, &dev, &shadow).await?;
+            if outcome == ApplyOutcome::DestructiveRequired {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        ProjectCommands::Migrate { command } => {
+            return run_migrate(command, &config, &file_config, &root_dir).await;
+        }
+        ProjectCommands::Diff { output, compare } => {
+            let dev = compare.dev.resolve(&file_config)?;
+            let shadow = compare.shadow.resolve(&file_config)?;
+
+            info!("Comparing schema files with dev database");
+            if commands::cmd_diff(&config, &root_dir, &output, &dev, &shadow).await? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        ProjectCommands::Validate(args) => {
+            let dev = args.dev.resolve(&file_config)?;
+            let shadow = args.shadow.resolve(&file_config)?;
+
+            info!("Validating schema consistency");
+            commands::cmd_validate(&config, &root_dir, &dev, &shadow).await?;
+        }
+        ProjectCommands::Config { command } => {
+            commands::cmd_config(&config, &file_config, command).await?;
+        }
+        ProjectCommands::Debug { command } => match command {
+            DebugCommands::Dependencies {
+                format,
+                object,
+                shadow,
+            } => {
+                let shadow = shadow.resolve(&file_config)?;
+
+                info!("Analyzing dependencies");
+                commands::cmd_debug_dependencies(
+                    &config,
+                    &root_dir,
+                    format,
+                    object.as_deref(),
+                    &shadow,
+                )
+                .await?;
+            }
+        },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_migrate(
+    command: MigrateCommands,
+    config: &Config,
+    file_config: &ConfigInput,
+    root_dir: &Path,
+) -> Result<ExitCode> {
+    match command {
+        MigrateCommands::Diff {
+            output,
+            target,
+            shadow,
+        } => {
+            let target = target.resolve(file_config)?;
+            let shadow = shadow.resolve(file_config)?;
+
+            info!("Checking target database for drift");
+            if commands::cmd_migrate_diff(config, root_dir, &output, &target, &shadow).await? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        MigrateCommands::New {
+            description,
+            create_baseline,
+            empty,
+            shadow,
+        } => {
+            let shadow = shadow.resolve(file_config)?;
+
+            info!("Generating migration from diff");
+            commands::cmd_migrate_new(
+                config,
+                root_dir,
+                description.as_deref(),
+                create_baseline,
+                empty,
+                &shadow,
+            )
+            .await?;
+        }
+        MigrateCommands::Update {
+            migration_version,
+            backup,
+            dry_run,
+            shadow,
+        } => {
+            let shadow = shadow.resolve(file_config)?;
+
+            info!("Updating migration");
+            commands::cmd_migrate_update(
+                config,
+                root_dir,
+                migration_version.as_deref(),
+                backup,
+                dry_run,
+                &shadow,
+            )
+            .await?;
+        }
+        MigrateCommands::Apply {
+            target,
+            dry_run,
+            modules,
+        } => {
+            let target = target.resolve(file_config)?;
+            let selection = modules::ModuleSelection::resolve(&modules, config)?;
+
+            info!("Applying explicit migrations");
+            commands::cmd_migrate_apply(config, root_dir, &target, dry_run, selection).await?;
+        }
+        MigrateCommands::Provision {
+            target,
+            dry_run,
+            modules,
+        } => {
+            let target = target.resolve(file_config)?;
+            let selection = modules::ModuleSelection::resolve(&modules, config)?;
+
+            info!("Provisioning database");
+            commands::cmd_migrate_provision(config, root_dir, &target, dry_run, selection).await?;
+        }
+        MigrateCommands::Status { target, dev } => {
+            // Precedence: explicit --target-url flag > PGMT_TARGET_URL > yaml
+            // target > dev fallback. A resolvable target means "report on the
+            // deployment"; otherwise report on dev (and surface dev's own
+            // not-configured error if neither is set). Both URLs come only
+            // through their args structs' resolvers.
+            let (label, url) = if target.lookup(file_config).is_some() {
+                ("target", target.resolve(file_config)?.as_str().to_string())
+            } else {
+                ("dev", dev.resolve(file_config)?.as_str().to_string())
+            };
+
+            info!("Checking migration status");
+            commands::cmd_migrate_status(config, label, &url).await?;
+        }
+        MigrateCommands::Validate {
+            shadow,
+            format,
+            quiet,
+            verbose,
+        } => {
+            let shadow = shadow.resolve(file_config)?;
+            let options = validation_output::ValidationOutputOptions {
+                format,
+                quiet,
+                verbose,
+            };
+
+            info!("Validating migration consistency");
+            commands::cmd_migrate_validate(config, root_dir, &options, &shadow).await?;
+        }
+        MigrateCommands::Baseline(args) => match args.command {
+            Some(MigrateBaselineSubcommands::List) => {
+                info!("Listing existing baselines");
+                commands::cmd_baseline_list(config, root_dir).await?;
+            }
+            None => {
+                let shadow = args.shadow.resolve(file_config)?;
+
+                info!("Creating baseline");
+                commands::cmd_migrate_baseline(
+                    config,
+                    root_dir,
+                    args.force,
+                    args.keep_migrations,
+                    args.dry_run,
+                    &shadow,
+                )
+                .await?;
+            }
+        },
+        MigrateCommands::Resolve(args) => {
+            let target = args.target.resolve(file_config)?;
+            let verb = match (args.verb.mark_completed, args.verb.restamp) {
+                (Some(coordinate), _) => commands::ResolveVerb::MarkCompleted(coordinate),
+                (None, Some(coordinate)) => commands::ResolveVerb::Restamp(coordinate),
+                (None, None) => unreachable!("clap requires exactly one resolve verb"),
+            };
+
+            info!("Resolving tracking state");
+            commands::cmd_migrate_resolve(config, root_dir, &target, verb, args.baseline).await?;
         }
     }
     Ok(ExitCode::SUCCESS)

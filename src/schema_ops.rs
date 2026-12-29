@@ -300,6 +300,22 @@ pub async fn desired_and_target(
     Ok(Comparison { desired, target })
 }
 
+/// [`desired_and_target`] with a live database as the target.
+pub async fn desired_and_database(
+    config: &Config,
+    root_dir: &Path,
+    shadow: &crate::config::ShadowDatabase,
+    url: &str,
+    label: &str,
+) -> Result<Comparison> {
+    let filter = crate::config::ObjectFilter::from_config(config);
+    desired_and_target(config, root_dir, shadow, async {
+        let pool = crate::db::connection::connect_to_database(url, label).await?;
+        Catalog::load_managed(&pool, &filter).await
+    })
+    .await
+}
+
 /// The target as it compares with the settled desired state.
 ///
 /// The desired state is in the form Postgres stores for pgmt's rendering. A

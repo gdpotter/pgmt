@@ -9,8 +9,8 @@ pub use parsing::{
 };
 
 pub use baseline::{
-    BaselineConfig, StartingState, get_migration_starting_state, replay_history_for_checkpoint,
-    should_manage_baseline_for_migration, validate_baseline_against_catalog,
+    StartingState, get_migration_starting_state, replay_history_for_checkpoint,
+    validate_baseline_against_catalog,
 };
 
 pub use section_parser::parse_migration_sections;

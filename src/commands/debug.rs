@@ -16,9 +16,11 @@ use crate::config::Config;
 use crate::db::schema_processor::SchemaProcessor;
 
 /// Output format for debug commands
-#[derive(Debug, Clone, PartialEq)]
+#[derive(clap::ValueEnum, Debug, Clone, PartialEq)]
 pub enum OutputFormat {
+    /// JSON output for piping to jq
     Json,
+    /// Human-readable text format
     Text,
 }
 

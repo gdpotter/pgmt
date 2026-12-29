@@ -46,11 +46,11 @@ mod migration_reconstruction_tests {
                 .args(["migrate", "new", "add_email_column"])
                 .assert()
                 .success()
-                .stdout(predicate::str::contains(
+                .stderr(predicate::str::contains(
                     "Applying 1 existing migration(s) to reconstruct state",
                 ))
-                .stdout(predicate::str::contains("Applying "))
-                .stdout(predicate::str::contains("create_users_table"));
+                .stderr(predicate::str::contains("Applying "))
+                .stderr(predicate::str::contains("create_users_table"));
 
             // Verify we now have two migrations
             let migrations = helper.list_migration_files()?;
@@ -87,7 +87,7 @@ mod migration_reconstruction_tests {
                 .args(["migrate", "new", "initial_schema"])
                 .assert()
                 .success()
-                .stdout(predicate::str::contains(
+                .stderr(predicate::str::contains(
                     "No existing migrations found, starting from empty schema",
                 ));
 
@@ -148,7 +148,7 @@ mod migration_reconstruction_tests {
                 .args(["migrate", "update"])
                 .assert()
                 .success()
-                .stdout(predicate::str::contains(
+                .stderr(predicate::str::contains(
                     "Applying 1 existing migration(s) to reconstruct state",
                 ));
 
@@ -211,7 +211,7 @@ mod migration_reconstruction_tests {
                 .args(["migrate", "new", "remove_user_id_from_posts"])
                 .assert()
                 .success()
-                .stdout(predicate::str::contains(
+                .stderr(predicate::str::contains(
                     "Applying 2 existing migration(s) to reconstruct state",
                 ));
 

@@ -13,8 +13,8 @@ use crate::baseline::operations::{BaselineCreationRequest, create_baseline};
 use crate::config::{Config, ShadowDatabase};
 use crate::migrate::{MigrationGenerationInput, generate_migration};
 use crate::migration::{
-    BaselineConfig, StartingState, generate_baseline_filename, get_migration_starting_state,
-    should_manage_baseline_for_migration, validate_baseline_against_catalog,
+    StartingState, generate_baseline_filename, get_migration_starting_state,
+    validate_baseline_against_catalog,
 };
 use crate::modules::{
     HistoricalAttribution, evaluate_module_generation, render_generated_migration,
@@ -92,17 +92,12 @@ pub async fn generate(
     let baselines_dir = root_dir.join(&config.directories.baselines);
     let roles_file = root_dir.join(&config.directories.roles);
 
-    let baseline_config = BaselineConfig {
-        validate_consistency: config.migration.validate_baseline_consistency,
-        verbose: true,
-    };
-
     // Module projects collect per-section attribution during the replay (which
     // module's section created each object) — that is what lets DROP steps and
     // re-tags be attributed, since dropped objects have no current file.
     let mut historical = HistoricalAttribution::default();
     let attribution = config.modules.is_enabled().then_some(&mut historical);
-    let (baselines, migrations, cfg) = (&baselines_dir, &migrations_dir, &baseline_config);
+    let (baselines, migrations) = (&baselines_dir, &migrations_dir);
     let starting_state = request.starting_state;
     let old_catalog = shadow
         .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
@@ -111,9 +106,9 @@ pub async fn generate(
                 starting_state,
                 baselines,
                 migrations,
-                cfg,
                 config,
                 attribution,
+                true,
             )
             .await
         })
@@ -153,11 +148,9 @@ pub async fn generate(
     let baseline_path = baselines_dir.join(generate_baseline_filename(request.version));
     let wants_baseline = match request.baseline {
         BaselinePolicy::Requested => true,
-        BaselinePolicy::IfManaged => should_manage_baseline_for_migration(
-            config,
-            &baseline_path,
-            config.migration.create_baselines_by_default,
-        ),
+        BaselinePolicy::IfManaged => {
+            config.migration.create_baselines_by_default || baseline_path.exists()
+        }
         BaselinePolicy::Never => false,
     };
 
@@ -194,7 +187,7 @@ pub async fn generate(
             baselines_dir: write_dir,
             // Verbose output would name the scratch path; the caller's preview
             // names the real one.
-            verbose: baseline_config.verbose && !request.dry_run,
+            verbose: !request.dry_run,
         })
         .await?;
 
@@ -208,13 +201,15 @@ pub async fn generate(
             &historical,
         )?;
 
-        if baseline_config.validate_consistency {
+        if config.migration.validate_baseline_consistency {
+            println!("Validating baseline matches intended schema...");
             let (written, catalog) = (&result.path, &new_catalog);
             shadow
                 .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
-                    validate_baseline_against_catalog(&pool, written, catalog, cfg, config).await
+                    validate_baseline_against_catalog(&pool, written, catalog, config).await
                 })
                 .await?;
+            println!("✓ Baseline validation passed");
         }
 
         Some(BaselineOutcome {

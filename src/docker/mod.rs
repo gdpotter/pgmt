@@ -137,7 +137,7 @@ impl DockerManager {
             match Self::try_connect().await {
                 Ok(docker_manager) => {
                     if attempt > 0 {
-                        println!(
+                        eprintln!(
                             "✅ Connected to container runtime (after {} retry{})",
                             attempt,
                             if attempt == 1 { "" } else { "ies" }
@@ -148,7 +148,7 @@ impl DockerManager {
                 Err(_e) => {
                     if attempt < MAX_RETRIES {
                         if attempt == 0 {
-                            println!("🔄 Container runtime not ready, retrying...");
+                            eprintln!("🔄 Container runtime not ready, retrying...");
                         }
                         tokio::time::sleep(Duration::from_millis(RETRY_DELAY_MS)).await;
                     }

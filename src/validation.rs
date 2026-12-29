@@ -5,24 +5,6 @@ use crate::diff::plan;
 use anyhow::Result;
 use std::collections::HashSet;
 
-/// Validation configuration
-#[derive(Debug, Clone)]
-pub struct ValidationConfig {
-    /// Whether to show detailed differences on validation failure
-    pub show_differences: bool,
-    /// Whether to provide verbose output during validation
-    pub verbose: bool,
-}
-
-impl Default for ValidationConfig {
-    fn default() -> Self {
-        Self {
-            show_differences: true,
-            verbose: true,
-        }
-    }
-}
-
 /// Result of schema validation
 #[derive(Debug)]
 pub struct ValidationResult {
@@ -39,16 +21,14 @@ pub struct ValidationResult {
 /// Both catalogs must already be managed — scoping is the loader's job, and
 /// re-scoping here would silently accept a physical catalog that has no
 /// business being compared against schema files.
+///
+/// `show_differences` puts each difference in the result's message.
 pub fn validate_catalogs(
     actual_catalog: &Catalog,
     expected_catalog: &Catalog,
     config: &Config,
-    validation_config: &ValidationConfig,
+    show_differences: bool,
 ) -> Result<ValidationResult> {
-    if validation_config.verbose {
-        println!("🔍 Comparing schemas...");
-    }
-
     let ordered_steps = plan(actual_catalog, expected_catalog)?;
 
     let column_order_mismatches = if config.migration.column_order != ColumnOrderMode::Relaxed {
@@ -77,7 +57,7 @@ pub fn validate_catalogs(
             message: "Schema validation passed! Database matches expected schema.".to_string(),
         })
     } else {
-        let message = if validation_config.show_differences {
+        let message = if show_differences {
             format_validation_failure(
                 &ordered_steps,
                 &column_order_mismatches,
@@ -175,12 +155,9 @@ impl std::fmt::Display for BaselineValidationError {
             writeln!(f, "  {}. {:?}", i + 1, step.id())?;
             for rendered in step.to_sql() {
                 // Truncate long SQL for readability
-                let sql = if rendered.sql.len() > 100 {
-                    format!("{}...", &rendered.sql[..100])
-                } else {
-                    rendered.sql.clone()
-                };
-                writeln!(f, "     {}", sql)?;
+                let shown: String = rendered.sql.chars().take(100).collect();
+                let more = if shown == rendered.sql { "" } else { "..." };
+                writeln!(f, "     {shown}{more}")?;
             }
         }
 
@@ -193,29 +170,15 @@ pub fn validate_baseline_consistency(
     baseline_catalog: &Catalog,
     expected_catalog: &Catalog,
     config: &Config,
-) -> Result<(), BaselineValidationError> {
-    let validation_config = ValidationConfig {
-        show_differences: false,
-        verbose: false,
-    };
-
-    let result = validate_catalogs(
-        baseline_catalog,
-        expected_catalog,
-        config,
-        &validation_config,
-    )
-    .map_err(|_| BaselineValidationError {
-        differences: vec![],
-    })?;
-
-    if result.passed {
-        Ok(())
-    } else {
-        Err(BaselineValidationError {
+) -> Result<()> {
+    let result = validate_catalogs(baseline_catalog, expected_catalog, config, false)?;
+    if !result.passed {
+        return Err(BaselineValidationError {
             differences: result.differences,
-        })
+        }
+        .into());
     }
+    Ok(())
 }
 
 /// Represents a column order violation (new column not at end)
@@ -461,19 +424,11 @@ mod tests {
     }
 
     #[test]
-    fn test_validation_config_default() {
-        let config = ValidationConfig::default();
-        assert!(config.show_differences);
-        assert!(config.verbose);
-    }
-
-    #[test]
     fn test_validate_catalogs_same() {
         let catalog = Catalog::empty();
         let config = Config::default();
-        let validation_config = ValidationConfig::default();
 
-        let result = validate_catalogs(&catalog, &catalog, &config, &validation_config).unwrap();
+        let result = validate_catalogs(&catalog, &catalog, &config, true).unwrap();
         assert!(result.passed);
         assert!(result.differences.is_empty());
     }
