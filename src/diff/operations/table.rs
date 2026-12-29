@@ -2,8 +2,9 @@
 
 use super::OperationKind;
 use crate::catalog::collation::CollationRef;
+use crate::catalog::constraint::Constraint;
 use crate::catalog::sequence::SequenceSettings;
-use crate::catalog::table::{Column, Identity, IdentityKind, PrimaryKey, TableSettings};
+use crate::catalog::table::{Column, Identity, IdentityKind, TableSettings};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -12,8 +13,10 @@ pub enum TableOperation {
         schema: String,
         name: String,
         columns: Vec<Column>,
-        primary_key: Option<PrimaryKey>,
         settings: TableSettings,
+        /// The ones to create with the table. The diff makes a step of its own for
+        /// every constraint, and the planner moves some of them here.
+        constraints: Vec<Constraint>,
     },
     Drop {
         schema: String,
@@ -87,12 +90,6 @@ pub enum ColumnAction {
         new_type: String,
         new_collation: Option<CollationRef>,
     },
-    AddPrimaryKey {
-        constraint: PrimaryKey,
-    },
-    DropPrimaryKey {
-        constraint: PrimaryKey,
-    },
     EnableRls,
     DisableRls,
     ForceRls,
@@ -104,11 +101,10 @@ pub enum ColumnAction {
 }
 
 impl ColumnAction {
-    /// The columns the action changes. A primary key counts as a change to each
-    /// of its columns: it makes them NOT NULL.
-    pub fn column_names(&self) -> Vec<&str> {
+    /// The column the action changes, if it is about one.
+    pub fn column_name(&self) -> Option<&str> {
         match self {
-            Self::Add { column } => vec![&column.name],
+            Self::Add { column } => Some(&column.name),
             Self::Drop { name }
             | Self::SetNotNull { name }
             | Self::DropNotNull { name }
@@ -119,17 +115,14 @@ impl ColumnAction {
             | Self::SetIdentityKind { name, .. }
             | Self::SetIdentityOptions { name, .. }
             | Self::DropIdentity { name }
-            | Self::AlterType { name, .. } => vec![name],
-            Self::AddPrimaryKey { constraint } | Self::DropPrimaryKey { constraint } => {
-                constraint.key.columns.iter().map(String::as_str).collect()
-            }
+            | Self::AlterType { name, .. } => Some(name),
             Self::EnableRls
             | Self::DisableRls
             | Self::ForceRls
             | Self::NoForceRls
             | Self::SetUnlogged(_)
             | Self::SetStorageParameters(_)
-            | Self::ResetStorageParameters(_) => vec![],
+            | Self::ResetStorageParameters(_) => None,
         }
     }
 }

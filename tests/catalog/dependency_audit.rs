@@ -83,8 +83,7 @@ rel AS (
                     AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'i'),
                 format('sequence %s.%s', n.nspname, c.relname))
             WHEN c.relkind IN ('i', 'I') THEN COALESCE(
-                (SELECT CASE WHEN con.contype = 'p' THEN format('table %s.%s', n.nspname, t.relname)
-                             ELSE format('constraint %s.%s.%s', n.nspname, t.relname, con.conname) END
+                (SELECT format('constraint %s.%s.%s', n.nspname, t.relname, con.conname)
                    FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid
                   WHERE con.conindid = c.oid AND con.contype IN ('p', 'u', 'x')),
                 format('index %s.%s', n.nspname, c.relname))
@@ -148,7 +147,7 @@ raw_id (classid, objid, id) AS (
         FROM pg_collation c JOIN ns n ON n.oid = c.collnamespace
     UNION ALL SELECT 'pg_constraint'::regclass, c.oid,
         CASE WHEN c.contypid <> 0 THEN (SELECT id FROM base_type WHERE oid = c.contypid)
-             WHEN c.contype IN ('p', 'n') THEN rel.id
+             WHEN c.contype = 'n' THEN rel.id
              WHEN c.contype = 't' THEN (SELECT format('trigger %s.%s.%s', n.nspname, r.relname, t.tgname)
                                           FROM pg_trigger t WHERE t.tgconstraint = c.oid)
              ELSE format('constraint %s.%s.%s', n.nspname, r.relname, c.conname) END

@@ -4,8 +4,8 @@ use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{ColumnAction, TableOperation};
 use crate::render::collation::collate_clause;
 use crate::render::sequence::{identity_clause, set_identity_options};
-use crate::render::sql::constraint::render_key;
 use crate::render::sql::index::render_storage_parameters;
+use crate::render::sql::render_create_table;
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, quote_ident};
 
 impl SqlRenderer for TableOperation {
@@ -15,26 +15,15 @@ impl SqlRenderer for TableOperation {
                 schema,
                 name,
                 columns,
-                primary_key,
                 settings,
-            } => {
-                // Create a temporary Table struct to use with shared rendering
-                let mut table = crate::catalog::table::Table::new(
-                    schema.clone(),
-                    name.clone(),
-                    columns.clone(),
-                    primary_key.clone(),
-                    None,   // comment
-                    vec![], // dependencies
-                );
-                table.settings = settings.clone();
-
-                vec![RenderedSql {
-                    sql: crate::render::sql::render_create_table(&table),
-                    safety: Safety::Safe,
-                    tx: TxRequirement::Transactional,
-                }]
-            }
+                constraints,
+            } => vec![RenderedSql::new(render_create_table(
+                schema,
+                name,
+                columns,
+                settings,
+                constraints,
+            ))],
             TableOperation::Drop { schema, name } => vec![RenderedSql {
                 sql: format!("DROP TABLE {}.{};", quote_ident(schema), quote_ident(name)),
                 safety: Safety::Destructive,
@@ -217,23 +206,6 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
         },
-        ColumnAction::AddPrimaryKey { constraint } => RenderedSql::new(format!(
-            "ALTER TABLE {}.{} ADD CONSTRAINT {} PRIMARY KEY {};",
-            quote_ident(schema),
-            quote_ident(table),
-            quote_ident(&constraint.name),
-            render_key(&constraint.key)
-        )),
-        ColumnAction::DropPrimaryKey { constraint } => RenderedSql {
-            sql: format!(
-                "ALTER TABLE {}.{} DROP CONSTRAINT {};",
-                quote_ident(schema),
-                quote_ident(table),
-                quote_ident(&constraint.name)
-            ),
-            safety: Safety::Destructive,
-            tx: TxRequirement::Transactional,
-        },
         ColumnAction::SetUnlogged(unlogged) => RenderedSql::new(format!(
             "ALTER TABLE {}.{} SET {};",
             quote_ident(schema),
@@ -296,8 +268,7 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::constraint::Key;
-    use crate::catalog::table::{Column, PrimaryKey};
+    use crate::catalog::table::Column;
 
     fn create_simple_column() -> Column {
         Column {
@@ -333,20 +304,12 @@ mod tests {
             name: "users".to_string(),
             columns,
             settings: Default::default(),
-            primary_key: Some(PrimaryKey {
-                name: "users_pkey".to_string(),
-                key: Key {
-                    columns: vec!["id".to_string()],
-                    ..Default::default()
-                },
-                comment: None,
-            }),
+            constraints: vec![],
         };
         let rendered = op.to_sql();
         assert_eq!(rendered.len(), 1);
         assert!(rendered[0].sql.contains("CREATE TABLE"));
         assert!(rendered[0].sql.contains("\"public\".\"users\""));
-        assert!(rendered[0].sql.contains("PRIMARY KEY"));
         assert_eq!(rendered[0].safety, Safety::Safe);
     }
 
@@ -486,48 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn test_render_add_primary_key() {
-        let op = TableOperation::Alter {
-            schema: "public".to_string(),
-            name: "users".to_string(),
-            actions: vec![ColumnAction::AddPrimaryKey {
-                constraint: PrimaryKey {
-                    name: "users_pkey".to_string(),
-                    key: Key {
-                        columns: vec!["id".to_string()],
-                        ..Default::default()
-                    },
-                    comment: None,
-                },
-            }],
-        };
-        let rendered = op.to_sql();
-        assert!(rendered[0].sql.contains("ADD CONSTRAINT"));
-        assert!(rendered[0].sql.contains("PRIMARY KEY"));
-    }
-
-    #[test]
-    fn test_render_drop_primary_key() {
-        let op = TableOperation::Alter {
-            schema: "public".to_string(),
-            name: "users".to_string(),
-            actions: vec![ColumnAction::DropPrimaryKey {
-                constraint: PrimaryKey {
-                    name: "users_pkey".to_string(),
-                    key: Key {
-                        columns: vec!["id".to_string()],
-                        ..Default::default()
-                    },
-                    comment: None,
-                },
-            }],
-        };
-        let rendered = op.to_sql();
-        assert!(rendered[0].sql.contains("DROP CONSTRAINT"));
-        assert_eq!(rendered[0].safety, Safety::Destructive);
-    }
-
-    #[test]
     fn test_render_multiple_alter_actions() {
         let op = TableOperation::Alter {
             schema: "public".to_string(),
@@ -554,7 +475,7 @@ mod tests {
             name: "t".to_string(),
             columns: vec![],
             settings: Default::default(),
-            primary_key: None,
+            constraints: vec![],
         };
         let drop = TableOperation::Drop {
             schema: "s".to_string(),
@@ -594,7 +515,7 @@ mod tests {
             name: "mytable".to_string(),
             columns: vec![],
             settings: Default::default(),
-            primary_key: None,
+            constraints: vec![],
         };
         assert_eq!(
             op.db_object_id(),

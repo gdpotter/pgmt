@@ -17,7 +17,8 @@ use crate::catalog::id::DbObjectId;
 use crate::catalog::target::AttrTarget;
 use crate::catalog::utils::is_system_schema;
 use crate::diff::operations::{
-    ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation,
+    ColumnAction, ConstraintOperation, DomainOperation, MigrationStep, OperationKind,
+    TableOperation,
 };
 use crate::diff::{effects, grants, namespace};
 use crate::render::TxRequirement;
@@ -44,7 +45,8 @@ pub fn order_planned(
     // but the new catalog's objects were created in an order that works.
     steps.sort_by_key(|step| new_catalog.creation_order.get(&step.id()).copied());
     let planned = annotate(steps, old_catalog, new_catalog, module_of)?;
-    Ok(join_table_alters(affinity_order(planned)?))
+    let ordered = affinity_order(planned)?;
+    Ok(join_table_alters(fold_constraints(ordered)))
 }
 
 /// One step per `ALTER TABLE` action. Each action renders as a statement of its
@@ -71,35 +73,130 @@ fn split_table_alters(steps: Vec<MigrationStep>) -> Vec<MigrationStep> {
     split
 }
 
+/// Creating a table can create its constraints, and dropping it drops them, so
+/// such a constraint needs no statement of its own. A table is created with its
+/// primary key and dropped with any constraint it has.
+///
+/// A step can only move to the table's if nothing it has to wait for, or that
+/// waits for it, is in between.
+fn fold_constraints(ordered: Vec<PlannedStep>) -> Vec<PlannedStep> {
+    let mut table_steps: BTreeMap<(OperationKind, DbObjectId), usize> = BTreeMap::new();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); ordered.len()];
+    for (i, planned) in ordered.iter().enumerate() {
+        if let MigrationStep::Table(op) = &planned.step {
+            table_steps.insert((op.operation_kind(), planned.step.id()), i);
+        }
+        for &dep in &planned.deps {
+            dependents[dep].push(i);
+        }
+    }
+    let table_step = |i: usize| {
+        let planned = &ordered[i];
+        let DbObjectId::Constraint { schema, table, .. } = planned.step.id() else {
+            return None;
+        };
+        let name = table;
+        let table = DbObjectId::Table { schema, name };
+        let &at = table_steps.get(&(planned.step.operation_kind(), table))?;
+        (ordered[at].module == planned.module && ordered[at].tx == planned.tx).then_some(at)
+    };
+
+    let mut into: Vec<usize> = (0..ordered.len()).collect();
+    for (i, planned) in ordered.iter().enumerate() {
+        if let MigrationStep::Constraint(ConstraintOperation::Create(constraint)) = &planned.step
+            && constraint.is_primary_key()
+            && let Some(create) = table_step(i)
+            && planned.deps.iter().all(|&dep| dep <= create)
+        {
+            into[i] = create;
+        }
+    }
+    // Last to first, so that where a dependent ends up is known.
+    for (i, planned) in ordered.iter().enumerate().rev() {
+        if let MigrationStep::Constraint(ConstraintOperation::Drop(_)) = &planned.step
+            && let Some(drop) = table_step(i)
+            && dependents[i]
+                .iter()
+                .all(|&dependent| into[dependent] >= drop)
+        {
+            into[i] = drop;
+        }
+    }
+    fold(ordered, &into)
+}
+
 /// Undo [`split_table_alters`] for the actions the order left next to each
 /// other, so a table's changes read as one step.
 fn join_table_alters(ordered: Vec<PlannedStep>) -> Vec<PlannedStep> {
-    let mut joined: Vec<PlannedStep> = Vec::with_capacity(ordered.len());
-    // Where each step of `ordered` is in `joined`.
-    let mut position: Vec<usize> = Vec::with_capacity(ordered.len());
-    for mut planned in ordered {
-        let mut deps: BTreeSet<usize> = planned.deps.iter().map(|&d| position[d]).collect();
-        let last = joined.len().wrapping_sub(1);
-        if let Some(previous) = joined.last_mut()
-            && previous.module == planned.module
-            && previous.tx == planned.tx
-            && previous.step.id() == planned.step.id()
-            && let MigrationStep::Table(TableOperation::Alter { actions, .. }) = &mut previous.step
-            && let MigrationStep::Table(TableOperation::Alter { actions: next, .. }) =
-                &mut planned.step
+    let is_alter = |planned: &PlannedStep| {
+        matches!(
+            planned.step,
+            MigrationStep::Table(TableOperation::Alter { .. })
+        )
+    };
+    let mut into: Vec<usize> = (0..ordered.len()).collect();
+    for (i, pair) in ordered.windows(2).enumerate() {
+        let [previous, next] = pair else { continue };
+        if is_alter(previous)
+            && is_alter(next)
+            && previous.module == next.module
+            && previous.tx == next.tx
+            && previous.step.id() == next.step.id()
         {
-            actions.append(next);
-            deps.extend(&previous.deps);
-            deps.remove(&last);
-            previous.deps = deps.into_iter().collect();
-            position.push(last);
-            continue;
+            into[i + 1] = into[i];
         }
-        planned.deps = deps.into_iter().collect();
-        position.push(joined.len());
-        joined.push(planned);
     }
-    joined
+    fold(ordered, &into)
+}
+
+/// Make each step part of the one at `into`, which is its own position for a
+/// step that stays. What a step waited for, the one it is now part of does.
+fn fold(ordered: Vec<PlannedStep>, into: &[usize]) -> Vec<PlannedStep> {
+    let mut position = vec![0; ordered.len()];
+    let mut kept = 0;
+    for (i, &target) in into.iter().enumerate() {
+        if target == i {
+            position[i] = kept;
+            kept += 1;
+        }
+    }
+    let mut deps: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); kept];
+    for (planned, &target) in ordered.iter().zip(into) {
+        for &dep in &planned.deps {
+            if into[dep] != target {
+                deps[position[target]].insert(position[into[dep]]);
+            }
+        }
+    }
+
+    let mut folded: Vec<PlannedStep> = Vec::with_capacity(kept);
+    let mut parts: Vec<(usize, MigrationStep)> = Vec::new();
+    for (i, mut planned) in ordered.into_iter().enumerate() {
+        if into[i] == i {
+            planned.deps = std::mem::take(&mut deps[position[i]]).into_iter().collect();
+            folded.push(planned);
+        } else {
+            parts.push((position[into[i]], planned.step));
+        }
+    }
+    for (at, part) in parts {
+        match (&mut folded[at].step, part) {
+            (
+                MigrationStep::Table(TableOperation::Alter { actions, .. }),
+                MigrationStep::Table(TableOperation::Alter { actions: next, .. }),
+            ) => actions.extend(next),
+            (
+                MigrationStep::Table(TableOperation::Create { constraints, .. }),
+                MigrationStep::Constraint(ConstraintOperation::Create(constraint)),
+            ) => constraints.push(*constraint),
+            (
+                MigrationStep::Table(TableOperation::Drop { .. }),
+                MigrationStep::Constraint(ConstraintOperation::Drop(_)),
+            ) => {}
+            (step, part) => unreachable!("{} can't be part of {}", part.id(), step.id()),
+        }
+    }
+    folded
 }
 
 /// Dependencies that are in neither the plan nor the catalog the step works
@@ -152,15 +249,15 @@ fn collect_edges(
         let mut slot_creates: BTreeMap<namespace::NamespaceSlot, Vec<usize>> = BTreeMap::new();
 
         for (i, step) in steps.iter().enumerate() {
-            let slots = namespace::namespace_slots(&step.id());
+            let slots = |catalog| namespace::namespace_slots(&step.id(), catalog);
             match step.operation_kind() {
                 OperationKind::Drop => {
-                    for slot in slots {
+                    for slot in slots(old_catalog) {
                         slot_drops.entry(slot).or_default().push(i);
                     }
                 }
                 OperationKind::Create => {
-                    for slot in slots {
+                    for slot in slots(new_catalog) {
                         slot_creates.entry(slot).or_default().push(i);
                     }
                 }
@@ -227,9 +324,8 @@ fn collect_edges(
 ///
 /// The ALTERs of a table or a domain keep their order only where it matters. In
 /// a domain, that is among the changes to its default, or to one CHECK. In a
-/// table, it is among the changes to one column, among added columns, which end
-/// up in that order in the table, and between dropping a primary key and adding
-/// another. The rest can move apart, as when one column's default has to go
+/// table, it is among the changes to one column, and among added columns, which
+/// end up in that order in the table. The rest can move apart, as when one column's default has to go
 /// before a function's DROP and another's has to wait for its CREATE.
 fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -239,7 +335,6 @@ fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
         DomainCheck(DbObjectId, &'a str),
         Column(DbObjectId, &'a str),
         AddedColumns(DbObjectId),
-        PrimaryKey(DbObjectId),
     }
 
     let mut creates: BTreeMap<DbObjectId, usize> = BTreeMap::new();
@@ -275,18 +370,11 @@ fn same_object_edges(steps: &[MigrationStep]) -> Vec<(usize, usize)> {
             ) => sequences.push(Sequence::DomainCheck(id, constraint_name)),
             MigrationStep::Table(TableOperation::Alter { actions, .. }) => {
                 for action in actions {
-                    for column in action.column_names() {
+                    if let Some(column) = action.column_name() {
                         sequences.push(Sequence::Column(id.clone(), column));
                     }
-                    match action {
-                        ColumnAction::Add { .. } => {
-                            sequences.push(Sequence::AddedColumns(id.clone()));
-                        }
-                        ColumnAction::DropPrimaryKey { .. }
-                        | ColumnAction::AddPrimaryKey { .. } => {
-                            sequences.push(Sequence::PrimaryKey(id.clone()));
-                        }
-                        _ => {}
+                    if let ColumnAction::Add { .. } = action {
+                        sequences.push(Sequence::AddedColumns(id.clone()));
                     }
                 }
             }
@@ -510,9 +598,10 @@ pub fn affinity_order(planned: Vec<PlannedStep>) -> anyhow::Result<Vec<PlannedSt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::constraint::{Constraint, ConstraintType, Key, Validity};
     use crate::catalog::dependency::Dependency;
     use crate::catalog::target::AttrTarget;
-    use crate::diff::operations::{SchemaOperation, SequenceOperation};
+    use crate::diff::operations::{ConstraintIdentifier, SchemaOperation, SequenceOperation};
 
     fn schema_step(name: &str) -> MigrationStep {
         MigrationStep::Schema(SchemaOperation::Create {
@@ -666,7 +755,7 @@ mod tests {
             name: "users".to_string(),
             columns: vec![],
             settings: Default::default(),
-            primary_key: None,
+            constraints: vec![],
         });
         let owned_by_step = MigrationStep::Sequence(SequenceOperation::AlterOwnership {
             schema: "public".to_string(),
@@ -711,7 +800,7 @@ mod tests {
             name: name.to_string(),
             columns: vec![],
             settings: Default::default(),
-            primary_key: None,
+            constraints: vec![],
         })
     }
 
@@ -851,6 +940,117 @@ mod tests {
         ));
     }
 
+    fn primary_key(table: &str, name: &str) -> Constraint {
+        Constraint {
+            schema: "public".to_string(),
+            table_name: table.to_string(),
+            name: name.to_string(),
+            constraint_type: ConstraintType::PrimaryKey {
+                key: Key::default(),
+            },
+            validity: Validity::Valid,
+            comment: None,
+            depends_on: vec![],
+        }
+    }
+
+    fn add_key(table: &str, name: &str) -> MigrationStep {
+        let constraint = Box::new(primary_key(table, name));
+        MigrationStep::Constraint(ConstraintOperation::Create(constraint))
+    }
+
+    fn drop_key(table: &str, name: &str) -> MigrationStep {
+        let identifier = ConstraintIdentifier::from_constraint(&primary_key(table, name));
+        MigrationStep::Constraint(ConstraintOperation::Drop(identifier))
+    }
+
+    /// The steps left after folding, with what each depends on.
+    fn folded(steps: Vec<(MigrationStep, Vec<usize>)>) -> Vec<(OperationKind, String, Vec<usize>)> {
+        let planned = steps.into_iter().map(|(step, deps)| PlannedStep {
+            step,
+            module: None,
+            tx: TxRequirement::Transactional,
+            deps,
+        });
+        let folded = fold_constraints(planned.collect());
+        let summary = folded.into_iter().map(|planned| {
+            let kind = planned.step.operation_kind();
+            (kind, planned.step.id().to_string(), planned.deps)
+        });
+        summary.collect()
+    }
+
+    /// What uses the key then depends on the table's step.
+    #[test]
+    fn test_primary_key_is_created_with_its_table() {
+        let folded = folded(vec![
+            (table_create("public", "t"), vec![]),
+            (table_create("public", "other"), vec![]),
+            (add_key("t", "k"), vec![0]),
+            (schema_step("uses_the_key"), vec![2]),
+        ]);
+        let deps: Vec<_> = folded.iter().map(|(_, _, deps)| deps.clone()).collect();
+        assert_eq!(deps, [vec![], vec![], vec![0]], "{folded:?}");
+    }
+
+    #[test]
+    fn test_primary_key_waiting_for_a_later_step_stays() {
+        let folded = folded(vec![
+            (table_create("public", "t"), vec![]),
+            (schema_step("used_by_the_key"), vec![]),
+            (add_key("t", "k"), vec![0, 1]),
+        ]);
+        assert_eq!(folded.len(), 3, "{folded:?}");
+    }
+
+    /// The table's DROP then waits for what the constraint's did.
+    #[test]
+    fn test_constraint_is_dropped_with_its_table() {
+        let folded = folded(vec![
+            (schema_step("used_the_key"), vec![]),
+            (drop_key("t", "k"), vec![0]),
+            (table_drop("public", "t"), vec![1]),
+            (table_drop("public", "other"), vec![1]),
+        ]);
+        let deps: Vec<_> = folded.iter().map(|(_, _, deps)| deps.clone()).collect();
+        assert_eq!(deps, [vec![], vec![0], vec![1]], "{folded:?}");
+    }
+
+    /// The new table's key has the name of the old table's, so the old key has to
+    /// go before the new table is created, and the old table goes after that.
+    #[test]
+    fn test_constraint_something_waits_for_stays() {
+        let folded = folded(vec![
+            (drop_key("old", "k"), vec![]),
+            (table_create("public", "new"), vec![]),
+            (add_key("new", "k"), vec![0, 1]),
+            (table_drop("public", "old"), vec![0]),
+        ]);
+        let kinds: Vec<_> = folded.iter().map(|(kind, _, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                OperationKind::Drop,
+                OperationKind::Create,
+                OperationKind::Drop
+            ],
+            "{folded:?}"
+        );
+    }
+
+    /// A table has one primary key, so the old one goes first though the two have
+    /// nothing else in common.
+    #[test]
+    fn test_collect_edges_old_primary_key_goes_before_the_new_one() {
+        let steps = vec![add_key("t", "new"), drop_key("t", "old")];
+        let catalog = |name| Catalog {
+            constraints: vec![primary_key("t", name)],
+            ..Catalog::empty()
+        };
+        let edges = collect_edges(&steps, &catalog("old"), &catalog("new"));
+        assert_eq!(edges, [(1, 0)]);
+    }
+
     /// Namespace-slot drop-before-create across object types. A CONSTRAINT and a
     /// TABLE of the same name collide in `pg_class` (the Relation slot) with no
     /// pg_depend edge and distinct DbObjectIds, so only the namespace rule can
@@ -858,7 +1058,6 @@ mod tests {
     /// create (idx 0).
     #[test]
     fn test_collect_edges_namespace_slot_drop_before_create() {
-        use crate::diff::operations::{ConstraintOperation, constraint::ConstraintIdentifier};
         let steps = vec![
             table_create("public", "foo"),
             MigrationStep::Constraint(ConstraintOperation::Drop(ConstraintIdentifier {

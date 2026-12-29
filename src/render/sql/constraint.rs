@@ -42,7 +42,7 @@ fn include_clause(columns: &str) -> String {
 }
 
 /// What follows `PRIMARY KEY` or `UNIQUE`.
-pub fn render_key(key: &Key) -> String {
+fn render_key(key: &Key) -> String {
     let Key {
         columns,
         include,
@@ -65,6 +65,7 @@ pub fn render_key(key: &Key) -> String {
 /// What follows `ADD CONSTRAINT` and the name, for every type of constraint.
 fn definition(constraint: &ConstraintType) -> String {
     match constraint {
+        ConstraintType::PrimaryKey { key } => format!("PRIMARY KEY {}", render_key(key)),
         ConstraintType::Unique {
             key,
             nulls_not_distinct,
@@ -144,9 +145,17 @@ fn definition(constraint: &ConstraintType) -> String {
 /// Render a complete ALTER TABLE ADD CONSTRAINT statement for the given constraint.
 pub fn render_create_constraint(constraint: &Constraint) -> String {
     format!(
-        "ALTER TABLE {}.{} ADD CONSTRAINT {} {}{};",
+        "ALTER TABLE {}.{} ADD {};",
         quote_ident(&constraint.schema),
         quote_ident(&constraint.table_name),
+        render_constraint(constraint)
+    )
+}
+
+/// Render a constraint as `CREATE TABLE` and `ADD` take it.
+pub fn render_constraint(constraint: &Constraint) -> String {
+    format!(
+        "CONSTRAINT {} {}{}",
         quote_ident(&constraint.name),
         definition(&constraint.constraint_type),
         match constraint.validity {

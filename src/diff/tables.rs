@@ -10,8 +10,8 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 schema: n.schema.clone(),
                 name: n.name.clone(),
                 columns: n.columns.clone(),
-                primary_key: n.primary_key.clone(),
                 settings: n.settings.clone(),
+                constraints: Vec::new(),
             })];
 
             // Add RLS settings if enabled
@@ -40,43 +40,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
             })]
         }
         (Some(o), Some(n)) => {
-            // The old PK must drop before any column action: PostgreSQL silently
-            // drops a constraint when one of its columns is dropped, so an explicit
-            // DROP CONSTRAINT emitted afterwards fails. The new PK goes after the
-            // column actions so it can reference freshly added columns.
-            let (drop_pk, add_pk) = match (&o.primary_key, &n.primary_key) {
-                (None, None) => (None, None),
-                (Some(o_pk), Some(n_pk)) if o_pk == n_pk => (None, None),
-                (None, Some(pk)) => (None, Some(pk.clone())),
-                (Some(pk), None) => (Some(pk.clone()), None),
-                (Some(o_pk), Some(n_pk)) => {
-                    let structure_same = o_pk.name == n_pk.name && o_pk.key == n_pk.key;
-                    if structure_same && o_pk.comment != n_pk.comment {
-                        // Only the comment changed — keep the PK; its comment is
-                        // handled centrally by `crate::diff::comments`.
-                        (None, None)
-                    } else {
-                        (Some(o_pk.clone()), Some(n_pk.clone()))
-                    }
-                }
-            };
-
-            let mut actions: Vec<ColumnAction> = Vec::new();
-
-            if let Some(constraint) = drop_pk {
-                actions.push(ColumnAction::DropPrimaryKey { constraint });
-            }
-
-            actions.extend(diff_list(
-                &o.columns,
-                &n.columns,
-                |c| c.name.clone(),
-                columns::diff,
-            ));
-
-            if let Some(constraint) = add_pk {
-                actions.push(ColumnAction::AddPrimaryKey { constraint });
-            }
+            let mut actions = diff_list(&o.columns, &n.columns, |c| c.name.clone(), columns::diff);
 
             // Check RLS settings changes
             if o.rls_enabled != n.rls_enabled {

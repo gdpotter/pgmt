@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Objects pgmt doesn't support are no longer left out silently. If your schema files create one, such as a materialized view, an event trigger, or a publication, pgmt now names it in a warning. If an object pgmt does manage needs one, pgmt stops: a partition used to be created as an ordinary table, without its partitioned table. `pgmt init` lists what it can't import. To keep managing such objects yourself, exclude their tables or schemas under `objects.exclude`.
 - Changing a trigger, or whether a policy is permissive or which command it is for, no longer loses its comment. Postgres can't alter these, so the migration drops and creates the trigger or policy, and the comment went with it.
 - Recreating a view no longer loses its `INSTEAD OF` triggers. pgmt recreates a view when a column it reads changes type, for example, and Postgres drops the view's triggers with it.
+- A primary key can now be changed or renamed while a foreign key references it or a view groups by it. Postgres rejected the migration before with `cannot drop constraint ... because other objects depend on it`. The migration now drops the foreign keys and views first and creates them again afterwards.
+- Changing a primary key no longer loses its comment.
+- Dropping a primary key is no longer marked as destructive, the same as any other constraint: it removes no data.
+- A migration that drops a table no longer drops its constraints first, unless something has to happen in between. Postgres removes them with the table.
 - A migration that drops an object no longer revokes the privileges on it first. Postgres removes them with the object.
 
 ## 0.6.8 - 2026-12-28

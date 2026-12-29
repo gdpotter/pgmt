@@ -57,11 +57,6 @@ async fn test_fetch_basic_table() {
         assert_eq!(table.columns[2].data_type, "text");
         assert!(!table.columns[2].not_null);
 
-        assert!(table.primary_key.is_some());
-        let pk = table.primary_key.as_ref().unwrap();
-        assert_eq!(pk.name, "users_pkey");
-        assert_eq!(pk.key.columns, vec!["id"]);
-
         // Table depends on schema and sequence (for SERIAL column)
         assert_eq!(uses(&table.depends_on).len(), 2);
         assert!(
@@ -80,7 +75,7 @@ async fn test_fetch_basic_table() {
 }
 
 #[tokio::test]
-async fn test_fetch_table_without_primary_key() {
+async fn test_fetch_table_without_constraints() {
     with_test_db(async |db| {
         db.execute(
             "CREATE TABLE logs (
@@ -99,36 +94,6 @@ async fn test_fetch_table_without_primary_key() {
         assert_eq!(table.schema, "public");
         assert_eq!(table.name, "logs");
         assert_eq!(table.columns.len(), 3);
-        assert!(table.primary_key.is_none());
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn test_fetch_compound_primary_key() {
-    with_test_db(async |db| {
-        db.execute(
-            "CREATE TABLE order_items (
-                order_id INTEGER NOT NULL,
-                product_id INTEGER NOT NULL,
-                quantity INTEGER NOT NULL,
-                PRIMARY KEY (order_id, product_id)
-            )",
-        )
-        .await;
-
-        let tables = fetch(&mut *db.conn().await).await.unwrap();
-
-        assert_eq!(tables.len(), 1);
-        let table = &tables[0];
-
-        assert_eq!(table.schema, "public");
-        assert_eq!(table.name, "order_items");
-
-        assert!(table.primary_key.is_some());
-        let pk = table.primary_key.as_ref().unwrap();
-        assert_eq!(pk.name, "order_items_pkey");
-        assert_eq!(pk.key.columns, vec!["order_id", "product_id"]);
     })
     .await;
 }
@@ -288,14 +253,12 @@ async fn test_fetch_multiple_tables_different_schemas() {
             .find(|t| t.schema == "public" && t.name == "users")
             .unwrap();
         assert_eq!(users_table.columns.len(), 2);
-        assert!(users_table.primary_key.is_some());
 
         let products_table = &tables
             .iter()
             .find(|t| t.schema == "app" && t.name == "products")
             .unwrap();
         assert_eq!(products_table.columns.len(), 3);
-        assert!(products_table.primary_key.is_some());
         assert_eq!(uses(&products_table.depends_on).len(), 2);
         assert!(
             uses(&products_table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
@@ -314,7 +277,6 @@ async fn test_fetch_multiple_tables_different_schemas() {
             .find(|t| t.schema == "audit" && t.name == "log_entries")
             .unwrap();
         assert_eq!(log_table.columns.len(), 3);
-        assert!(log_table.primary_key.is_some());
         assert_eq!(uses(&log_table.depends_on).len(), 2);
         assert!(
             uses(&log_table.depends_on).contains(&AttrTarget::object(DbObjectId::Schema {
@@ -573,7 +535,6 @@ async fn test_fetch_empty_table() {
         assert_eq!(table.schema, "public");
         assert_eq!(table.name, "empty_table");
         assert_eq!(table.columns.len(), 0);
-        assert!(table.primary_key.is_none());
 
         assert_eq!(
             uses(&table.depends_on),
@@ -857,36 +818,6 @@ async fn test_fetch_table_with_underscore_prefixed_custom_type() {
                 name: "_internal_status".to_string()
             }))
         );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn test_fetch_primary_key_with_comment() {
-    with_test_db(async |db| {
-        db.execute(
-            "CREATE TABLE users (
-                id SERIAL PRIMARY KEY,
-                name TEXT NOT NULL
-            )",
-        )
-        .await;
-        db.execute("COMMENT ON CONSTRAINT users_pkey ON users IS 'Primary key for users table'")
-            .await;
-
-        let tables = fetch(&mut *db.conn().await).await.unwrap();
-
-        assert_eq!(tables.len(), 1);
-        let table = &tables[0];
-
-        assert_eq!(table.schema, "public");
-        assert_eq!(table.name, "users");
-
-        assert!(table.primary_key.is_some());
-        let pk = table.primary_key.as_ref().unwrap();
-        assert_eq!(pk.name, "users_pkey");
-        assert_eq!(pk.key.columns, vec!["id"]);
-        assert_eq!(pk.comment, Some("Primary key for users table".to_string()));
     })
     .await;
 }

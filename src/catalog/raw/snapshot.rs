@@ -428,8 +428,7 @@ fn branches() -> Vec<Branch> {
         .name("c.collname")
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::not_extension_owned("pg_collation", "c.oid")),
-        // raw::constraint. Primary keys are carried by their table, so they are
-        // not constraints of their own here.
+        // raw::constraint
         Branch::new(
             |at| DbObjectId::Constraint {
                 schema: at.schema,
@@ -446,7 +445,7 @@ fn branches() -> Vec<Branch> {
         .name("co.conname")
         .table("cl.relname")
         .filter("cl.relkind = 'r'")
-        .filter("co.contype IN ('u', 'f', 'c', 'x')")
+        .filter("co.contype IN ('p', 'u', 'f', 'c', 'x')")
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::parent_relation_not_extension_owned("cl.oid")),
         // raw::trigger

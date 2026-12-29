@@ -12,7 +12,7 @@ pub use crate::render::SqlRenderer;
 /// The kind of operation being performed, used for ordering migrations.
 /// This is separate from Safety - OperationKind is about ordering (drops before creates),
 /// while Safety is about data loss risk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OperationKind {
     /// Creates a new database object
     Create,

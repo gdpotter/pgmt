@@ -178,7 +178,6 @@ mod tests {
                 table.to_string(),
                 vec![],
                 None,
-                None,
                 vec![],
             ));
         }
@@ -230,14 +229,12 @@ mod tests {
             "users".to_string(),
             vec![],
             None,
-            None,
             vec![],
         ));
         catalog.tables.push(Table::new(
             "private".to_string(),
             "secrets".to_string(),
             vec![],
-            None,
             None,
             vec![],
         ));

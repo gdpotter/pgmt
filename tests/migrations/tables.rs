@@ -1,3 +1,4 @@
+use crate::helpers::constraints::primary_key;
 use crate::helpers::dependencies::uses;
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
@@ -31,7 +32,7 @@ async fn test_create_table_migration() -> Result<()> {
                         schema,
                         name,
                         columns,
-                        primary_key,
+                        constraints,
                         ..
                     }) => {
                         assert_eq!(schema, "test_schema");
@@ -40,7 +41,8 @@ async fn test_create_table_migration() -> Result<()> {
                         assert_eq!(columns[0].name, "id");
                         assert_eq!(columns[1].name, "name");
                         assert_eq!(columns[2].name, "email");
-                        assert!(primary_key.is_some());
+                        assert_eq!(constraints.len(), 1);
+                        assert!(constraints[0].is_primary_key());
                     }
                     _ => panic!("Expected CreateTable step"),
                 }
@@ -63,9 +65,8 @@ async fn test_create_table_migration() -> Result<()> {
                 assert_eq!(created_table.columns[2].data_type, "text");
                 assert!(!created_table.columns[2].not_null);
 
-                assert!(created_table.primary_key.is_some());
-                let pk = created_table.primary_key.as_ref().unwrap();
-                assert_eq!(pk.key.columns, vec!["id"]);
+                let (_, key) = primary_key(final_catalog, "users").unwrap();
+                assert_eq!(key.columns, vec!["id"]);
 
                 Ok(())
             },
@@ -750,14 +751,7 @@ async fn test_primary_key_comment_migration() -> Result<()> {
                     .expect("Should have primary key comment step");
 
                 // Verify final state
-                let created_table = final_catalog
-                    .tables
-                    .iter()
-                    .find(|t| t.name == "users")
-                    .expect("Table should exist");
-
-                assert!(created_table.primary_key.is_some());
-                let pk = created_table.primary_key.as_ref().unwrap();
+                let (pk, _) = primary_key(final_catalog, "users").unwrap();
                 assert_eq!(pk.comment, Some("Primary key for users table".to_string()));
 
                 Ok(())
@@ -790,14 +784,7 @@ async fn test_drop_primary_key_comment_migration() -> Result<()> {
                     .expect("Should have primary key comment drop step");
 
                 // Verify final state
-                let created_table = final_catalog
-                    .tables
-                    .iter()
-                    .find(|t| t.name == "users")
-                    .expect("Table should exist");
-
-                assert!(created_table.primary_key.is_some());
-                let pk = created_table.primary_key.as_ref().unwrap();
+                let (pk, _) = primary_key(final_catalog, "users").unwrap();
                 assert_eq!(pk.comment, None);
 
                 Ok(())
@@ -837,11 +824,9 @@ async fn test_primary_key_change_with_dropped_pk_column() -> Result<()> {
                     .find(|t| t.name == "test")
                     .expect("Table should exist");
 
-                let pk = table
-                    .primary_key
-                    .as_ref()
+                let (_, key) = primary_key(final_catalog, "test")
                     .expect("Table should still have a primary key");
-                assert_eq!(pk.key.columns, vec!["source", "target"]);
+                assert_eq!(key.columns, vec!["source", "target"]);
 
                 let column_names: Vec<&str> =
                     table.columns.iter().map(|c| c.name.as_str()).collect();
@@ -904,14 +889,7 @@ async fn test_primary_key_comment_ordering() -> Result<()> {
                 );
 
                 // Verify final state
-                let created_table = final_catalog
-                    .tables
-                    .iter()
-                    .find(|t| t.name == "work_orders")
-                    .expect("Table should exist");
-
-                assert!(created_table.primary_key.is_some());
-                let pk = created_table.primary_key.as_ref().unwrap();
+                let (pk, _) = primary_key(final_catalog, "work_orders").unwrap();
                 assert_eq!(pk.comment, Some("@omit".to_string()));
 
                 Ok(())

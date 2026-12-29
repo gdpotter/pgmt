@@ -2,8 +2,8 @@
 //!
 //! The fetches keep the OIDs and attnums the converter resolves with, plus the
 //! outputs of the server-side functions that cannot be computed in Rust:
-//! `format_type` for a column's rendered type, `pg_get_expr` for defaults and
-//! generation expressions, and the aggregated column list of a primary key.
+//! `format_type` for a column's rendered type, and `pg_get_expr` for defaults and
+//! generation expressions.
 
 use crate::catalog::dependency::Dependency;
 use crate::catalog::target::SubObject;
@@ -19,11 +19,10 @@ use super::index::storage_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
-use crate::catalog::constraint::{Deferral, Key};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::SequenceSettings;
 use crate::catalog::table::{
-    Column, Generated, GeneratedStorage, Identity, IdentityKind, PrimaryKey, Table, TableSettings,
+    Column, Generated, GeneratedStorage, Identity, IdentityKind, Table, TableSettings,
 };
 use crate::render::quote_ident;
 
@@ -84,28 +83,12 @@ pub struct RawIdentitySequence {
     pub settings: SequenceSettings,
 }
 
-/// One primary-key constraint, with its columns already aggregated in key order.
-#[derive(Debug, Clone)]
-pub struct RawPrimaryKey {
-    pub oid: Oid,
-    pub conrelid: Oid,
-    pub name: String,
-    pub columns: Vec<String>,
-    /// The other columns of the index.
-    pub include: Vec<String>,
-    /// `pg_constraint.conperiod`, from PostgreSQL 18.
-    pub period: bool,
-    pub deferrable: bool,
-    pub initially_deferred: bool,
-}
-
 /// Everything the table converter reads out of `pg_catalog`.
 #[derive(Debug, Clone, Default)]
 pub struct RawTables {
     pub tables: Vec<RawTable>,
     pub columns: Vec<RawColumn>,
     pub identity_sequences: Vec<RawIdentitySequence>,
-    pub primary_keys: Vec<RawPrimaryKey>,
 }
 
 /// A converted table, still beside the OIDs the comment pass addresses it by.
@@ -118,32 +101,25 @@ pub struct ConvertedTable {
     /// logical world; this is the correspondence, and it does not outlive the
     /// conversion.
     pub column_attnums: Vec<i32>,
-    /// OID of the primary-key constraint, whose comment the table carries.
-    pub primary_key_oid: Option<Oid>,
 }
 
-/// Fetch every table, column and primary key in the database, unresolved and
-/// unfiltered.
+/// Fetch every table and column in the database, unresolved and unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawTables> {
     info!("Fetching tables...");
     let tables = fetch_tables(&mut *conn).await?;
     info!("Fetching table columns...");
     let columns = fetch_columns(&mut *conn).await?;
     let identity_sequences = fetch_identity_sequences(&mut *conn).await?;
-    info!("Fetching primary keys...");
-    let primary_keys = fetch_primary_keys(&mut *conn).await?;
 
     Ok(RawTables {
         tables,
         columns,
         identity_sequences,
-        primary_keys,
     })
 }
 
 /// Fetch tables and convert them into the logical catalog, with the table's own
-/// comment, its column comments and its primary key's comment attached through
-/// the OID index.
+/// comment and its column comments attached through the OID index.
 pub async fn load(conn: &mut PgConnection, shared: &SharedCatalog) -> Result<Vec<Table>> {
     Ok(load_with_exclusions(conn, shared)
         .await?
@@ -160,24 +136,14 @@ pub async fn load_with_exclusions(
     let mut converted = convert(&raw, shared)?;
 
     // Identity first, then the index, then the OID-addressed state: a comment
-    // can only be attached to an object whose identity is already known. Both
-    // the table and its primary-key constraint are indexed, because
-    // `pg_description` addresses their comments under different classes.
+    // can only be attached to an object whose identity is already known.
     let mut index = OidIndex::new();
     for entry in &converted.objects {
         index.insert(Class::PgClass, entry.oid, entry.table.id())?;
-        if let (Some(pk_oid), Some(pk)) = (entry.primary_key_oid, &entry.table.primary_key) {
-            index.insert(
-                Class::PgConstraint,
-                pk_oid,
-                primary_key_id(&entry.table, pk),
-            )?;
-        }
     }
 
     let table_comments = index.object_comments(&shared.descriptions, Class::PgClass);
     let column_comments = index.subobject_comments(&shared.descriptions, Class::PgClass);
-    let constraint_comments = index.object_comments(&shared.descriptions, Class::PgConstraint);
 
     for entry in &mut converted.objects {
         let id = entry.table.id();
@@ -187,15 +153,6 @@ pub async fn load_with_exclusions(
             for (column, attnum) in entry.table.columns.iter_mut().zip(&entry.column_attnums) {
                 column.comment = by_attnum.get(attnum).map(|text| text.to_string());
             }
-        }
-
-        let pk_comment = entry.table.primary_key.as_ref().and_then(|pk| {
-            constraint_comments
-                .get(&primary_key_id(&entry.table, pk))
-                .map(|text| text.to_string())
-        });
-        if let Some(pk) = &mut entry.table.primary_key {
-            pk.comment = pk_comment;
         }
     }
 
@@ -213,17 +170,6 @@ pub async fn load_with_exclusions(
     converted.index = index;
 
     Ok(converted.map(|entry| entry.table))
-}
-
-/// The identity a primary key's comment is addressed by. Primary keys are not
-/// separate `Constraint` objects in the logical catalog — the table carries the
-/// constraint's comment — but `pg_description` still keys it by the constraint.
-fn primary_key_id(table: &Table, pk: &PrimaryKey) -> DbObjectId {
-    DbObjectId::Constraint {
-        schema: table.schema.clone(),
-        table: table.name.clone(),
-        name: pk.name.clone(),
-    }
 }
 
 /// Resolve raw tables into logical ones, keeping each table's OID (and its
@@ -274,7 +220,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             row.name.clone(),
             Vec::new(),
             None,
-            None,
             vec![Dependency::on(DbObjectId::Schema {
                 name: schema.to_string(),
             })],
@@ -298,7 +243,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             oid: row.oid,
             table,
             column_attnums: Vec::new(),
-            primary_key_oid: None,
         });
     }
 
@@ -411,23 +355,6 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             comment: None,
         });
         converted.objects[idx].column_attnums.push(row.attnum);
-    }
-
-    for row in &raw.primary_keys {
-        let Some(&idx) = kept.get(&row.conrelid.0) else {
-            continue;
-        };
-        converted.objects[idx].table.primary_key = Some(PrimaryKey {
-            name: row.name.clone(),
-            key: Key {
-                columns: row.columns.clone(),
-                include: row.include.clone(),
-                without_overlaps: row.period,
-                deferral: Deferral::new(row.deferrable, row.initially_deferred),
-            },
-            comment: None,
-        });
-        converted.objects[idx].primary_key_oid = Some(row.oid);
     }
 
     // The raw fetches order by OID; ordering by name is what callers see.
@@ -575,55 +502,6 @@ async fn fetch_identity_sequences(conn: &mut PgConnection) -> Result<Vec<RawIden
                 cache: row.cache,
                 cycle: row.cycle,
             },
-        })
-        .collect())
-}
-
-async fn fetch_primary_keys(conn: &mut PgConnection) -> Result<Vec<RawPrimaryKey>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            con.oid AS "oid!",
-            con.conrelid AS "conrelid!",
-            con.conname AS "name!",
-            ARRAY(
-                SELECT a.attname
-                FROM pg_attribute a
-                WHERE a.attrelid = con.conrelid
-                  AND a.attnum = ANY(con.conkey)
-                ORDER BY array_position(con.conkey, a.attnum)
-            ) AS "columns!: Vec<String>",
-            ARRAY(
-                SELECT a.attname
-                FROM generate_series(idx.indnkeyatts + 1, idx.indnatts) AS col_pos
-                JOIN pg_attribute a
-                  ON a.attrelid = con.conrelid
-                 AND a.attnum = idx.indkey[col_pos - 1]
-                ORDER BY col_pos
-            ) AS "include!: Vec<String>",
-            COALESCE((to_jsonb(con)->>'conperiod')::boolean, false) AS "period!",
-            con.condeferrable AS "deferrable!",
-            con.condeferred AS "initially_deferred!"
-        FROM pg_constraint con
-        JOIN pg_index idx ON idx.indexrelid = con.conindid
-        WHERE con.contype = 'p'
-        ORDER BY con.oid
-        "#
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| RawPrimaryKey {
-            oid: row.oid,
-            conrelid: row.conrelid,
-            name: row.name,
-            columns: row.columns,
-            include: row.include,
-            period: row.period,
-            deferrable: row.deferrable,
-            initially_deferred: row.initially_deferred,
         })
         .collect())
 }

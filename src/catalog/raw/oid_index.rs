@@ -21,8 +21,8 @@ use crate::catalog::id::DbObjectId;
 /// An OID identifies a row within one catalog table, which is why `pg_depend`
 /// and `pg_description` qualify theirs by `classid`/`classoid`; the index keys
 /// the same way, so one index can hold the several catalogs an object is
-/// addressed through (a table under `pg_class` and its primary key under
-/// `pg_constraint`, a composite type under `pg_type` and its backing relation
+/// addressed through (a table under `pg_class` and its columns' defaults under
+/// `pg_attrdef`, a composite type under `pg_type` and its backing relation
 /// under `pg_class`) without their OID spaces colliding.
 ///
 /// [`OidIndex::insert`] enforces that one address resolves to one identity:

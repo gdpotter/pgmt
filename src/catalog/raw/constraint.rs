@@ -4,9 +4,6 @@
 //! the server-side functions that cannot be computed in Rust: `pg_get_expr` for
 //! a CHECK expression and for the predicate of an exclusion constraint, whose
 //! elements come from the columns of its index.
-//!
-//! Primary keys are not raw rows here: the table catalog carries a table's
-//! primary key, including its comment.
 
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
@@ -21,14 +18,15 @@ use super::shared::{Class, SharedCatalog};
 use crate::catalog::constraint::{
     Constraint, ConstraintType, Deferral, ExclusionElement, Key, Validity,
 };
+use crate::catalog::target::AttrTarget;
 
 /// One `pg_constraint` row, before names are resolved and OIDs are discarded.
 #[derive(Debug, Clone)]
 pub struct RawConstraint {
     pub oid: Oid,
     pub name: String,
-    /// `pg_constraint.contype`: 'u' unique, 'f' foreign key, 'c' check, 'x'
-    /// exclusion.
+    /// `pg_constraint.contype`: 'p' primary key, 'u' unique, 'f' foreign key, 'c'
+    /// check, 'x' exclusion.
     pub contype: String,
     /// The constrained relation. Its OID is what decides extension ownership: a
     /// constraint gets no `deptype = 'e'` row of its own, only its table does.
@@ -37,7 +35,7 @@ pub struct RawConstraint {
     pub table_name: String,
     /// The constrained columns, in key order.
     pub columns: Vec<String>,
-    /// The other columns of a unique constraint's index.
+    /// The other columns of the index of a primary key or a unique constraint.
     pub include: Vec<String>,
     pub nulls_not_distinct: bool,
     /// `pg_constraint.conperiod`, from PostgreSQL 18.
@@ -60,8 +58,9 @@ pub struct RawConstraint {
     /// `pg_constraint.conenforced`, from PostgreSQL 18.
     pub enforced: bool,
 
-    /// The index that implements an exclusion constraint.
-    pub exclusion_index_oid: Option<Oid>,
+    /// The index that implements a primary key, or a unique or exclusion
+    /// constraint.
+    pub index_oid: Option<Oid>,
 
     /// `pg_get_expr(conbin, conrelid)` of a CHECK constraint.
     pub check_expression: Option<String>,
@@ -81,8 +80,7 @@ pub struct RawConstraints {
     pub exclusion_columns: Vec<RawIndexColumn>,
 }
 
-/// Fetch every non-primary-key table constraint in the database, unresolved and
-/// unfiltered.
+/// Fetch every table constraint in the database, unresolved and unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawConstraints> {
     Ok(RawConstraints {
         constraints: fetch_constraints(&mut *conn).await?,
@@ -105,7 +103,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             cl.relname AS "table_name!",
 
             CASE
-                WHEN c.contype IN ('u', 'f') THEN
+                WHEN c.contype IN ('p', 'u', 'f') THEN
                     ARRAY(
                         SELECT a.attname
                         FROM pg_attribute a
@@ -116,7 +114,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
                 ELSE ARRAY[]::name[]
             END AS "columns!: Vec<String>",
             CASE
-                WHEN c.contype = 'u' THEN
+                WHEN c.contype IN ('p', 'u') THEN
                     ARRAY(
                         SELECT a.attname
                         FROM generate_series(ui.indnkeyatts + 1, ui.indnatts) AS col_pos
@@ -162,7 +160,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             c.convalidated AS "validated!",
             COALESCE((to_jsonb(c)->>'conenforced')::boolean, true) AS "enforced!",
 
-            CASE WHEN c.contype = 'x' THEN c.conindid END AS "exclusion_index_oid?",
+            CASE WHEN c.contype IN ('p', 'u', 'x') THEN c.conindid END AS "index_oid?",
 
             pg_catalog.pg_get_expr(c.conbin, c.conrelid, true) AS "check_expression?",
             c.connoinherit AS "no_inherit!",
@@ -203,9 +201,9 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
         FROM pg_constraint c
         JOIN pg_class cl ON c.conrelid = cl.oid
         LEFT JOIN pg_class fcl ON c.confrelid = fcl.oid
-        LEFT JOIN pg_index ui ON c.contype = 'u' AND ui.indexrelid = c.conindid
+        LEFT JOIN pg_index ui ON c.contype IN ('p', 'u') AND ui.indexrelid = c.conindid
         WHERE cl.relkind = 'r'
-          AND c.contype IN ('u', 'f', 'c', 'x')
+          AND c.contype IN ('p', 'u', 'f', 'c', 'x')
         ORDER BY c.oid
         "#
     )
@@ -236,7 +234,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             initially_deferred: row.initially_deferred,
             validated: row.validated,
             enforced: row.enforced,
-            exclusion_index_oid: row.exclusion_index_oid,
+            index_oid: row.index_oid,
             check_expression: row.check_expression,
             no_inherit: row.no_inherit,
             exclusion_operators: row.exclusion_operators,
@@ -326,14 +324,16 @@ pub fn convert(
         }
 
         let deferral = Deferral::new(row.deferrable, row.initially_deferred);
+        let key = || Key {
+            columns: row.columns.clone(),
+            include: row.include.clone(),
+            without_overlaps: row.period,
+            deferral,
+        };
         let constraint_type = match row.contype.as_str() {
+            "p" => ConstraintType::PrimaryKey { key: key() },
             "u" => ConstraintType::Unique {
-                key: Key {
-                    columns: row.columns.clone(),
-                    include: row.include.clone(),
-                    without_overlaps: row.period,
-                    deferral,
-                },
+                key: key(),
                 nulls_not_distinct: row.nulls_not_distinct,
             },
             "f" => {
@@ -390,37 +390,36 @@ pub fn convert(
         };
 
         // Its table, a foreign key's referenced table and unique key, and what a
-        // CHECK expression names are recorded under the constraint. An
-        // exclusion constraint's expressions and predicate are recorded under
-        // the index that implements it.
+        // CHECK expression names are recorded under the constraint. What its
+        // index uses, such as an operator class or an exclusion constraint's
+        // expressions, is recorded under the index.
         let mut depends_on = shared.references(Class::PgConstraint, row.oid);
-        if let Some(index) = row.exclusion_index_oid {
+        if let Some(index) = row.index_oid {
             depends_on.extend(shared.references(Class::PgClass, index));
         }
 
-        converted.objects.push((
-            row.oid,
-            Constraint {
-                schema: schema.to_string(),
-                table_name: row.table_name.clone(),
-                name: row.name.clone(),
-                constraint_type,
-                validity: match (row.enforced, row.validated) {
-                    (false, _) => Validity::NotEnforced,
-                    (true, false) => Validity::NotValid,
-                    (true, true) => Validity::Valid,
-                },
-                comment: None,
-                depends_on,
+        let mut constraint = Constraint {
+            schema: schema.to_string(),
+            table_name: row.table_name.clone(),
+            name: row.name.clone(),
+            constraint_type,
+            validity: match (row.enforced, row.validated) {
+                (false, _) => Validity::NotEnforced,
+                (true, false) => Validity::NotValid,
+                (true, true) => Validity::Valid,
             },
-        ));
-    }
-
-    for (_, constraint) in &mut converted.objects {
+            comment: None,
+            depends_on: Vec::new(),
+        };
+        // The index goes with the constraint it implements.
+        let own = AttrTarget::object(constraint.id());
+        depends_on.retain(|dependency| dependency.on != own);
         // A self-referencing foreign key names its own table as the referent,
         // and an expression naming the same function twice yields one edge per
         // mention.
-        dedup_preserving_order(&mut constraint.depends_on);
+        dedup_preserving_order(&mut depends_on);
+        constraint.depends_on = depends_on;
+        converted.objects.push((row.oid, constraint));
     }
 
     // The raw fetch orders by OID; ordering by name is what callers see.
@@ -442,7 +441,7 @@ fn exclusion(
     let mut elements = Vec::new();
     let mut include = Vec::new();
     for column in columns {
-        if Some(column.index_oid) != row.exclusion_index_oid {
+        if Some(column.index_oid) != row.index_oid {
             continue;
         }
         let missing = |what: &str| {
@@ -524,7 +523,7 @@ mod tests {
             initially_deferred: false,
             validated: true,
             enforced: true,
-            exclusion_index_oid: None,
+            index_oid: None,
             check_expression: None,
             no_inherit: false,
             exclusion_operators: Vec::new(),

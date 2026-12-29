@@ -10,6 +10,8 @@
 //! A [`NamespaceSlot`] is that coarser coordinate. Two steps that occupy the same
 //! slot collide in the catalog and must not coexist mid-migration.
 
+use crate::catalog::Catalog;
+use crate::catalog::constraint::Constraint;
 use crate::catalog::id::DbObjectId;
 
 /// A name-space coordinate that PostgreSQL enforces uniqueness on, coarser than
@@ -26,6 +28,8 @@ pub enum NamespaceSlot {
         table: String,
         name: String,
     },
+    /// A table has one primary key at a time, whatever it is called.
+    PrimaryKey { schema: String, table: String },
     /// `pg_type` namespace (per schema): standalone types and domains.
     Type { schema: String, name: String },
     /// `pg_proc` namespace, shared by functions and procedures. PostgreSQL keys
@@ -43,7 +47,9 @@ pub enum NamespaceSlot {
 /// slot for *all* constraints (including CHECK/FK, which have no backing index)
 /// is conservative: the worst case is a harmless extra drop-before-create edge
 /// that only materializes when some other step also claims that exact slot.
-pub fn namespace_slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
+///
+/// `catalog` is the one that has the object.
+pub fn namespace_slots(id: &DbObjectId, catalog: &Catalog) -> Vec<NamespaceSlot> {
     match id {
         DbObjectId::Table { schema, name }
         | DbObjectId::View { schema, name }
@@ -56,17 +62,27 @@ pub fn namespace_slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
             schema,
             table,
             name,
-        } => vec![
-            NamespaceSlot::Constraint {
-                schema: schema.clone(),
-                table: table.clone(),
-                name: name.clone(),
-            },
-            NamespaceSlot::Relation {
-                schema: schema.clone(),
-                name: name.clone(),
-            },
-        ],
+        } => {
+            let mut slots = vec![
+                NamespaceSlot::Constraint {
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    name: name.clone(),
+                },
+                NamespaceSlot::Relation {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                },
+            ];
+            let constraint = catalog.find_constraint(schema, table, name);
+            if constraint.is_some_and(Constraint::is_primary_key) {
+                slots.push(NamespaceSlot::PrimaryKey {
+                    schema: schema.clone(),
+                    table: table.clone(),
+                });
+            }
+            slots
+        }
         DbObjectId::Type { schema, name } | DbObjectId::Domain { schema, name } => {
             vec![NamespaceSlot::Type {
                 schema: schema.clone(),
@@ -109,13 +125,17 @@ pub fn namespace_slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
 mod tests {
     use super::*;
 
+    fn slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
+        namespace_slots(id, &Catalog::empty())
+    }
+
     #[test]
     fn table_and_index_share_relation_slot() {
-        let table = namespace_slots(&DbObjectId::Table {
+        let table = slots(&DbObjectId::Table {
             schema: "public".into(),
             name: "foo".into(),
         });
-        let index = namespace_slots(&DbObjectId::Index {
+        let index = slots(&DbObjectId::Index {
             schema: "public".into(),
             name: "foo".into(),
         });
@@ -131,7 +151,7 @@ mod tests {
 
     #[test]
     fn constraint_occupies_constraint_and_relation_slots() {
-        let slots = namespace_slots(&DbObjectId::Constraint {
+        let slots = slots(&DbObjectId::Constraint {
             schema: "public".into(),
             table: "orders".into(),
             name: "foo".into(),
@@ -154,12 +174,12 @@ mod tests {
 
     #[test]
     fn constraint_and_index_collide_on_relation_slot() {
-        let constraint = namespace_slots(&DbObjectId::Constraint {
+        let constraint = slots(&DbObjectId::Constraint {
             schema: "public".into(),
             table: "orders".into(),
             name: "foo".into(),
         });
-        let index = namespace_slots(&DbObjectId::Index {
+        let index = slots(&DbObjectId::Index {
             schema: "public".into(),
             name: "foo".into(),
         });
@@ -173,11 +193,11 @@ mod tests {
 
     #[test]
     fn type_and_domain_share_type_slot() {
-        let ty = namespace_slots(&DbObjectId::Type {
+        let ty = slots(&DbObjectId::Type {
             schema: "public".into(),
             name: "foo".into(),
         });
-        let domain = namespace_slots(&DbObjectId::Domain {
+        let domain = slots(&DbObjectId::Domain {
             schema: "public".into(),
             name: "foo".into(),
         });
@@ -186,12 +206,12 @@ mod tests {
 
     #[test]
     fn differing_names_do_not_collide() {
-        let a = namespace_slots(&DbObjectId::Constraint {
+        let a = slots(&DbObjectId::Constraint {
             schema: "public".into(),
             table: "orders".into(),
             name: "foo".into(),
         });
-        let b = namespace_slots(&DbObjectId::Index {
+        let b = slots(&DbObjectId::Index {
             schema: "public".into(),
             name: "bar".into(),
         });
@@ -201,19 +221,19 @@ mod tests {
     #[test]
     fn slotless_objects_return_empty() {
         assert!(
-            namespace_slots(&DbObjectId::Schema {
+            slots(&DbObjectId::Schema {
                 name: "public".into()
             })
             .is_empty()
         );
         assert!(
-            namespace_slots(&DbObjectId::Extension {
+            slots(&DbObjectId::Extension {
                 name: "citext".into()
             })
             .is_empty()
         );
         assert!(
-            namespace_slots(&DbObjectId::Aggregate {
+            slots(&DbObjectId::Aggregate {
                 schema: "public".into(),
                 name: "a".into(),
                 arguments: "integer".into()
@@ -224,12 +244,12 @@ mod tests {
 
     #[test]
     fn routine_overloads_share_a_slot() {
-        let func = namespace_slots(&DbObjectId::Function {
+        let func = slots(&DbObjectId::Function {
             schema: "public".into(),
             name: "foo".into(),
             arguments: "integer".into(),
         });
-        let proc = namespace_slots(&DbObjectId::Procedure {
+        let proc = slots(&DbObjectId::Procedure {
             schema: "public".into(),
             name: "foo".into(),
             arguments: "integer, boolean".into(),

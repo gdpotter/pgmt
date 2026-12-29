@@ -145,18 +145,12 @@ impl Effects {
         match step.operation_kind() {
             OperationKind::Create => Self {
                 requires: recorded_dependencies(&id, new),
-                provides: [object]
-                    .into_iter()
-                    .chain(inline_primary_key(&id, new))
-                    .collect(),
+                provides: BTreeSet::from([object]),
                 ..Self::default()
             },
             OperationKind::Drop => Self {
                 releases: recorded_dependencies(&id, old),
-                destroys: [object]
-                    .into_iter()
-                    .chain(inline_primary_key(&id, old))
-                    .collect(),
+                destroys: BTreeSet::from([object]),
                 ..Self::default()
             },
             OperationKind::Alter => {
@@ -222,6 +216,10 @@ struct AlteredTable<'a> {
 }
 
 impl AlteredTable<'_> {
+    fn is(&self, schema: &str, name: &str) -> bool {
+        matches!(&self.id, DbObjectId::Table { schema: s, name: n } if s == schema && n == name)
+    }
+
     fn column(&self, name: &str) -> AttrTarget {
         AttrTarget::column(self.id.clone(), name)
     }
@@ -288,27 +286,20 @@ impl AlteredTable<'_> {
                     .releases
                     .extend(uses(&self.id, Some(&part), self.old));
             }
-            // What depends on a key, such as a foreign key or a view grouping by
-            // it, is recorded as using its columns. So adding or dropping one
-            // changes them. A comment on the key names the constraint.
-            ColumnAction::AddPrimaryKey { constraint } => {
-                effects
-                    .provides
-                    .extend(constraint.key.columns.iter().map(|c| self.column(c)));
-                effects
-                    .provides
-                    .extend(inline_primary_key(&self.id, self.new));
-            }
-            ColumnAction::DropPrimaryKey { constraint } => {
-                effects
-                    .destroys
-                    .extend(constraint.key.columns.iter().map(|c| self.column(c)));
-                effects
-                    .destroys
-                    .extend(inline_primary_key(&self.id, self.old));
+            // PostgreSQL keeps the columns of a primary key NOT NULL, so one the
+            // plan drops goes first.
+            ColumnAction::DropNotNull { name } => {
+                for constraint in &self.old.constraints {
+                    if let ConstraintType::PrimaryKey { key } = &constraint.constraint_type
+                        && key.columns.contains(name)
+                        && self.is(&constraint.schema, &constraint.table_name)
+                    {
+                        let key = AttrTarget::object(constraint.id());
+                        effects.provides.insert(key);
+                    }
+                }
             }
             ColumnAction::SetNotNull { .. }
-            | ColumnAction::DropNotNull { .. }
             | ColumnAction::AddIdentity { .. }
             | ColumnAction::SetIdentityKind { .. }
             | ColumnAction::SetIdentityOptions { .. }
@@ -337,9 +328,8 @@ impl AlteredTable<'_> {
             else {
                 continue;
             };
-            let is = |schema: &str, name: &str| matches!(&self.id, DbObjectId::Table { schema: s, name: n } if s == schema && n == name);
-            let has_key = is(&constraint.schema, &constraint.table_name);
-            let is_referenced = is(referenced_schema, referenced_table);
+            let has_key = self.is(&constraint.schema, &constraint.table_name);
+            let is_referenced = self.is(referenced_schema, referenced_table);
             if !has_key && !is_referenced {
                 continue;
             }
@@ -368,20 +358,6 @@ fn uses(id: &DbObjectId, part: Option<&SubObject>, catalog: &Catalog) -> BTreeSe
         .filter(|d| d.part.as_ref() == part)
         .map(|d| d.on.clone())
         .collect()
-}
-
-/// A table's primary key, which is part of the table's own steps but is a
-/// constraint to anything that names it, such as a comment.
-fn inline_primary_key(id: &DbObjectId, catalog: &Catalog) -> Option<AttrTarget> {
-    let DbObjectId::Table { schema, name } = id else {
-        return None;
-    };
-    let key = catalog.find_table(schema, name)?.primary_key.as_ref()?;
-    Some(AttrTarget::object(DbObjectId::Constraint {
-        schema: schema.clone(),
-        table: name.clone(),
-        name: key.name.clone(),
-    }))
 }
 
 /// Whether `catalog`, whose objects are `ids`, has the target.
@@ -451,75 +427,7 @@ pub fn ordering_edges(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::constraint::Key;
-    use crate::catalog::dependency::Dependency;
-    use crate::catalog::table::PrimaryKey;
     use crate::catalog::target::SubObject;
-    use crate::diff::operations::{ConstraintIdentifier, ConstraintOperation};
-
-    fn key_step(action: fn(PrimaryKey) -> ColumnAction) -> MigrationStep {
-        MigrationStep::Table(TableOperation::Alter {
-            schema: "public".to_string(),
-            name: "parent".to_string(),
-            actions: vec![action(PrimaryKey {
-                name: "parent_pkey".to_string(),
-                key: Key {
-                    columns: vec!["id".to_string()],
-                    ..Default::default()
-                },
-                comment: None,
-            })],
-        })
-    }
-
-    /// A catalog in which the foreign key `child.fk` uses `parent.id`.
-    fn catalog_with_foreign_key() -> (Catalog, DbObjectId) {
-        let foreign_key = DbObjectId::Constraint {
-            schema: "public".to_string(),
-            table: "child".to_string(),
-            name: "fk".to_string(),
-        };
-        let mut catalog = Catalog::empty();
-        catalog.forward_deps.insert(
-            foreign_key.clone(),
-            vec![Dependency::on(AttrTarget::column(
-                DbObjectId::Table {
-                    schema: "public".to_string(),
-                    name: "parent".to_string(),
-                },
-                "id",
-            ))],
-        );
-        (catalog, foreign_key)
-    }
-
-    /// A foreign key is recorded as using the key's column, not the key.
-    #[test]
-    fn foreign_key_is_dropped_before_the_primary_key() {
-        let (old, _) = catalog_with_foreign_key();
-        let steps = [
-            key_step(|constraint| ColumnAction::DropPrimaryKey { constraint }),
-            MigrationStep::Constraint(ConstraintOperation::Drop(ConstraintIdentifier {
-                schema: "public".to_string(),
-                table_name: "child".to_string(),
-                name: "fk".to_string(),
-            })),
-        ];
-        assert_eq!(ordering_edges(&steps, &old, &Catalog::empty()), [(1, 0)]);
-    }
-
-    #[test]
-    fn primary_key_is_provided_to_what_uses_its_column() {
-        let (new, foreign_key) = catalog_with_foreign_key();
-        let add = key_step(|constraint| ColumnAction::AddPrimaryKey { constraint });
-        let provided = Effects::of(&add, &Catalog::empty(), &new, &new.object_ids()).provides;
-        let required = recorded_dependencies(&foreign_key, &new);
-        assert!(
-            required
-                .iter()
-                .all(|r| provided.iter().any(|p| p.overlaps(r)))
-        );
-    }
 
     /// Changing one column has nothing to do with another, but something that
     /// uses the whole table waits for both.

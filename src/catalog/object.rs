@@ -11,7 +11,7 @@ use crate::catalog::custom_type::CustomType;
 use crate::catalog::domain::Domain;
 use crate::catalog::extension::Extension;
 use crate::catalog::function::Function;
-use crate::catalog::id::{DbObjectId, DependsOn};
+use crate::catalog::id::DependsOn;
 use crate::catalog::index::Index;
 use crate::catalog::operator::Operator;
 use crate::catalog::policy::Policy;
@@ -78,8 +78,7 @@ impl CatalogObject for Table {
 
     fn sub_comments(&self) -> Vec<(AttrTarget, Option<String>)> {
         let id = self.id();
-        let mut subs: Vec<(AttrTarget, Option<String>)> = self
-            .columns
+        self.columns
             .iter()
             .map(|c| {
                 (
@@ -87,21 +86,7 @@ impl CatalogObject for Table {
                     c.comment.clone(),
                 )
             })
-            .collect();
-        // The primary-key comment is a CONSTRAINT comment carried on the table:
-        // PKs are not separate Constraint objects (see constraint.rs's fetch
-        // filter), so the table owns it.
-        if let Some(pk) = &self.primary_key {
-            subs.push((
-                AttrTarget::object(DbObjectId::Constraint {
-                    schema: self.schema.clone(),
-                    table: self.name.clone(),
-                    name: pk.name.clone(),
-                }),
-                pk.comment.clone(),
-            ));
-        }
-        subs
+            .collect()
     }
 }
 

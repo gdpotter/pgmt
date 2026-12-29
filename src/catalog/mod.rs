@@ -396,6 +396,17 @@ impl Catalog {
             .find(|i| i.schema == schema && i.name == name)
     }
 
+    pub fn find_constraint(
+        &self,
+        schema: &str,
+        table: &str,
+        name: &str,
+    ) -> Option<&constraint::Constraint> {
+        self.constraints
+            .iter()
+            .find(|c| c.schema == schema && c.table_name == table && c.name == name)
+    }
+
     pub fn find_domain(&self, schema: &str, name: &str) -> Option<&domain::Domain> {
         self.domains
             .iter()

@@ -45,7 +45,7 @@ pub fn dedup_preserving_order(dependencies: &mut Vec<Dependency>) {
 ///
 /// Each kind indexes the addresses its own OID-addressed state is resolved
 /// through, and a kind may register an object under more than one catalog table
-/// (a table and its primary-key constraint, a composite type and its backing
+/// (a table and its columns' defaults, a composite type and its backing
 /// relation). Merging them is what makes the addresses of a whole load
 /// resolvable in one lookup, rather than only within the kind that produced
 /// them.

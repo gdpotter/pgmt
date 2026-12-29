@@ -197,7 +197,6 @@ mod tests {
                     comment: None,
                 },
             ],
-            None,
             Some("User accounts".to_string()),
             vec![Dependency::on(DbObjectId::Schema {
                 name: "public".to_string(),

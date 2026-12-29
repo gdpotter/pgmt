@@ -412,3 +412,88 @@ async fn test_primary_key_moves_to_another_column() -> Result<()> {
     )
     .await
 }
+
+/// A primary key that a foreign key references, or that a view groups by, can be
+/// renamed or changed. Both are recreated, and what is on them is kept.
+#[tokio::test]
+async fn test_primary_key_in_use_is_changed() -> Result<()> {
+    let schema = |key: &str| {
+        [
+            format!("CREATE TABLE public.z_t (id int, name text, {key})"),
+            "CREATE TABLE public.a_child (parent int CONSTRAINT fk REFERENCES public.z_t)".into(),
+            "COMMENT ON CONSTRAINT fk ON public.a_child IS 'the parent'".into(),
+            "CREATE VIEW public.a_v AS SELECT id, name FROM public.z_t GROUP BY id".into(),
+            "GRANT SELECT ON public.a_v TO PUBLIC".into(),
+        ]
+    };
+    let old = schema("CONSTRAINT k PRIMARY KEY (id)");
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    for key in [
+        "CONSTRAINT k2 PRIMARY KEY (id)",
+        "CONSTRAINT k PRIMARY KEY (id) INCLUDE (name)",
+    ] {
+        let new = schema(key);
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        assert_applies_keeping_tables(&old, &new).await?;
+    }
+    Ok(())
+}
+
+/// The comment on a primary key that is changed is put on the new one.
+#[tokio::test]
+async fn test_changed_primary_key_keeps_its_comment() -> Result<()> {
+    const COMMENT: &str = "COMMENT ON CONSTRAINT k ON public.t IS 'the key'";
+    assert_applies_keeping_tables(
+        &[
+            "CREATE TABLE public.t (a int, b int, CONSTRAINT k PRIMARY KEY (a))",
+            COMMENT,
+        ],
+        &[
+            "CREATE TABLE public.t (a int, b int, CONSTRAINT k PRIMARY KEY (b))",
+            COMMENT,
+        ],
+    )
+    .await
+}
+
+/// The only statements are the tables' own: a table is created with its primary
+/// key, and dropped with its constraints.
+#[tokio::test]
+async fn test_table_is_created_and_dropped_with_its_constraints() -> Result<()> {
+    let old = [
+        "CREATE TABLE public.old_parent (id int CONSTRAINT k PRIMARY KEY, n int UNIQUE CHECK (n > 0))",
+        "CREATE TABLE public.old_child (parent int REFERENCES public.old_parent)",
+    ];
+    let new = ["CREATE TABLE public.new (id int PRIMARY KEY)"];
+    MigrationTestHelper::new()
+        .await
+        .run_migration_test(&[], &old, &new, |steps, _| {
+            let tables = steps.iter().map(|step| match step {
+                MigrationStep::Table(op) => Some(op.operation_kind()),
+                _ => None,
+            });
+            let tables: Vec<_> = tables.collect();
+            assert_eq!(tables.len(), 3, "{steps:?}");
+            assert!(tables.iter().all(Option::is_some), "{steps:?}");
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+/// A new table's primary key can have the name of an old table's. The old one
+/// has to go first.
+#[tokio::test]
+async fn test_primary_key_name_moves_to_another_table() -> Result<()> {
+    assert_applies_and_converges(
+        &[
+            "CREATE TABLE public.a (id int, CONSTRAINT k PRIMARY KEY (id))",
+            "CREATE TABLE public.b (id int NOT NULL)",
+        ],
+        &[
+            "CREATE TABLE public.a (id int NOT NULL)",
+            "CREATE TABLE public.b (id int, CONSTRAINT k PRIMARY KEY (id))",
+        ],
+    )
+    .await
+}

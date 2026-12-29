@@ -1,5 +1,5 @@
-//! The logical constraint: what a unique, foreign-key, check or exclusion
-//! constraint is once names are resolved and OIDs are gone.
+//! The logical constraint: what a primary key, or a unique, foreign-key, check or
+//! exclusion constraint is once names are resolved and OIDs are gone.
 //!
 //! Loading lives in `catalog::raw::constraint`.
 
@@ -60,6 +60,9 @@ pub struct ExclusionElement {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstraintType {
+    PrimaryKey {
+        key: Key,
+    },
     Unique {
         key: Key,
         nulls_not_distinct: bool,
@@ -112,6 +115,10 @@ impl Constraint {
             table: self.table_name.clone(),
             name: self.name.clone(),
         }
+    }
+
+    pub fn is_primary_key(&self) -> bool {
+        matches!(self.constraint_type, ConstraintType::PrimaryKey { .. })
     }
 }
 

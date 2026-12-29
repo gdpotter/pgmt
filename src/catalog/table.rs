@@ -5,7 +5,6 @@
 //! the name-based identities this module's structs carry.
 
 use super::collation::CollationRef;
-use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
 use super::sequence::SequenceSettings;
 use crate::catalog::dependency::Dependency;
@@ -104,13 +103,6 @@ impl IdentityKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrimaryKey {
-    pub name: String,
-    pub key: Key,
-    pub comment: Option<String>,
-}
-
 /// What `CREATE TABLE` sets besides the columns and constraints.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableSettings {
@@ -125,7 +117,6 @@ pub struct Table {
     pub schema: String,
     pub name: String,
     pub columns: Vec<Column>,
-    pub primary_key: Option<PrimaryKey>,
     pub settings: TableSettings,
     pub comment: Option<String>,
 
@@ -151,7 +142,6 @@ impl Table {
         schema: String,
         name: String,
         columns: Vec<Column>,
-        primary_key: Option<PrimaryKey>,
         comment: Option<String>,
         depends_on: Vec<Dependency>,
     ) -> Self {
@@ -159,7 +149,6 @@ impl Table {
             schema,
             name,
             columns,
-            primary_key,
             settings: TableSettings::default(),
             comment,
             rls_enabled: false,
@@ -176,293 +165,5 @@ impl DependsOn for Table {
 
     fn depends_on(&self) -> &[Dependency] {
         &self.depends_on
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog::constraint::Key;
-    use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
-    use crate::diff::tables::diff;
-
-    fn make_test_table(
-        schema: &str,
-        name: &str,
-        columns: Vec<(&str, &str, bool)>,
-        pk: Option<(&str, Vec<&str>)>,
-    ) -> Table {
-        let columns = columns
-            .into_iter()
-            .map(|(name, data_type, not_null)| Column {
-                name: name.to_string(),
-                data_type: data_type.to_string(),
-                default: None,
-                generated: None,
-                identity: None,
-                collation: None,
-                comment: None,
-                not_null,
-            })
-            .collect();
-
-        let primary_key = pk.map(|(name, cols)| PrimaryKey {
-            name: name.to_string(),
-            key: Key {
-                columns: cols.into_iter().map(|s| s.to_string()).collect(),
-                ..Default::default()
-            },
-            comment: None,
-        });
-
-        Table::new(
-            schema.to_string(),
-            name.to_string(),
-            columns,
-            primary_key,
-            None,
-            vec![Dependency::on(DbObjectId::Schema {
-                name: schema.to_string(),
-            })],
-        )
-    }
-
-    #[test]
-    fn test_create_table_with_primary_key() {
-        let table = make_test_table(
-            "public",
-            "users",
-            vec![
-                ("id", "serial", true),
-                ("name", "text", true),
-                ("email", "text", false),
-            ],
-            Some(("users_pkey", vec!["id"])),
-        );
-
-        let steps = diff(None, Some(&table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Create {
-                schema,
-                name: table_name,
-                columns,
-                primary_key,
-                ..
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(table_name, "users");
-                assert_eq!(columns.len(), 3);
-
-                assert!(primary_key.is_some());
-                let pk = primary_key.as_ref().unwrap();
-                assert_eq!(pk.name, "users_pkey");
-                assert_eq!(pk.key.columns, vec!["id"]);
-            }
-            _ => panic!("Expected CreateTable step"),
-        }
-    }
-
-    #[test]
-    fn test_create_table_without_primary_key() {
-        let table = make_test_table(
-            "public",
-            "logs",
-            vec![("timestamp", "timestamp", true), ("message", "text", false)],
-            None,
-        );
-
-        let steps = diff(None, Some(&table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Create {
-                schema,
-                name: table_name,
-                columns,
-                primary_key,
-                ..
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(table_name, "logs");
-                assert_eq!(columns.len(), 2);
-                assert!(primary_key.is_none());
-            }
-            _ => panic!("Expected CreateTable step"),
-        }
-    }
-
-    #[test]
-    fn test_add_primary_key() {
-        let old_table = make_test_table(
-            "public",
-            "users",
-            vec![("id", "serial", true), ("name", "text", true)],
-            None,
-        );
-
-        let new_table = make_test_table(
-            "public",
-            "users",
-            vec![("id", "serial", true), ("name", "text", true)],
-            Some(("users_pkey", vec!["id"])),
-        );
-
-        let steps = diff(Some(&old_table), Some(&new_table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Alter {
-                schema,
-                name,
-                actions,
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(name, "users");
-                assert_eq!(actions.len(), 1);
-
-                match &actions[0] {
-                    ColumnAction::AddPrimaryKey { constraint } => {
-                        assert_eq!(constraint.name, "users_pkey");
-                        assert_eq!(constraint.key.columns, vec!["id"]);
-                    }
-                    _ => panic!("Expected AddPrimaryKey action"),
-                }
-            }
-            _ => panic!("Expected AlterTable step"),
-        }
-    }
-
-    #[test]
-    fn test_drop_primary_key() {
-        let old_table = make_test_table(
-            "public",
-            "users",
-            vec![("id", "serial", true), ("name", "text", true)],
-            Some(("users_pkey", vec!["id"])),
-        );
-
-        let new_table = make_test_table(
-            "public",
-            "users",
-            vec![("id", "serial", true), ("name", "text", true)],
-            None,
-        );
-
-        let steps = diff(Some(&old_table), Some(&new_table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Alter {
-                schema,
-                name,
-                actions,
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(name, "users");
-                assert_eq!(actions.len(), 1);
-
-                match &actions[0] {
-                    ColumnAction::DropPrimaryKey { constraint } => {
-                        assert_eq!(constraint.name, "users_pkey");
-                    }
-                    _ => panic!("Expected DropPrimaryKey action"),
-                }
-            }
-            _ => panic!("Expected AlterTable step"),
-        }
-    }
-
-    #[test]
-    fn test_change_primary_key() {
-        let old_table = make_test_table(
-            "public",
-            "users",
-            vec![
-                ("id", "serial", true),
-                ("name", "text", true),
-                ("email", "text", true),
-            ],
-            Some(("users_pkey", vec!["id"])),
-        );
-
-        let new_table = make_test_table(
-            "public",
-            "users",
-            vec![
-                ("id", "serial", true),
-                ("name", "text", true),
-                ("email", "text", true),
-            ],
-            Some(("users_email_pkey", vec!["email"])),
-        );
-
-        let steps = diff(Some(&old_table), Some(&new_table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Alter {
-                schema,
-                name,
-                actions,
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(name, "users");
-                assert_eq!(actions.len(), 2);
-
-                match &actions[0] {
-                    ColumnAction::DropPrimaryKey { constraint } => {
-                        assert_eq!(constraint.name, "users_pkey");
-                    }
-                    _ => panic!("Expected DropPrimaryKey action first"),
-                }
-
-                match &actions[1] {
-                    ColumnAction::AddPrimaryKey { constraint } => {
-                        assert_eq!(constraint.name, "users_email_pkey");
-                        assert_eq!(constraint.key.columns, vec!["email"]);
-                    }
-                    _ => panic!("Expected AddPrimaryKey action second"),
-                }
-            }
-            _ => panic!("Expected AlterTable step"),
-        }
-    }
-
-    #[test]
-    fn test_compound_primary_key() {
-        let table = make_test_table(
-            "public",
-            "order_items",
-            vec![
-                ("order_id", "integer", true),
-                ("product_id", "integer", true),
-                ("quantity", "integer", true),
-            ],
-            Some(("order_items_pkey", vec!["order_id", "product_id"])),
-        );
-
-        let steps = diff(None, Some(&table));
-
-        assert_eq!(steps.len(), 1);
-        match &steps[0] {
-            MigrationStep::Table(TableOperation::Create {
-                schema,
-                name: table_name,
-                columns: _,
-                primary_key,
-                ..
-            }) => {
-                assert_eq!(schema, "public");
-                assert_eq!(table_name, "order_items");
-
-                assert!(primary_key.is_some());
-                let pk = primary_key.as_ref().unwrap();
-                assert_eq!(pk.name, "order_items_pkey");
-                assert_eq!(pk.key.columns, vec!["order_id", "product_id"]);
-            }
-            _ => panic!("Expected CreateTable step"),
-        }
     }
 }

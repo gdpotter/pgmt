@@ -39,7 +39,6 @@ fn test_schema_generator_basic() {
                 comment: None,
             },
         ],
-        None,   // primary_key
         None,   // comment
         vec![], // depends_on
     );
@@ -86,7 +85,6 @@ fn test_file_organization_by_object_type() {
             collation: None,
             comment: None,
         }],
-        None,   // primary_key
         None,   // comment
         vec![], // depends_on
     );
@@ -165,7 +163,6 @@ fn test_config_filtering() {
             collation: None,
             comment: None,
         }],
-        None,   // primary_key
         None,   // comment
         vec![], // depends_on
     );
@@ -210,7 +207,6 @@ fn test_no_self_referential_dependencies() {
             collation: None,
             comment: None,
         }],
-        None,   // primary_key
         None,   // comment
         vec![], // depends_on
     );
@@ -326,7 +322,6 @@ fn test_gist_index_rendering() {
             },
         ],
         None,
-        None,
         vec![],
     );
 
@@ -409,7 +404,6 @@ fn test_detailed_config_variations() {
             collation: None,
             comment: Some("Primary key".to_string()),
         }],
-        None,
         Some("Test table comment".to_string()),
         vec![],
     );

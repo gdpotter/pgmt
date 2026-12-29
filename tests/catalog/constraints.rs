@@ -43,6 +43,50 @@ async fn test_fetch_unique_constraint() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_fetch_primary_key() -> Result<()> {
+    with_test_db(async |db| {
+        db.execute(
+            "CREATE TABLE order_items (
+                order_id INTEGER,
+                product_id INTEGER,
+                quantity INTEGER NOT NULL,
+                PRIMARY KEY (product_id, order_id)
+            )",
+        )
+        .await;
+        db.execute("COMMENT ON CONSTRAINT order_items_pkey ON order_items IS 'One row a product'")
+            .await;
+
+        let constraints = fetch(&mut *db.conn().await).await.unwrap();
+        assert_eq!(constraints.len(), 1);
+        let constraint = &constraints[0];
+        assert_eq!(constraint.name, "order_items_pkey");
+        assert_eq!(constraint.comment.as_deref(), Some("One row a product"));
+        let ConstraintType::PrimaryKey { key } = &constraint.constraint_type else {
+            panic!("Expected a primary key");
+        };
+        assert_eq!(key.columns, ["product_id", "order_id"]);
+
+        let table = DbObjectId::Table {
+            schema: "public".to_string(),
+            name: "order_items".to_string(),
+        };
+        let mut used = uses(&constraint.depends_on);
+        used.sort();
+        assert_eq!(
+            used,
+            [
+                AttrTarget::object(table.clone()),
+                AttrTarget::column(table.clone(), "order_id"),
+                AttrTarget::column(table, "product_id"),
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn test_fetch_foreign_key_constraint() -> Result<()> {
     with_test_db(async |db| {
         db.execute("CREATE TABLE users (id SERIAL PRIMARY KEY, name VARCHAR(100))")
@@ -209,7 +253,7 @@ async fn test_fetch_multiple_column_constraints() -> Result<()> {
         .await;
 
         let constraints = fetch(&mut *db.conn().await).await.unwrap();
-        assert_eq!(constraints.len(), 1); // Only UNIQUE (PRIMARY KEY handled by table catalog)
+        assert_eq!(constraints.len(), 2);
 
         // Find the unique constraint
         let unique_constraint = constraints
@@ -258,6 +302,11 @@ async fn test_fetch_constraint_dependencies() -> Result<()> {
                 AttrTarget::column(table("orders"), "user_id"),
                 table("users").into(),
                 AttrTarget::column(table("users"), "id"),
+                AttrTarget::object(DbObjectId::Constraint {
+                    schema: "public".to_string(),
+                    table: "users".to_string(),
+                    name: "users_pkey".to_string(),
+                }),
             ])
         );
 
@@ -266,10 +315,8 @@ async fn test_fetch_constraint_dependencies() -> Result<()> {
     .await
 }
 
-/// A foreign key to columns other than the primary key needs the unique key
-/// on them to exist first. When that key is a unique constraint or a
-/// standalone unique index, it is an object of its own, and the foreign key
-/// depends on it, not only on the referenced table.
+/// A foreign key needs the unique key on the columns it references to exist
+/// first, whether that is a constraint or an index on its own.
 #[tokio::test]
 async fn test_fetch_foreign_key_depends_on_referenced_unique_key() -> Result<()> {
     with_test_db(async |db| {

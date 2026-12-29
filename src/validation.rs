@@ -456,7 +456,6 @@ mod tests {
             name.to_string(),
             columns,
             None,
-            None,
             vec![Dependency::on(DbObjectId::Schema {
                 name: schema.to_string(),
             })],

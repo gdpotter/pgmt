@@ -159,7 +159,7 @@ impl Excluded {
 ///
 /// The accounting covers object rows: every raw row that could have become an
 /// object is either converted or listed with its reason. Rows derived from an
-/// object row — a table's columns, its primary key — are not listed separately;
+/// object row — a table's columns, an enum's labels — are not listed separately;
 /// they are carried by the object they belong to. Dependency edges are outside
 /// the accounting entirely: an edge whose referent cannot be named (an
 /// unresolvable namespace, a system schema, an opclass with no logical identity)

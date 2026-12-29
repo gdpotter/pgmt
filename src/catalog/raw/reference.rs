@@ -49,11 +49,11 @@ pub struct RawReference {
     pub relation_name: Option<String>,
     /// The referenced column, when the edge addresses one (`refobjsubid > 0`).
     pub relation_column: Option<String>,
-    /// The constraint the referenced relation is the index of, with its `contype`
-    /// and its table.
-    pub index_contype: Option<String>,
-    pub index_constraint: Option<String>,
-    pub index_table: Option<String>,
+    /// Referenced table constraint (`pg_constraint`), or the one the referenced
+    /// relation is the index of.
+    pub constraint_namespace: Option<Oid>,
+    pub constraint_table: Option<String>,
+    pub constraint_name: Option<String>,
 
     /// Referenced routine (`pg_proc`).
     pub routine_kind: Option<String>,
@@ -160,11 +160,11 @@ impl RawReference {
             Class::PgProc => self.routine(shared),
             Class::PgOperator => self.operator(shared),
             Class::PgCollation => self.collation(shared),
+            Class::PgConstraint => self.constraint(shared),
             // A definition doesn't refer to these, or, for an operator class, only
             // to a built-in or an extension's.
             Class::PgAttrdef
             | Class::PgCast
-            | Class::PgConstraint
             | Class::PgExtension
             | Class::PgNamespace
             | Class::PgOpclass
@@ -184,7 +184,8 @@ impl RawReference {
             return Vec::new();
         };
         if matches!(relkind, "i" | "I") {
-            return self.index(schema, name).into_iter().collect();
+            let index = DbObjectId::Index { schema, name };
+            return vec![AttrTarget::object(self.constraint(shared).unwrap_or(index))];
         }
         let Some(relation) = relation_id(relkind, schema, name) else {
             return Vec::new();
@@ -204,19 +205,12 @@ impl RawReference {
             .collect()
     }
 
-    /// The index, or the constraint it implements. A primary key is part of its
-    /// table, which has an edge of its own.
-    fn index(&self, schema: String, name: String) -> Option<AttrTarget> {
-        let id = match (self.index_contype.as_deref(), &self.index_constraint) {
-            (Some("p"), _) => return None,
-            (Some(_), Some(constraint)) => DbObjectId::Constraint {
-                schema,
-                table: self.index_table.clone()?,
-                name: constraint.clone(),
-            },
-            _ => DbObjectId::Index { schema, name },
-        };
-        Some(AttrTarget::object(id))
+    fn constraint(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
+        Some(DbObjectId::Constraint {
+            schema: user_schema(shared, self.constraint_namespace)?,
+            table: self.constraint_table.clone()?,
+            name: self.constraint_name.clone()?,
+        })
     }
 
     fn routine(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
@@ -298,9 +292,9 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
             rel.relnamespace AS "relation_namespace?",
             rel.relname::text AS "relation_name?",
             att.attname::text AS "relation_column?",
-            key.contype::text AS "index_contype?",
-            key.conname::text AS "index_constraint?",
-            key_table.relname::text AS "index_table?",
+            con_table.relnamespace AS "constraint_namespace?",
+            con_table.relname::text AS "constraint_table?",
+            COALESCE(con.conname, key.conname)::text AS "constraint_name?",
 
             p.prokind::text AS "routine_kind?",
             p.pronamespace AS "routine_namespace?",
@@ -328,7 +322,9 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
           ON att.attrelid = rel.oid AND att.attnum = d.refobjsubid AND d.refobjsubid > 0
         LEFT JOIN pg_constraint key
           ON rel.relkind IN ('i', 'I') AND key.conindid = rel.oid AND key.contype IN ('p', 'u', 'x')
-        LEFT JOIN pg_class key_table ON key_table.oid = key.conrelid
+        LEFT JOIN pg_constraint con
+          ON d.refclassid = 'pg_constraint'::regclass AND con.oid = d.refobjid
+        LEFT JOIN pg_class con_table ON con_table.oid = COALESCE(con.conrelid, key.conrelid)
         LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
         LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
         LEFT JOIN pg_collation coll
@@ -362,9 +358,9 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
                 relation_namespace: row.relation_namespace,
                 relation_name: row.relation_name,
                 relation_column: row.relation_column,
-                index_contype: row.index_contype,
-                index_constraint: row.index_constraint,
-                index_table: row.index_table,
+                constraint_namespace: row.constraint_namespace,
+                constraint_table: row.constraint_table,
+                constraint_name: row.constraint_name,
                 routine_kind: row.routine_kind,
                 routine_namespace: row.routine_namespace,
                 routine_name: row.routine_name,
