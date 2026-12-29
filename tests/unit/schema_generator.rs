@@ -1,6 +1,7 @@
 use pgmt::catalog::Catalog;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::table::{Column, Table};
+use pgmt::catalog::target::AttrTarget;
 use pgmt::catalog::view::View;
 use pgmt::schema_generator::{SchemaGenerator, SchemaGeneratorConfig};
 use std::collections::BTreeMap;
@@ -103,20 +104,20 @@ fn test_file_organization_by_object_type() {
         columns: vec![], // Empty for test
         comment: None,
         options: Default::default(),
-        depends_on: vec![DbObjectId::Table {
+        depends_on: vec![AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "products".to_string(),
-        }],
+        })],
     };
 
     // Build forward dependencies for the view
     let mut forward_deps = BTreeMap::new();
     forward_deps.insert(
         view.id(),
-        vec![DbObjectId::Table {
+        vec![AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "products".to_string(),
-        }],
+        })],
     );
 
     let catalog = Catalog {
@@ -247,20 +248,20 @@ fn test_no_self_referential_dependencies() {
         tablespace: None,
         storage_parameters: vec![],
         comment: None,
-        depends_on: vec![DbObjectId::Table {
+        depends_on: vec![AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "users".to_string(),
-        }],
+        })],
     };
 
     // Set up forward dependencies: index depends on table
     let mut forward_deps = BTreeMap::new();
     forward_deps.insert(
         index.id(),
-        vec![DbObjectId::Table {
+        vec![AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "users".to_string(),
-        }],
+        })],
     );
 
     let catalog = Catalog {
@@ -368,10 +369,10 @@ fn test_gist_index_rendering() {
         tablespace: None,
         storage_parameters: vec![],
         comment: None,
-        depends_on: vec![DbObjectId::Table {
+        depends_on: vec![AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "customers".to_string(),
-        }],
+        })],
     };
 
     let catalog = Catalog {

@@ -81,12 +81,12 @@ pub fn still_in_use(steps: &[MigrationStep], old: &Catalog, new: &Catalog) -> Ve
 
 fn all_uses(catalog: &Catalog) -> Vec<Use> {
     let mut uses = Vec::new();
-    let mut add = |by: &DbObjectId, part: Part, dependencies: &[DbObjectId]| {
+    let mut add = |by: &DbObjectId, part: Part, dependencies: &[AttrTarget]| {
         uses.extend(dependencies.iter().map(|dependency| Use {
             by: by.clone(),
             on: relation_of(by, catalog),
             part: part.clone(),
-            used: target(dependency, catalog),
+            used: dependency.clone(),
         }));
     };
     for object in catalog.objects() {
@@ -225,18 +225,6 @@ fn goes_along(u: &Use, dropped: &AttrTarget) -> bool {
         DbObjectId::Index { .. } | DbObjectId::Constraint { .. }
     );
     u.on.as_ref() == Some(&dropped.object) && (dropped.sub.is_none() || rebuilt)
-}
-
-/// The object or column a dependency is on.
-fn target(dependency: &DbObjectId, catalog: &Catalog) -> AttrTarget {
-    match dependency {
-        DbObjectId::Column {
-            schema,
-            table,
-            column,
-        } => AttrTarget::column(relation(schema, table, catalog), column),
-        _ => AttrTarget::object(dependency.clone()),
-    }
 }
 
 /// The table or view an object is part of. A sequence is part of the one whose

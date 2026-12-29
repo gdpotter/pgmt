@@ -4,6 +4,7 @@ use anyhow::Result;
 use pgmt::catalog::cast::Cast;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::cast as raw_cast;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Cast>> {
@@ -56,22 +57,23 @@ async fn test_fetch_cast_dependencies() {
 
         // Both the source and target types and the implementing function.
         assert!(
-            deps.contains(&DbObjectId::Type {
+            deps.contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
                 name: "celsius".to_string()
-            }),
+            })),
             "deps: {deps:?}"
         );
         assert!(
-            deps.contains(&DbObjectId::Type {
+            deps.contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
                 name: "fahrenheit".to_string()
-            }),
+            })),
             "deps: {deps:?}"
         );
         assert!(
-            deps.iter()
-                .any(|d| matches!(d, DbObjectId::Function { name, .. } if name == "c_to_f")),
+            deps.iter().any(
+                |d| matches!(&d.object, DbObjectId::Function { name, .. } if name == "c_to_f")
+            ),
             "deps: {deps:?}"
         );
     })
@@ -120,14 +122,14 @@ async fn test_fetch_io_cast() {
         );
         // No function dependency for an I/O cast; only the source type.
         let deps = cast.depends_on();
-        assert!(deps.contains(&DbObjectId::Type {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "celsius".to_string()
-        }));
+        })));
         assert!(
             !deps
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Function { .. })),
+                .any(|d| matches!(&d.object, DbObjectId::Function { .. })),
             "I/O cast must have no function dependency: {deps:?}"
         );
     })
@@ -185,7 +187,7 @@ async fn test_cast_function_routing_orders_cast_before_view() {
             .get(&view_id)
             .expect("view should be in the dependency graph");
         assert!(
-            view_deps.contains(&cast_id),
+            view_deps.contains(&cast_id.into()),
             "routing should make the view depend on the cast: {view_deps:?}"
         );
     })
@@ -219,7 +221,7 @@ async fn test_cast_function_routing_over_connects_direct_caller() {
             .get(&view_id)
             .expect("view should be in the dependency graph");
         assert!(
-            view_deps.contains(&cast_id),
+            view_deps.contains(&cast_id.into()),
             "routing over-connects: a direct function caller also depends on the cast: {view_deps:?}"
         );
     })
@@ -259,13 +261,13 @@ async fn test_view_using_cast_records_function_not_cast() {
             !view
                 .depends_on
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Cast { .. })),
+                .any(|d| matches!(&d.object, DbObjectId::Cast { .. })),
             "PostgreSQL records no view->cast edge: {:?}",
             view.depends_on
         );
         assert!(
             view.depends_on.iter().any(
-                |d| matches!(d, DbObjectId::Function { name, .. } if name == "money_to_bigint")
+                |d| matches!(&d.object, DbObjectId::Function { name, .. } if name == "money_to_bigint")
             ),
             "the view should depend on the cast function instead: {:?}",
             view.depends_on

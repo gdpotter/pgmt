@@ -1,3 +1,4 @@
+use super::target::AttrTarget;
 use serde::Serialize;
 use std::fmt;
 
@@ -95,13 +96,6 @@ pub enum DbObjectId {
     Cast {
         source: String,
         target: String,
-    },
-    /// Column-level dependency for BEGIN ATOMIC functions (PostgreSQL 14+)
-    /// and other objects that have pg_depend entries with refobjsubid > 0
-    Column {
-        schema: String,
-        table: String,
-        column: String,
     },
 }
 
@@ -219,11 +213,6 @@ impl DbObjectId {
                 schema,
                 table,
                 name,
-            }
-            | Self::Column {
-                schema,
-                table,
-                column: name,
             } => ObjectName::OnTable {
                 schema,
                 table,
@@ -291,7 +280,6 @@ impl DbObjectId {
             DbObjectId::Aggregate { .. } => "aggregate",
             DbObjectId::Operator { .. } => "operator",
             DbObjectId::Cast { .. } => "cast",
-            DbObjectId::Column { .. } => "column",
             DbObjectId::Comment { .. } => "comment",
         }
     }
@@ -323,7 +311,7 @@ pub fn plural_kind(kind: &str) -> String {
 
 pub trait DependsOn {
     fn id(&self) -> DbObjectId;
-    fn depends_on(&self) -> &[DbObjectId];
+    fn depends_on(&self) -> &[AttrTarget];
 }
 
 #[cfg(test)]
@@ -388,17 +376,6 @@ mod tests {
             }
             .schema(),
             Some("test")
-        );
-
-        // Column returns its schema
-        assert_eq!(
-            DbObjectId::Column {
-                schema: "app".to_string(),
-                table: "users".to_string(),
-                column: "email".to_string()
-            }
-            .schema(),
-            Some("app")
         );
     }
 
@@ -527,15 +504,6 @@ mod tests {
             }
             .to_string(),
             "aggregate public.array_agg(integer)"
-        );
-        assert_eq!(
-            DbObjectId::Column {
-                schema: "public".into(),
-                table: "users".into(),
-                column: "email".into()
-            }
-            .to_string(),
-            "column public.users.email"
         );
     }
 }

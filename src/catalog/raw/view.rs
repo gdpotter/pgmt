@@ -5,6 +5,7 @@
 //! `pg_get_viewdef` for the view body and `format_type` for a column's rendered
 //! type.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result, anyhow, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -216,7 +217,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
         entry.view.depends_on = [Class::PgRewrite, Class::PgClass]
             .into_iter()
             .flat_map(|class| shared.references(class, entry.oid))
-            .filter(|dep| *dep != view_id)
+            .filter(|dep| dep.object != view_id)
             .collect();
         // A view body references the same object once per column it uses.
         dedup_preserving_order(&mut entry.view.depends_on);
@@ -226,9 +227,12 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
         // never order anything. Recording it, as most converters do, is
         // equally correct.
         if entry.view.schema != "public" {
-            entry.view.depends_on.push(DbObjectId::Schema {
-                name: entry.view.schema.clone(),
-            });
+            entry
+                .view
+                .depends_on
+                .push(AttrTarget::object(DbObjectId::Schema {
+                    name: entry.view.schema.clone(),
+                }));
         }
     }
 

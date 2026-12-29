@@ -22,6 +22,7 @@ use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::function::{Function, FunctionKind, FunctionParam};
 use crate::catalog::id::DbObjectId;
+use crate::catalog::target::AttrTarget;
 use crate::render::quote_ident;
 
 /// One `pg_proc` row of `prokind` function or procedure, before names are
@@ -231,17 +232,21 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
         // The signature's own dependencies: the schema, each parameter type and
         // the return type. What the body references is added from `pg_depend`
         // below.
-        let mut depends_on = vec![DbObjectId::Schema {
+        let mut depends_on = vec![AttrTarget::object(DbObjectId::Schema {
             name: schema.to_string(),
-        }];
+        })];
         if let Some(params) = converted_parameters {
-            depends_on.extend(params.iter().filter_map(|p| p.dependency.clone()));
+            depends_on.extend(
+                params
+                    .iter()
+                    .filter_map(|p| p.dependency.clone().map(AttrTarget::object)),
+            );
         }
         if let Some(dep) = shared
             .resolve_type(row.return_type_oid)
             .and_then(|t| t.dependency())
         {
-            depends_on.push(dep);
+            depends_on.push(dep.into());
         }
 
         converted.objects.push((
@@ -284,7 +289,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
             shared
                 .references(Class::PgProc, *oid)
                 .into_iter()
-                .filter(|dep| *dep != function_id),
+                .filter(|dep| dep.object != function_id),
         );
         // A `BEGIN ATOMIC` body records a referent once per column it reads, and
         // a signature can name one type in several parameters.

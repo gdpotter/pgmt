@@ -6,6 +6,7 @@
 //! reconstruction from `pg_attribute` recovers one), and `pg_get_expr` for a
 //! partial index's predicate.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -211,10 +212,10 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
                 tablespace: row.tablespace.clone(),
                 storage_parameters: storage_parameters(&row.reloptions),
                 comment: None,
-                depends_on: vec![DbObjectId::Table {
+                depends_on: vec![AttrTarget::object(DbObjectId::Table {
                     schema: table_schema.to_string(),
                     name: row.table_name.clone(),
-                }],
+                })],
             },
         ));
     }
@@ -248,7 +249,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
         if let Some(collation) = &column.collation
             && !is_system_schema(&collation.schema)
         {
-            index.depends_on.push(collation.id());
+            index.depends_on.push(collation.id().into());
         }
         index.columns.push(column);
     }

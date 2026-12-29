@@ -109,7 +109,7 @@ impl Effects {
         };
         let before = old.find_domain(schema, name);
         let after = new.find_domain(schema, name);
-        let check = |domain: Option<&Domain>, name: &str| -> Vec<DbObjectId> {
+        let check = |domain: Option<&Domain>, name: &str| -> Vec<AttrTarget> {
             domain
                 .into_iter()
                 .flat_map(|d| &d.check_constraints)
@@ -117,9 +117,9 @@ impl Effects {
                 .flat_map(|c| c.depends_on.iter().cloned())
                 .collect()
         };
-        let set = |dependencies: &[DbObjectId]| {
+        let set = |dependencies: &[AttrTarget]| {
             let known = after.map_or(&[][..], |d| &d.depends_on);
-            let mut requires = targets(dependencies, new);
+            let mut requires: BTreeSet<AttrTarget> = dependencies.iter().cloned().collect();
             requires.extend(unattributed_dependencies(&id, known, new));
             Self {
                 requires,
@@ -127,8 +127,8 @@ impl Effects {
                 ..Self::default()
             }
         };
-        let take_away = |dependencies: &[DbObjectId]| Self {
-            releases: targets(dependencies, old),
+        let take_away = |dependencies: &[AttrTarget]| Self {
+            releases: dependencies.iter().cloned().collect(),
             ..Self::default()
         };
         match op {
@@ -278,37 +278,29 @@ impl<'a> AlteredTable<'a> {
         match action {
             ColumnAction::Add { column } => {
                 effects.provides.insert(self.column(&column.name));
+                effects.requires.extend(column.depends_on.iter().cloned());
                 effects
                     .requires
-                    .extend(targets(&column.depends_on, self.new));
-                effects
-                    .requires
-                    .extend(targets(&column.expression_depends_on, self.new));
+                    .extend(column.expression_depends_on.iter().cloned());
                 effects.requires.extend(self.unattributed_dependencies());
             }
             ColumnAction::Drop { name } => {
                 effects.destroys.insert(self.column(name));
                 if let Some(column) = self.old_column(name) {
+                    effects.releases.extend(column.depends_on.iter().cloned());
                     effects
                         .releases
-                        .extend(targets(&column.depends_on, self.old));
-                    effects
-                        .releases
-                        .extend(targets(&column.expression_depends_on, self.old));
+                        .extend(column.expression_depends_on.iter().cloned());
                 }
             }
             ColumnAction::AlterType { name, .. } => {
                 effects.destroys.insert(self.column(name));
                 effects.provides.insert(self.column(name));
-                let new = self
-                    .new_column(name)
-                    .map(|c| targets(&c.depends_on, self.new))
-                    .unwrap_or_default();
-                if let Some(column) = self.old_column(name) {
-                    let old = targets(&column.depends_on, self.old);
-                    effects.releases.extend(old.difference(&new).cloned());
-                }
-                effects.requires.extend(new);
+                let new = self.new_column(name).map_or(&[][..], |c| &c.depends_on);
+                let old = self.old_column(name).map_or(&[][..], |c| &c.depends_on);
+                let released = old.iter().filter(|dependency| !new.contains(dependency));
+                effects.releases.extend(released.cloned());
+                effects.requires.extend(new.iter().cloned());
                 effects.requires.extend(self.unattributed_dependencies());
             }
             // Releases nothing: when the plan drops something the old default
@@ -317,7 +309,7 @@ impl<'a> AlteredTable<'a> {
                 if let Some(column) = self.new_column(name) {
                     effects
                         .requires
-                        .extend(targets(&column.expression_depends_on, self.new));
+                        .extend(column.expression_depends_on.iter().cloned());
                 }
                 effects.requires.extend(self.unattributed_dependencies());
             }
@@ -325,7 +317,7 @@ impl<'a> AlteredTable<'a> {
                 if let Some(column) = self.old_column(name) {
                     effects
                         .releases
-                        .extend(targets(&column.expression_depends_on, self.old));
+                        .extend(column.expression_depends_on.iter().cloned());
                 }
             }
             // What depends on a key, such as a foreign key or a view grouping by
@@ -393,38 +385,9 @@ impl<'a> AlteredTable<'a> {
     }
 }
 
-/// What a recorded dependency points at. A column's owner is a table or a view,
-/// which the recorded id doesn't say.
-fn target(dependency: &DbObjectId, catalog: &Catalog) -> AttrTarget {
-    let DbObjectId::Column {
-        schema,
-        table,
-        column,
-    } = dependency
-    else {
-        return AttrTarget::object(dependency.clone());
-    };
-    let (schema, name) = (schema.clone(), table.clone());
-    let owner = if catalog.find_view(&schema, &name).is_some() {
-        DbObjectId::View { schema, name }
-    } else {
-        DbObjectId::Table { schema, name }
-    };
-    AttrTarget::column(owner, column)
-}
-
-fn targets<'a>(
-    dependencies: impl IntoIterator<Item = &'a DbObjectId>,
-    catalog: &Catalog,
-) -> BTreeSet<AttrTarget> {
-    dependencies
-        .into_iter()
-        .map(|dependency| target(dependency, catalog))
-        .collect()
-}
-
 fn recorded_dependencies(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTarget> {
-    targets(catalog.forward_deps.get(id).into_iter().flatten(), catalog)
+    let recorded = catalog.forward_deps.get(id).into_iter().flatten();
+    recorded.cloned().collect()
 }
 
 /// Dependencies recorded for an object that aren't among those `known` to come
@@ -432,12 +395,15 @@ fn recorded_dependencies(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTar
 /// something to the object may be what needs them.
 fn unattributed_dependencies<'a>(
     id: &DbObjectId,
-    known: impl IntoIterator<Item = &'a DbObjectId>,
+    known: impl IntoIterator<Item = &'a AttrTarget>,
     catalog: &Catalog,
 ) -> BTreeSet<AttrTarget> {
-    let known: BTreeSet<&DbObjectId> = known.into_iter().collect();
+    let known: BTreeSet<&AttrTarget> = known.into_iter().collect();
     let recorded = catalog.forward_deps.get(id).into_iter().flatten();
-    targets(recorded.filter(|dep| !known.contains(dep)), catalog)
+    recorded
+        .filter(|dep| !known.contains(dep))
+        .cloned()
+        .collect()
 }
 
 /// A table's primary key, which is part of the table's own steps but is a
@@ -523,6 +489,7 @@ mod tests {
     use super::*;
     use crate::catalog::constraint::Key;
     use crate::catalog::table::PrimaryKey;
+    use crate::catalog::target::SubObject;
     use crate::diff::operations::{ConstraintIdentifier, ConstraintOperation};
 
     fn key_step(action: fn(PrimaryKey) -> ColumnAction) -> MigrationStep {
@@ -550,11 +517,13 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog.forward_deps.insert(
             foreign_key.clone(),
-            vec![DbObjectId::Column {
-                schema: "public".to_string(),
-                table: "parent".to_string(),
-                column: "id".to_string(),
-            }],
+            vec![AttrTarget::column(
+                DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "parent".to_string(),
+                },
+                "id",
+            )],
         );
         (catalog, foreign_key)
     }
@@ -600,5 +569,12 @@ mod tests {
         let whole = AttrTarget::object(table);
         assert!(a.overlaps(&whole) && whole.overlaps(&a));
         assert!(!a.overlaps(&b));
+
+        let default = |column: &str| {
+            let column = column.to_string();
+            AttrTarget::part(whole.object.clone(), SubObject::ColumnDefault { column })
+        };
+        assert!(default("a").overlaps(&a) && whole.overlaps(&default("a")));
+        assert!(!default("a").overlaps(&b) && !default("a").overlaps(&default("b")));
     }
 }

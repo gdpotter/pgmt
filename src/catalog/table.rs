@@ -8,6 +8,7 @@ use super::collation::CollationRef;
 use super::constraint::Key;
 use super::id::{DbObjectId, DependsOn};
 use super::sequence::SequenceSettings;
+use crate::catalog::target::AttrTarget;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -25,11 +26,11 @@ pub struct Column {
     pub collation: Option<CollationRef>,
     pub comment: Option<String>,
     /// What the column's type and collation depend on.
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
     /// What the DEFAULT or generation expression depends on. Kept apart because
     /// a DEFAULT can be dropped and set again around a change to something it
     /// uses, and a type can't.
-    pub expression_depends_on: Vec<DbObjectId>,
+    pub expression_depends_on: Vec<AttrTarget>,
 }
 
 /// `GENERATED ALWAYS AS (expression)`.
@@ -140,9 +141,9 @@ pub struct Table {
     /// Row-level security is forced even for table owners
     pub rls_forced: bool,
 
-    table_dependencies: Vec<DbObjectId>,
+    table_dependencies: Vec<AttrTarget>,
 
-    all_dependencies: Vec<DbObjectId>,
+    all_dependencies: Vec<AttrTarget>,
 }
 
 impl Table {
@@ -154,7 +155,7 @@ impl Table {
     }
 
     /// Compute all dependencies by aggregating table + unique column dependencies
-    fn compute_all_dependencies(&self) -> Vec<DbObjectId> {
+    fn compute_all_dependencies(&self) -> Vec<AttrTarget> {
         let mut all_deps = self.table_dependencies.clone();
 
         for column in &self.columns {
@@ -184,7 +185,7 @@ impl Table {
         columns: Vec<Column>,
         primary_key: Option<PrimaryKey>,
         comment: Option<String>,
-        table_dependencies: Vec<DbObjectId>,
+        table_dependencies: Vec<AttrTarget>,
     ) -> Self {
         let mut table = Self {
             schema,
@@ -208,7 +209,7 @@ impl DependsOn for Table {
         self.id()
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.all_dependencies
     }
 }
@@ -257,9 +258,9 @@ mod tests {
             columns,
             primary_key,
             None,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: schema.to_string(),
-            }],
+            })],
         )
     }
 

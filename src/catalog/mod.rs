@@ -1,6 +1,7 @@
 use crate::catalog::file_dependencies::FileDependencyAugmentation;
 use crate::catalog::id::{DbObjectId, DependsOn};
 use crate::catalog::object::CatalogObject;
+use crate::catalog::target::{AttrTarget, SubObject};
 use sqlx::{Acquire, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -86,8 +87,10 @@ pub struct Catalog {
     pub extensions: Vec<extension::Extension>,
     pub grants: Vec<grant::Grant>,
 
-    pub forward_deps: BTreeMap<DbObjectId, Vec<DbObjectId>>,
-    pub reverse_deps: BTreeMap<DbObjectId, Vec<DbObjectId>>,
+    /// What each object uses.
+    pub forward_deps: BTreeMap<DbObjectId, Vec<AttrTarget>>,
+    /// What uses each object or column.
+    pub reverse_deps: BTreeMap<AttrTarget, Vec<DbObjectId>>,
 
     /// Each object's place in the order this database created them. Two
     /// databases with the same schema can differ here, so it orders a plan and
@@ -277,8 +280,9 @@ impl Catalog {
             let existing_deps = self.forward_deps.entry(object_id.clone()).or_default();
 
             for additional_dep in additional_deps {
-                if !existing_deps.contains(additional_dep) {
-                    existing_deps.push(additional_dep.clone());
+                let additional_dep = AttrTarget::object(additional_dep.clone());
+                if !existing_deps.contains(&additional_dep) {
+                    existing_deps.push(additional_dep);
                 }
             }
         }
@@ -334,7 +338,7 @@ impl Catalog {
         for cast in &self.casts {
             let cast_id = cast.id();
             for dep in &cast.depends_on {
-                if !matches!(dep, DbObjectId::Function { .. }) {
+                if !matches!(dep.object, DbObjectId::Function { .. }) {
                     continue;
                 }
                 if let Some(consumers) = self.reverse_deps.get(dep) {
@@ -353,8 +357,9 @@ impl Catalog {
 
         for (consumer, cast_id) in new_edges {
             let deps = self.forward_deps.entry(consumer).or_default();
-            if !deps.contains(&cast_id) {
-                deps.push(cast_id);
+            let cast = AttrTarget::object(cast_id);
+            if !deps.contains(&cast) {
+                deps.push(cast);
             }
         }
 
@@ -444,11 +449,47 @@ impl Catalog {
             .collect()
     }
 
-    /// This catalog without the objects in `ids` and the grants on them.
+    /// The DEFAULTs and CHECKs that can be taken off what they are on, each with
+    /// what it uses.
+    pub fn removable_parts(&self) -> Vec<(AttrTarget, &[AttrTarget])> {
+        let mut parts: Vec<(AttrTarget, &[AttrTarget])> = Vec::new();
+        for table in &self.tables {
+            for column in table.columns.iter().filter(|c| c.default.is_some()) {
+                let column_default = SubObject::ColumnDefault {
+                    column: column.name.clone(),
+                };
+                parts.push((
+                    AttrTarget::part(table.id(), column_default),
+                    &column.expression_depends_on,
+                ));
+            }
+        }
+        for domain in &self.domains {
+            if domain.default.is_some() {
+                parts.push((
+                    AttrTarget::part(domain.id(), SubObject::DomainDefault),
+                    &domain.default_depends_on,
+                ));
+            }
+            for check in &domain.check_constraints {
+                let name = check.name.clone();
+                parts.push((
+                    AttrTarget::part(domain.id(), SubObject::DomainCheck { name }),
+                    &check.depends_on,
+                ));
+            }
+        }
+        parts
+    }
+
+    /// This catalog without `removed`, which can be objects, with the grants on
+    /// them, and parts of objects.
     ///
     /// Destructured so that adding a kind of object fails to compile here until
     /// it is listed.
-    pub fn without(&self, ids: &BTreeSet<DbObjectId>) -> Self {
+    pub fn without(&self, removed: &BTreeSet<AttrTarget>) -> Self {
+        let (objects, parts): (Vec<_>, Vec<_>) = removed.iter().partition(|r| r.sub.is_none());
+        let ids: &BTreeSet<&DbObjectId> = &objects.into_iter().map(|r| &r.object).collect();
         let mut rest = self.clone();
         let Catalog {
             scope: _,
@@ -475,7 +516,7 @@ impl Catalog {
             unmanaged: _,
         } = &mut rest;
 
-        fn remove<T: DependsOn>(objects: &mut Vec<T>, ids: &BTreeSet<DbObjectId>) {
+        fn remove<T: DependsOn>(objects: &mut Vec<T>, ids: &BTreeSet<&DbObjectId>) {
             objects.retain(|object| !ids.contains(&object.id()));
         }
         remove(schemas, ids);
@@ -497,7 +538,40 @@ impl Catalog {
         grants.retain(|grant| !ids.contains(&grant.target.object));
         forward_deps.retain(|id, _| !ids.contains(id));
         rest.rebuild_reverse_deps();
+
+        for part in parts {
+            rest.remove_part(part);
+        }
         rest
+    }
+
+    fn remove_part(&mut self, part: &AttrTarget) {
+        let Some(sub) = &part.sub else { return };
+        let table = self.tables.iter_mut().find(|t| t.id() == part.object);
+        let domain = self.domains.iter_mut().find(|d| d.id() == part.object);
+        match sub {
+            SubObject::Column { name } => {
+                if let Some(table) = table {
+                    table.columns.retain(|c| &c.name != name);
+                }
+            }
+            SubObject::ColumnDefault { column } => {
+                let columns = table.into_iter().flat_map(|t| &mut t.columns);
+                for column in columns.filter(|c| &c.name == column) {
+                    column.default = None;
+                }
+            }
+            SubObject::DomainDefault => {
+                if let Some(domain) = domain {
+                    domain.default = None;
+                }
+            }
+            SubObject::DomainCheck { name } => {
+                if let Some(domain) = domain {
+                    domain.check_constraints.retain(|c| &c.name != name);
+                }
+            }
+        }
     }
 
     /// Everything stored under an identity of its own: the objects and grants.
@@ -519,24 +593,17 @@ impl Catalog {
 
     /// The identity of every object and grant the catalog stores.
     ///
-    /// Columns and comments aren't in it, since they aren't stored under an
-    /// identity of their own. [`Self::id_present_in`] looks up any identity.
+    /// Comments aren't in it, since they aren't stored under an identity of their
+    /// own. [`Self::id_present_in`] looks up any identity.
     pub fn object_ids(&self) -> HashSet<DbObjectId> {
         self.with_identity().iter().map(|o| o.id()).collect()
     }
 
     /// Whether `id` is in a set from [`Self::object_ids`]. A comment is if the
-    /// object it is on is, and a column if its table or view is.
+    /// object it is on is.
     pub fn id_present_in(ids: &HashSet<DbObjectId>, id: &DbObjectId) -> bool {
         match id {
             DbObjectId::Comment { object_id } => Self::id_present_in(ids, object_id),
-            DbObjectId::Column { schema, table, .. } => {
-                let (schema, name) = (schema.clone(), table.clone());
-                ids.contains(&DbObjectId::Table {
-                    schema: schema.clone(),
-                    name: name.clone(),
-                }) || ids.contains(&DbObjectId::View { schema, name })
-            }
             other => ids.contains(other),
         }
     }

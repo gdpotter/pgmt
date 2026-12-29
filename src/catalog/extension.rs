@@ -3,6 +3,7 @@
 //!
 //! Loading lives in `catalog::raw::extension`.
 
+use crate::catalog::target::AttrTarget;
 use crate::catalog::{DependsOn, id::DbObjectId};
 
 /// Represents a PostgreSQL extension
@@ -17,7 +18,7 @@ pub struct Extension {
     /// created extension starts with it, so a desired `comment` that differs,
     /// absent included, needs a comment step after the create.
     pub default_comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl DependsOn for Extension {
@@ -27,7 +28,7 @@ impl DependsOn for Extension {
         }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

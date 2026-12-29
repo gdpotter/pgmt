@@ -180,9 +180,9 @@ pub fn convert(raw: &RawSequences, shared: &SharedCatalog) -> Result<Converted<(
         // depends on the sequence through its column default, and the reverse
         // edge would close a cycle. Ownership is restated by its own
         // `ALTER SEQUENCE ... OWNED BY` step.
-        let depends_on = vec![DbObjectId::Schema {
+        let depends_on = vec![AttrTarget::object(DbObjectId::Schema {
             name: schema.to_string(),
-        }];
+        })];
 
         converted.objects.push((
             row.oid,

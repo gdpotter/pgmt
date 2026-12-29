@@ -101,8 +101,7 @@ pub fn namespace_slots(id: &DbObjectId) -> Vec<NamespaceSlot> {
         // Collations live in the `pg_collation` namespace, keyed by
         // (schema, name, encoding); they do not collide with any other object
         // kind, so same-name conflicts are covered by the exact-identity rule.
-        | DbObjectId::Collation { .. }
-        | DbObjectId::Column { .. } => vec![],
+        | DbObjectId::Collation { .. } => vec![],
     }
 }
 

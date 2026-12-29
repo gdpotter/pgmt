@@ -1,5 +1,6 @@
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
+use pgmt::catalog::target::AttrTarget;
 
 use anyhow::Result;
 use pgmt::catalog::collation::CollationRef;
@@ -39,9 +40,9 @@ async fn test_fetch_enum_type() {
         // Check dependencies
         assert_eq!(
             type_.depends_on,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
-            }]
+            })]
         );
     })
     .await;
@@ -91,9 +92,9 @@ async fn test_fetch_composite_type() {
         // Check dependencies
         assert_eq!(
             type_.depends_on,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
-            }]
+            })]
         );
     })
     .await;
@@ -137,9 +138,9 @@ async fn test_fetch_multiple_types_different_schemas() {
         assert_eq!(app_type.enum_values.len(), 3);
         assert_eq!(
             app_type.depends_on,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "app".to_string()
-            }]
+            })]
         );
 
         // Check common.coordinates
@@ -187,9 +188,9 @@ async fn test_type_id_and_dependencies() {
         assert_eq!(deps.len(), 1);
         assert_eq!(
             deps[0],
-            DbObjectId::Schema {
+            AttrTarget::object(DbObjectId::Schema {
                 name: "test_schema".to_string()
-            }
+            })
         );
     })
     .await;
@@ -358,9 +359,9 @@ async fn test_fetch_range_type() {
         // Check dependencies
         assert_eq!(
             type_.depends_on,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string()
-            }]
+            })]
         );
     })
     .await;
@@ -453,10 +454,12 @@ async fn test_composite_type_custom_dependency() {
 
         // Verify dependency on the custom enum
         assert!(
-            composite_type.depends_on().contains(&DbObjectId::Type {
-                schema: "public".to_string(),
-                name: "custom_type".to_string()
-            }),
+            composite_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "custom_type".to_string()
+                })),
             "Composite type should depend on the custom enum it references"
         );
     })
@@ -490,17 +493,17 @@ async fn test_composite_type_domain_dependency() -> anyhow::Result<()> {
         // Should depend on Domain, NOT Type
         let deps = money_transfer.depends_on();
         assert!(
-            deps.contains(&DbObjectId::Domain {
+            deps.contains(&AttrTarget::object(DbObjectId::Domain {
                 schema: "public".to_string(),
                 name: "positive_amount".to_string(),
-            }),
+            })),
             "Composite type should depend on the domain it references"
         );
         // Should NOT contain Type variant for domain
         assert!(
-            !deps
-                .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "positive_amount")),
+            !deps.iter().any(
+                |d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "positive_amount")
+            ),
             "Domain should not be recorded as Type"
         );
 
@@ -543,19 +546,23 @@ async fn test_composite_type_custom_array_dependency() {
 
         // Verify dependency on the base custom enum (priority, not _priority)
         assert!(
-            composite_type.depends_on().contains(&DbObjectId::Type {
-                schema: "public".to_string(),
-                name: "priority".to_string()
-            }),
+            composite_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "priority".to_string()
+                })),
             "Composite type should depend on the base custom enum (priority, not _priority)"
         );
 
         // Verify we don't have the incorrect "_priority" dependency
         assert!(
-            !composite_type.depends_on().contains(&DbObjectId::Type {
-                schema: "public".to_string(),
-                name: "_priority".to_string()
-            }),
+            !composite_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "_priority".to_string()
+                })),
             "Should not depend on the internal array type name"
         );
     })
@@ -600,18 +607,22 @@ async fn test_composite_type_cross_schema_dependency() {
 
         // Should depend on the enum from the other schema
         assert!(
-            composite_type.depends_on().contains(&DbObjectId::Type {
-                schema: "common".to_string(),
-                name: "status".to_string()
-            }),
+            composite_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "common".to_string(),
+                    name: "status".to_string()
+                })),
             "Composite type should depend on cross-schema custom type"
         );
 
         // Should also depend on its own schema
         assert!(
-            composite_type.depends_on().contains(&DbObjectId::Schema {
-                name: "app".to_string()
-            }),
+            composite_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Schema {
+                    name: "app".to_string()
+                })),
             "Composite type should depend on its own schema"
         );
     })
@@ -660,27 +671,35 @@ async fn test_composite_type_multilevel_dependency() {
 
         // task should depend on priority
         assert!(
-            task_type.depends_on().contains(&DbObjectId::Type {
-                schema: "public".to_string(),
-                name: "priority".to_string()
-            }),
+            task_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "priority".to_string()
+                })),
             "task should depend on priority enum"
         );
 
         // project should depend on task
         assert!(
-            project_type.depends_on().contains(&DbObjectId::Type {
-                schema: "public".to_string(),
-                name: "task".to_string()
-            }),
+            project_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "task".to_string()
+                })),
             "project should depend on task composite"
         );
 
         // priority should not depend on anything custom (just schema)
         assert_eq!(priority_type.depends_on().len(), 1);
-        assert!(priority_type.depends_on().contains(&DbObjectId::Schema {
-            name: "public".to_string()
-        }));
+        assert!(
+            priority_type
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Schema {
+                    name: "public".to_string()
+                }))
+        );
     })
     .await;
 }
@@ -747,10 +766,10 @@ async fn test_composite_attribute_with_explicit_collation() {
 
         // The user-defined collation is a managed dependency of the type.
         assert!(
-            type_.depends_on().contains(&DbObjectId::Collation {
+            type_.depends_on().contains(&AttrTarget::object(DbObjectId::Collation {
                 schema: "public".to_string(),
                 name: "ci".to_string(),
-            }),
+            })),
             "composite type should depend on the collation, got: {:?}",
             type_.depends_on()
         );
@@ -779,7 +798,11 @@ async fn test_composite_with_repeated_attribute_type_depends_on_it_once() {
             name: "money_amount".to_string(),
         };
         assert_eq!(
-            transfer.depends_on.iter().filter(|d| **d == money).count(),
+            transfer
+                .depends_on
+                .iter()
+                .filter(|d| d.object == money)
+                .count(),
             1,
             "expected one edge to money_amount, got {:?}",
             transfer.depends_on
@@ -812,7 +835,7 @@ async fn test_composite_attribute_with_system_collation() {
             !type_
                 .depends_on()
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Collation { .. })),
+                .any(|d| matches!(&d.object, DbObjectId::Collation { .. })),
             "system collation must not add a managed dependency, got: {:?}",
             type_.depends_on()
         );

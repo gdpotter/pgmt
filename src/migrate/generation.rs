@@ -104,6 +104,7 @@ fn sanitize_description(description: &str) -> String {
 mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::target::AttrTarget;
     use crate::catalog::{
         schema::Schema,
         table::{Column, Table},
@@ -202,9 +203,9 @@ mod tests {
             ],
             None,
             Some("User accounts".to_string()),
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string(),
-            }],
+            })],
         );
         table.update_all_dependencies();
         new_catalog.tables.push(table);

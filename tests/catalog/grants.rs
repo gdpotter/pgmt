@@ -1,4 +1,5 @@
 use crate::helpers::harness::with_test_db;
+use pgmt::catalog::target::AttrTarget;
 
 use pgmt::catalog::Catalog;
 use pgmt::catalog::grant::GranteeType;
@@ -94,10 +95,14 @@ async fn test_fetch_column_grants() {
         assert_eq!(ssn_grant.privileges, vec!["SELECT".to_string()]);
 
         // Column grant depends on its parent table for ordering.
-        assert!(email_grant.depends_on().contains(&DbObjectId::Table {
-            schema: "test_col".to_string(),
-            name: "users".to_string(),
-        }));
+        assert!(
+            email_grant
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "test_col".to_string(),
+                    name: "users".to_string(),
+                }))
+        );
     })
     .await;
 }
@@ -262,7 +267,7 @@ async fn test_grant_dependencies() {
         // The dependency should be on the table
         let table_dep = &table_grant.depends_on()[0];
         assert!(
-            matches!(table_dep, pgmt::catalog::id::DbObjectId::Table { schema, name }
+            matches!(&table_dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
             if schema == "test_dep_schema" && name == "dep_table")
         );
     })
@@ -326,7 +331,7 @@ async fn test_function_grant_with_custom_type_arguments_match() {
                 // The grant's dependency should match the function's ID exactly
                 let function_id = function.id();
                 assert!(
-                    grant.depends_on().contains(&function_id),
+                    grant.depends_on().contains(&function_id.clone().into()),
                     "Grant should depend on function with matching ID. Grant depends on {:?}, function ID is {:?}",
                     grant.depends_on(),
                     function_id

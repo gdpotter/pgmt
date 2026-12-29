@@ -183,7 +183,7 @@ mod tests {
                     name: "f".into(),
                 }
             }
-            fn depends_on(&self) -> &[DbObjectId] {
+            fn depends_on(&self) -> &[AttrTarget] {
                 &[]
             }
         }

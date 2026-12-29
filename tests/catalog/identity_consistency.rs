@@ -165,18 +165,10 @@ async fn test_id_present_in_resolves_every_dependency_key() -> Result<()> {
         };
         let some_table = catalog.tables[0].id();
         for (table, expected) in [(some_table, true), (table("no_such_table"), false)] {
-            let DbObjectId::Table { schema, name } = table.clone() else {
-                unreachable!()
-            };
             for id in [
                 table.clone(),
                 DbObjectId::Comment {
                     object_id: Box::new(table.clone()),
-                },
-                DbObjectId::Column {
-                    schema,
-                    table: name,
-                    column: "whatever".to_string(),
                 },
             ] {
                 assert_eq!(Catalog::id_present_in(&present, &id), expected, "{id:?}");

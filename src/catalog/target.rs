@@ -1,26 +1,40 @@
-//! A shared "attribute target": the thing a comment or grant attaches to.
+//! [`AttrTarget`]: the name of an object, or of one part of it.
 //!
-//! Both comments and grants point at either a whole object or a sub-object (a
-//! column). `DbObjectId` is the pure identity; `AttrTarget` is the render target
-//! that pairs an object identity with an optional sub-object. The keyword and
-//! SQL reference are derived per-renderer (see `render::comment` and
+//! It says what a comment or grant is on, and what a dependency is on. The
+//! keyword and SQL reference are derived per renderer (see `render::comment` and
 //! `render::sql::grant`), since the same object renders differently in a COMMENT
-//! vs a GRANT.
+//! and a GRANT.
 
 use super::id::{DbObjectId, ObjectName};
+use serde::{Serialize, Serializer};
+use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A part of an object, for the parts that have no [`DbObjectId`] of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SubObject {
     /// A column of a relation (table, view) or attribute of a composite type.
     /// Keyed by name only — `attnum` is a physical coordinate that is not stable
     /// across databases, so it never enters the model.
     Column { name: String },
+    /// The DEFAULT of a table's column. A generation expression is not one: it
+    /// can't be taken off the column.
+    ColumnDefault { column: String },
+    /// The DEFAULT of a domain.
+    DomainDefault,
+    /// A CHECK of a domain. One of a table is a [`DbObjectId::Constraint`].
+    DomainCheck { name: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttrTarget {
     pub object: DbObjectId,
     pub sub: Option<SubObject>,
+}
+
+impl From<DbObjectId> for AttrTarget {
+    fn from(object: DbObjectId) -> Self {
+        Self::object(object)
+    }
 }
 
 impl AttrTarget {
@@ -38,10 +52,54 @@ impl AttrTarget {
         }
     }
 
+    /// One part of `object`.
+    pub fn part(object: DbObjectId, part: SubObject) -> Self {
+        Self {
+            object,
+            sub: Some(part),
+        }
+    }
+
+    /// What this is directly part of, or `None` for a whole object.
+    pub fn parent(&self) -> Option<Self> {
+        Some(match self.sub.as_ref()? {
+            SubObject::ColumnDefault { column } => Self::column(self.object.clone(), column),
+            SubObject::Column { .. } | SubObject::DomainDefault | SubObject::DomainCheck { .. } => {
+                Self::object(self.object.clone())
+            }
+        })
+    }
+
     /// Whether the two are the same thing, or one is part of the other.
     pub fn overlaps(&self, other: &AttrTarget) -> bool {
-        self.object == other.object
-            && (self.sub.is_none() || other.sub.is_none() || self.sub == other.sub)
+        self.object == other.object && (self.is_within(other) || other.is_within(self))
+    }
+
+    fn is_within(&self, whole: &AttrTarget) -> bool {
+        self == whole || self.parent().is_some_and(|parent| parent.is_within(whole))
+    }
+
+    /// What it is, as [`DbObjectId::kind`] says it for a whole object.
+    pub fn kind(&self) -> &'static str {
+        match &self.sub {
+            None => self.object.kind(),
+            Some(SubObject::Column { .. }) => "column",
+            Some(SubObject::ColumnDefault { .. } | SubObject::DomainDefault) => "default",
+            Some(SubObject::DomainCheck { .. }) => "constraint",
+        }
+    }
+
+    /// The name to show for it, such as `app.users.email`.
+    pub fn full_name(&self) -> String {
+        let object = self.object.object_name();
+        match &self.sub {
+            None | Some(SubObject::DomainDefault) => object.to_string(),
+            Some(
+                SubObject::Column { name: part }
+                | SubObject::ColumnDefault { column: part }
+                | SubObject::DomainCheck { name: part },
+            ) => format!("{object}.{part}"),
+        }
     }
 
     /// The identity this target depends on / orders after. Column targets
@@ -64,7 +122,7 @@ impl AttrTarget {
     pub fn column_name(&self) -> Option<&str> {
         match &self.sub {
             Some(SubObject::Column { name }) => Some(name.as_str()),
-            None => None,
+            _ => None,
         }
     }
 
@@ -81,5 +139,72 @@ impl AttrTarget {
     pub fn schema_and_name(&self) -> (String, String) {
         let schema = self.object.schema().unwrap_or_default();
         (schema.to_string(), self.object.name())
+    }
+}
+
+impl fmt::Display for AttrTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.sub {
+            None => write!(f, "{}", self.object),
+            Some(_) => write!(f, "{} {}", self.kind(), self.full_name()),
+        }
+    }
+}
+
+/// `pgmt debug dependencies --format json` prints this, so a change here changes
+/// that output. A whole object is printed as its [`DbObjectId`].
+impl Serialize for AttrTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(tag = "type")]
+        enum Part<'a> {
+            Column {
+                schema: &'a str,
+                table: &'a str,
+                column: &'a str,
+            },
+            ColumnDefault {
+                schema: &'a str,
+                table: &'a str,
+                column: &'a str,
+            },
+            DomainDefault {
+                schema: &'a str,
+                domain: &'a str,
+            },
+            DomainCheck {
+                schema: &'a str,
+                domain: &'a str,
+                name: &'a str,
+            },
+        }
+
+        let Some(sub) = &self.sub else {
+            return self.object.serialize(serializer);
+        };
+        let (schema, owner) = self.schema_and_name();
+        let (schema, owner) = (schema.as_str(), owner.as_str());
+        match sub {
+            SubObject::Column { name } => Part::Column {
+                schema,
+                table: owner,
+                column: name,
+            },
+            SubObject::ColumnDefault { column } => Part::ColumnDefault {
+                schema,
+                table: owner,
+                column,
+            },
+            SubObject::DomainDefault => Part::DomainDefault {
+                schema,
+                domain: owner,
+            },
+            SubObject::DomainCheck { name } => Part::DomainCheck {
+                schema,
+                domain: owner,
+                name,
+            },
+        }
+        .serialize(serializer)
     }
 }

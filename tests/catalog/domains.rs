@@ -4,6 +4,7 @@ use anyhow::Result;
 use pgmt::catalog::domain::Domain;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::domain as raw_domain;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Domain>> {
@@ -200,10 +201,10 @@ async fn test_fetch_domain_with_custom_base_type() -> Result<()> {
 
         // Should depend on the custom type
         let deps = domain.depends_on();
-        assert!(deps.contains(&DbObjectId::Type {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "priority".to_string(),
-        }));
+        })));
 
         Ok(())
     })
@@ -248,10 +249,10 @@ async fn test_fetch_domain_with_custom_array_base_type() -> Result<()> {
 
         // Should depend on the custom type
         let deps = domain.depends_on();
-        assert!(deps.contains(&DbObjectId::Type {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "point_2d".to_string(),
-        }));
+        })));
 
         Ok(())
     })
@@ -271,18 +272,18 @@ async fn test_domain_depends_on_trait() -> Result<()> {
         collation: None,
         check_constraints: vec![],
         comment: None,
-        depends_on: vec![DbObjectId::Schema {
+        depends_on: vec![AttrTarget::object(DbObjectId::Schema {
             name: "app".to_string(),
-        }],
+        })],
         type_depends_on: vec![],
         default_depends_on: vec![],
     };
 
     let deps = domain.depends_on();
     assert_eq!(deps.len(), 1);
-    assert!(deps.contains(&DbObjectId::Schema {
+    assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
         name: "app".to_string(),
-    }));
+    })));
 
     assert_eq!(
         domain.id(),
@@ -311,16 +312,14 @@ async fn test_fetch_domain_based_on_domain() -> Result<()> {
 
         // Should depend on the base domain, NOT Type
         let deps = large_amount.depends_on();
-        assert!(deps.contains(&DbObjectId::Domain {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Domain {
             schema: "public".to_string(),
             name: "positive_amount".to_string(),
-        }));
+        })));
         // Should NOT contain Type variant
-        assert!(
-            !deps
-                .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "positive_amount"))
-        );
+        assert!(!deps.iter().any(
+            |d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "positive_amount")
+        ));
 
         Ok(())
     })
@@ -383,11 +382,13 @@ async fn test_fetch_domain_dependencies_from_its_expressions() {
 
         for (name, arguments) in [("is_positive", "n integer"), ("one", "")] {
             assert!(
-                counter.depends_on().contains(&DbObjectId::Function {
-                    schema: "public".to_string(),
-                    name: name.to_string(),
-                    arguments: arguments.to_string(),
-                }),
+                counter
+                    .depends_on()
+                    .contains(&AttrTarget::object(DbObjectId::Function {
+                        schema: "public".to_string(),
+                        name: name.to_string(),
+                        arguments: arguments.to_string(),
+                    })),
                 "expected an edge to {name}, got {:?}",
                 counter.depends_on()
             );
@@ -417,15 +418,17 @@ async fn test_domain_parts_keep_their_own_dependencies() -> Result<()> {
 
         let domains = fetch(&mut *db.conn().await).await?;
         let domain = domains.iter().find(|d| d.name == "d").expect("app.d");
-        let function = |name: &str| DbObjectId::Function {
-            schema: "app".to_string(),
-            name: name.to_string(),
-            arguments: String::new(),
+        let function = |name: &str| {
+            AttrTarget::object(DbObjectId::Function {
+                schema: "app".to_string(),
+                name: name.to_string(),
+                arguments: String::new(),
+            })
         };
-        let base = DbObjectId::Domain {
+        let base = AttrTarget::object(DbObjectId::Domain {
             schema: "app".to_string(),
             name: "base".to_string(),
-        };
+        });
 
         assert_eq!(domain.type_depends_on, std::slice::from_ref(&base));
         assert_eq!(domain.default_depends_on, [function("for_default")]);

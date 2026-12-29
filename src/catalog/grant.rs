@@ -20,7 +20,7 @@ pub struct Grant {
     pub target: AttrTarget,
     pub privileges: Vec<String>, // e.g., ["SELECT", "INSERT"]
     pub with_grant_option: bool,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
     pub object_owner: String, // Owner role name for this object
     /// Whether this grant came from the default ACL (NULL ACL in pg_catalog).
     /// true = object uses PostgreSQL defaults (e.g., PUBLIC has EXECUTE on functions)
@@ -53,7 +53,7 @@ impl DependsOn for Grant {
         DbObjectId::Grant { id: self.id() }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

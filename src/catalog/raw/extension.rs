@@ -9,6 +9,7 @@
 //! only reason one does not become a logical extension is that PostgreSQL put it
 //! there.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -136,9 +137,9 @@ pub fn convert(
         let depends_on = if schema == "public" {
             Vec::new()
         } else {
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: schema.to_string(),
-            }]
+            })]
         };
 
         converted.objects.push((

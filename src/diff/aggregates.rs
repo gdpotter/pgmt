@@ -55,6 +55,7 @@ fn aggregates_differ_structurally(old: &Aggregate, new: &Aggregate) -> bool {
 mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::target::AttrTarget;
 
     fn create_test_aggregate(name: &str) -> Aggregate {
         Aggregate {
@@ -77,14 +78,14 @@ mod tests {
             ),
             comment: None,
             depends_on: vec![
-                DbObjectId::Schema {
+                AttrTarget::object(DbObjectId::Schema {
                     name: "public".to_string(),
-                },
-                DbObjectId::Function {
+                }),
+                AttrTarget::object(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "group_concat_state".to_string(),
                     arguments: "text, text".to_string(),
-                },
+                }),
             ],
         }
     }

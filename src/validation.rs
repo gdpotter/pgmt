@@ -433,6 +433,7 @@ mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::table::{Column, Table};
+    use crate::catalog::target::AttrTarget;
     use crate::config::Config;
 
     fn make_test_table(schema: &str, name: &str, columns: Vec<&str>) -> Table {
@@ -458,9 +459,9 @@ mod tests {
             columns,
             None,
             None,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: schema.to_string(),
-            }],
+            })],
         )
     }
 

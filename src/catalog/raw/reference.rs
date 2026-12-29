@@ -20,6 +20,7 @@ use tracing::info;
 use super::exclusion::is_system_schema;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::id::DbObjectId;
+use crate::catalog::target::AttrTarget;
 use crate::catalog::utils::relation_id;
 
 /// One `pg_depend` edge from an object to something its definition names.
@@ -85,7 +86,7 @@ impl SharedCatalog {
     /// What the object's definition depends on, including what each of its
     /// columns does. Repeats are left in: one referent is recorded once per
     /// column of it that is read.
-    pub fn references(&self, class: Class, oid: Oid) -> Vec<DbObjectId> {
+    pub fn references(&self, class: Class, oid: Oid) -> Vec<AttrTarget> {
         self.references
             .of(class, oid)
             .iter()
@@ -94,7 +95,7 @@ impl SharedCatalog {
     }
 
     /// What one column's definition depends on.
-    pub fn column_references(&self, class: Class, oid: Oid, attnum: i32) -> Vec<DbObjectId> {
+    pub fn column_references(&self, class: Class, oid: Oid, attnum: i32) -> Vec<AttrTarget> {
         self.references
             .of(class, oid)
             .iter()
@@ -112,14 +113,14 @@ impl RawReference {
     /// An extension-provided referent (pg_trgm's `gin_trgm_ops`, citext) resolves
     /// to the extension: the object is filtered from the catalog, so the
     /// dependent must depend on what creates it.
-    fn dependencies(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
+    fn dependencies(&self, shared: &SharedCatalog) -> Vec<AttrTarget> {
         let Some(ref_class) = self.ref_class else {
             return Vec::new();
         };
         if let Some(extension) = shared.extensions.owner(ref_class, self.ref_oid) {
-            return vec![DbObjectId::Extension {
+            return vec![AttrTarget::object(DbObjectId::Extension {
                 name: extension.to_string(),
-            }];
+            })];
         }
 
         // A range's constructor is the range as far as a user of it goes.
@@ -127,15 +128,15 @@ impl RawReference {
             return type_dependency(shared, owner);
         }
 
-        match ref_class {
-            Class::PgClass => self.relation(shared),
+        let object = match ref_class {
+            Class::PgClass => return self.relation(shared),
             // The shared type map is what classifies a type reference: a
             // reference to an array resolves to its element type, and a domain
             // is a domain rather than a type.
-            Class::PgType => type_dependency(shared, self.ref_oid),
-            Class::PgProc => self.routine(shared).into_iter().collect(),
-            Class::PgOperator => self.operator(shared).into_iter().collect(),
-            Class::PgCollation => self.collation(shared).into_iter().collect(),
+            Class::PgType => return type_dependency(shared, self.ref_oid),
+            Class::PgProc => self.routine(shared),
+            Class::PgOperator => self.operator(shared),
+            Class::PgCollation => self.collation(shared),
             // A definition doesn't refer to these, or, for an operator class, only
             // to a built-in or an extension's.
             Class::PgAttrdef
@@ -146,11 +147,12 @@ impl RawReference {
             | Class::PgOpclass
             | Class::PgPolicy
             | Class::PgRewrite
-            | Class::PgTrigger => Vec::new(),
-        }
+            | Class::PgTrigger => None,
+        };
+        object.map(AttrTarget::object).into_iter().collect()
     }
 
-    fn relation(&self, shared: &SharedCatalog) -> Vec<DbObjectId> {
+    fn relation(&self, shared: &SharedCatalog) -> Vec<AttrTarget> {
         let (Some(schema), Some(name), Some(relkind)) = (
             user_schema(shared, self.relation_namespace),
             self.relation_name.clone(),
@@ -158,7 +160,7 @@ impl RawReference {
         ) else {
             return Vec::new();
         };
-        let Some(relation) = relation_id(relkind, schema.clone(), name.clone()) else {
+        let Some(relation) = relation_id(relkind, schema, name) else {
             return Vec::new();
         };
 
@@ -167,14 +169,13 @@ impl RawReference {
         // composite type, `(value).attribute`, isn't a column.
         let column = self
             .relation_column
-            .clone()
+            .as_ref()
             .filter(|_| matches!(relation, DbObjectId::Table { .. } | DbObjectId::View { .. }))
-            .map(|column| DbObjectId::Column {
-                schema,
-                table: name,
-                column,
-            });
-        column.into_iter().chain([relation]).collect()
+            .map(|column| AttrTarget::column(relation.clone(), column));
+        column
+            .into_iter()
+            .chain([AttrTarget::object(relation)])
+            .collect()
     }
 
     fn routine(&self, shared: &SharedCatalog) -> Option<DbObjectId> {
@@ -220,9 +221,10 @@ impl RawReference {
     }
 }
 
-fn type_dependency(shared: &SharedCatalog, oid: Oid) -> Vec<DbObjectId> {
+fn type_dependency(shared: &SharedCatalog, oid: Oid) -> Vec<AttrTarget> {
     let referent = shared.resolve_type(oid);
-    referent.and_then(|t| t.dependency()).into_iter().collect()
+    let dependency = referent.and_then(|t| t.dependency());
+    dependency.map(AttrTarget::object).into_iter().collect()
 }
 
 /// The name of a schema whose objects pgmt manages, or `None` for a system one.

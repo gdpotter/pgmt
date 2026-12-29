@@ -50,7 +50,7 @@ fn revoke_missing_default_public(id: &DbObjectId, object_grants: &[&Grant]) -> V
                     target: AttrTarget::object(id.clone()),
                     privileges: vec![privilege],
                     with_grant_option: false,
-                    depends_on: vec![id.clone()],
+                    depends_on: vec![id.clone().into()],
                     object_owner: sample.object_owner.clone(),
                     is_default_acl: false,
                 },
@@ -404,8 +404,7 @@ pub fn default_public_privileges(object: &DbObjectId) -> Option<&'static [&'stat
         DbObjectId::Schema { .. }
         | DbObjectId::Table { .. }
         | DbObjectId::View { .. }
-        | DbObjectId::Sequence { .. }
-        | DbObjectId::Column { .. } => Some(&[]),
+        | DbObjectId::Sequence { .. } => Some(&[]),
         DbObjectId::Collation { .. }
         | DbObjectId::Index { .. }
         | DbObjectId::Constraint { .. }

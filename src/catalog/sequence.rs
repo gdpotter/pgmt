@@ -81,7 +81,7 @@ pub struct Sequence {
     /// The column the sequence is dropped with, such as a SERIAL one.
     pub owned_by: Option<AttrTarget>,
     pub comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl Sequence {
@@ -98,7 +98,7 @@ impl DependsOn for Sequence {
         self.id()
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

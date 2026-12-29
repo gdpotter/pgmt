@@ -3,6 +3,7 @@
 //!
 //! Loading lives in `catalog::raw::policy`.
 
+use crate::catalog::target::AttrTarget;
 use crate::catalog::{DependsOn, id::DbObjectId};
 
 /// Command type for RLS policies
@@ -41,7 +42,7 @@ pub struct Policy {
     pub comment: Option<String>,
 
     /// Dependencies (primarily the table)
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl DependsOn for Policy {
@@ -53,7 +54,7 @@ impl DependsOn for Policy {
         }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

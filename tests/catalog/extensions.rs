@@ -106,7 +106,7 @@ async fn test_fetch_extensions_dependencies() -> Result<()> {
         // For public schema extensions, dependencies are usually empty
         // Verify the depends_on field is properly initialized and contains valid dependencies
         for dep in &ext.depends_on {
-            if let DbObjectId::Schema { name } = dep {
+            if let DbObjectId::Schema { name } = &dep.object {
                 assert!(
                     !name.is_empty(),
                     "Schema dependency name should not be empty"

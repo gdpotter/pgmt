@@ -3,6 +3,7 @@ use crate::helpers::raw::load_converted;
 use anyhow::Result;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::view as raw_view;
+use pgmt::catalog::target::AttrTarget;
 use pgmt::catalog::view::View;
 use sqlx::postgres::PgConnection;
 
@@ -49,25 +50,34 @@ async fn test_fetch_basic_view() {
 
         // The table, and each column the view reads
         assert_eq!(view.depends_on().len(), 4);
-        assert!(view.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "users".to_string()
-        }));
-        assert!(view.depends_on().contains(&DbObjectId::Column {
-            schema: "public".to_string(),
-            table: "users".to_string(),
-            column: "id".to_string()
-        }));
-        assert!(view.depends_on().contains(&DbObjectId::Column {
-            schema: "public".to_string(),
-            table: "users".to_string(),
-            column: "name".to_string()
-        }));
-        assert!(view.depends_on().contains(&DbObjectId::Column {
-            schema: "public".to_string(),
-            table: "users".to_string(),
-            column: "email".to_string()
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string()
+                }))
+        );
+        assert!(view.depends_on().contains(&AttrTarget::column(
+            DbObjectId::Table {
+                schema: "public".to_string(),
+                name: "users".to_string()
+            },
+            "id"
+        )));
+        assert!(view.depends_on().contains(&AttrTarget::column(
+            DbObjectId::Table {
+                schema: "public".to_string(),
+                name: "users".to_string()
+            },
+            "name"
+        )));
+        assert!(view.depends_on().contains(&AttrTarget::column(
+            DbObjectId::Table {
+                schema: "public".to_string(),
+                name: "users".to_string()
+            },
+            "email"
+        )));
     })
     .await;
 }
@@ -101,14 +111,20 @@ async fn test_fetch_view_with_custom_types() {
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "active_accounts");
 
-        assert!(view.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "accounts".to_string()
-        }));
-        assert!(view.depends_on().contains(&DbObjectId::Type {
-            schema: "public".to_string(),
-            name: "status".to_string()
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "accounts".to_string()
+                }))
+        );
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "status".to_string()
+                }))
+        );
     })
     .await;
 }
@@ -143,17 +159,17 @@ async fn test_fetch_view_with_domain_dependency() -> anyhow::Result<()> {
         // Should depend on Domain (via explicit cast)
         let deps = view.depends_on();
         assert!(
-            deps.contains(&DbObjectId::Domain {
+            deps.contains(&AttrTarget::object(DbObjectId::Domain {
                 schema: "public".to_string(),
                 name: "positive_amount".to_string(),
-            }),
+            })),
             "View should depend on the domain it references"
         );
         // Should NOT contain Type variant for domain
         assert!(
-            !deps
-                .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "positive_amount")),
+            !deps.iter().any(
+                |d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "positive_amount")
+            ),
             "Domain should not be recorded as Type"
         );
 
@@ -197,15 +213,21 @@ async fn test_fetch_view_with_function_dependency() {
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "users_upper");
 
-        assert!(view.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "users".to_string()
-        }));
-        assert!(view.depends_on().contains(&DbObjectId::Function {
-            schema: "public".to_string(),
-            name: "upper_name".to_string(),
-            arguments: "input text".to_string(),
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string()
+                }))
+        );
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Function {
+                    schema: "public".to_string(),
+                    name: "upper_name".to_string(),
+                    arguments: "input text".to_string(),
+                }))
+        );
     })
     .await;
 }
@@ -241,17 +263,25 @@ async fn test_fetch_nested_views() {
 
         let adult_users = &views[0];
         assert_eq!(adult_users.name, "adult_users");
-        assert!(adult_users.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "users".to_string()
-        }));
+        assert!(
+            adult_users
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string()
+                }))
+        );
 
         let summary = &views[1];
         assert_eq!(summary.name, "adult_users_summary");
-        assert!(summary.depends_on().contains(&DbObjectId::View {
-            schema: "public".to_string(),
-            name: "adult_users".to_string()
-        }));
+        assert!(
+            summary
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::View {
+                    schema: "public".to_string(),
+                    name: "adult_users".to_string()
+                }))
+        );
     })
     .await;
 }
@@ -300,19 +330,27 @@ async fn test_fetch_views_different_schemas() {
             .iter()
             .find(|v| v.schema == "public" && v.name == "user_list")
             .unwrap();
-        assert!(user_list.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "users".to_string()
-        }));
+        assert!(
+            user_list
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "users".to_string()
+                }))
+        );
 
         let product_summary = views
             .iter()
             .find(|v| v.schema == "reporting" && v.name == "product_summary")
             .unwrap();
-        assert!(product_summary.depends_on().contains(&DbObjectId::Table {
-            schema: "app".to_string(),
-            name: "products".to_string()
-        }));
+        assert!(
+            product_summary
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "app".to_string(),
+                    name: "products".to_string()
+                }))
+        );
     })
     .await;
 }
@@ -354,23 +392,27 @@ async fn test_view_id_and_dependencies() {
         assert_eq!(deps.len(), 4);
 
         // Should depend on the schema, the table and the columns it reads
-        assert!(deps.contains(&DbObjectId::Column {
-            schema: "test_schema".to_string(),
-            table: "test_table".to_string(),
-            column: "id".to_string()
-        }));
-        assert!(deps.contains(&DbObjectId::Column {
-            schema: "test_schema".to_string(),
-            table: "test_table".to_string(),
-            column: "name".to_string()
-        }));
-        assert!(deps.contains(&DbObjectId::Table {
+        assert!(deps.contains(&AttrTarget::column(
+            DbObjectId::Table {
+                schema: "test_schema".to_string(),
+                name: "test_table".to_string()
+            },
+            "id"
+        )));
+        assert!(deps.contains(&AttrTarget::column(
+            DbObjectId::Table {
+                schema: "test_schema".to_string(),
+                name: "test_table".to_string()
+            },
+            "name"
+        )));
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Table {
             schema: "test_schema".to_string(),
             name: "test_table".to_string()
-        }));
-        assert!(deps.contains(&DbObjectId::Schema {
+        })));
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
             name: "test_schema".to_string()
-        }));
+        })));
     })
     .await;
 }
@@ -472,22 +514,32 @@ async fn test_fetch_view_with_custom_type_array_dependency() {
 
         // The bug: should depend on "priority", not "_priority"
         // By using 'high'::priority in the WHERE clause, we force a direct dependency
-        assert!(view.depends_on().contains(&DbObjectId::Type {
-            schema: "public".to_string(),
-            name: "priority".to_string() // Should be "priority", not "_priority"
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "priority".to_string() // Should be "priority", not "_priority"
+                }))
+        );
 
         // Should also depend on the table
-        assert!(view.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "tasks".to_string()
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "tasks".to_string()
+                }))
+        );
 
         // Verify we don't have the incorrect "_priority" dependency
-        assert!(!view.depends_on().contains(&DbObjectId::Type {
-            schema: "public".to_string(),
-            name: "_priority".to_string() // This should NOT be present
-        }));
+        assert!(
+            !view
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "_priority".to_string() // This should NOT be present
+                }))
+        );
     })
     .await;
 }
@@ -525,22 +577,32 @@ async fn test_fetch_view_with_array_type_cast_dependency() {
         assert_eq!(view.name, "active_items");
 
         // Should depend on "status", not "_status" (the array type name)
-        assert!(view.depends_on().contains(&DbObjectId::Type {
-            schema: "public".to_string(),
-            name: "status".to_string() // Should be "status", not "_status"
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "status".to_string() // Should be "status", not "_status"
+                }))
+        );
 
         // Should also depend on the table
-        assert!(view.depends_on().contains(&DbObjectId::Table {
-            schema: "public".to_string(),
-            name: "items".to_string()
-        }));
+        assert!(
+            view.depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "public".to_string(),
+                    name: "items".to_string()
+                }))
+        );
 
         // Verify we don't have the incorrect "_status" dependency
-        assert!(!view.depends_on().contains(&DbObjectId::Type {
-            schema: "public".to_string(),
-            name: "_status".to_string() // This should NOT be present
-        }));
+        assert!(
+            !view
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Type {
+                    schema: "public".to_string(),
+                    name: "_status".to_string() // This should NOT be present
+                }))
+        );
     })
     .await;
 }
@@ -753,10 +815,10 @@ async fn test_fetch_view_with_table_composite_type_dependency() {
 
         // Check that we have a Table dependency for orders (from the composite type cast)
         assert!(
-            deps.contains(&DbObjectId::Table {
+            deps.contains(&AttrTarget::object(DbObjectId::Table {
                 schema: "public".to_string(),
                 name: "orders".to_string()
-            }),
+            })),
             "View should depend on DbObjectId::Table for table composite type. Deps: {:?}",
             deps
         );
@@ -765,16 +827,16 @@ async fn test_fetch_view_with_table_composite_type_dependency() {
         assert!(
             !deps
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "orders")),
+                .any(|d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "orders")),
             "Should not have DbObjectId::Type for table composite type"
         );
 
         // Should also depend on the order_history table
         assert!(
-            deps.contains(&DbObjectId::Table {
+            deps.contains(&AttrTarget::object(DbObjectId::Table {
                 schema: "public".to_string(),
                 name: "order_history".to_string()
-            }),
+            })),
             "View should depend on order_history table"
         );
     })
@@ -838,10 +900,10 @@ async fn test_fetch_view_with_collation_dependency() {
             .expect("sorted_people view should exist");
 
         assert!(
-            view.depends_on().contains(&DbObjectId::Collation {
+            view.depends_on().contains(&AttrTarget::object(DbObjectId::Collation {
                 schema: "public".to_string(),
                 name: "case_insensitive".to_string()
-            }),
+            })),
             "view should depend on the collation it references. Deps: {:?}",
             view.depends_on()
         );
@@ -870,7 +932,7 @@ async fn test_fetch_view_with_system_collation_has_no_collation_dependency() {
             !view
                 .depends_on()
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Collation { .. })),
+                .any(|d| matches!(&d.object, DbObjectId::Collation { .. })),
             "system collations must not appear as dependencies. Deps: {:?}",
             view.depends_on()
         );

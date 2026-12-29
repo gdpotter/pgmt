@@ -5,6 +5,7 @@ use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::catalog::domain::Domain;
 use pgmt::catalog::raw::domain as raw_domain;
+use pgmt::catalog::target::AttrTarget;
 use pgmt::diff::domains::diff;
 use pgmt::diff::operations::{
     CommentOperation, DomainOperation, MigrationStep, SqlRenderer, TypeOperation,
@@ -683,10 +684,10 @@ async fn test_domain_with_custom_type_dependency() -> Result<()> {
 
                 // Should have dependency on the type
                 use pgmt::catalog::id::DbObjectId;
-                assert!(domain.depends_on.contains(&DbObjectId::Type {
+                assert!(domain.depends_on.contains(&AttrTarget::object(DbObjectId::Type {
                     schema: "test_schema".to_string(),
                     name: "priority".to_string(),
-                }));
+                })));
 
                 Ok(())
             },

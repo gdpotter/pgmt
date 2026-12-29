@@ -6,6 +6,7 @@ use pgmt::catalog::policy::{Policy, PolicyCommand};
 use pgmt::catalog::raw::policy as raw_policy;
 use pgmt::catalog::raw::table as raw_table;
 use pgmt::catalog::table::Table;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 use std::collections::HashSet;
 
@@ -39,20 +40,20 @@ async fn test_fetch_policy_view_dependency() {
 
         // Policy should depend on the parent table
         assert!(
-            policy.depends_on.contains(&DbObjectId::Table {
+            policy.depends_on.contains(&AttrTarget::object(DbObjectId::Table {
                 schema: "public".to_string(),
                 name: "accounts".to_string(),
-            }),
+            })),
             "Policy should depend on its parent table, but depends_on is: {:?}",
             policy.depends_on
         );
 
         // Policy should also depend on the view referenced in its USING expression
         assert!(
-            policy.depends_on.contains(&DbObjectId::View {
+            policy.depends_on.contains(&AttrTarget::object(DbObjectId::View {
                 schema: "public".to_string(),
                 name: "active_tenants".to_string(),
-            }),
+            })),
             "Policy should depend on view referenced in USING expression, but depends_on is: {:?}",
             policy.depends_on
         );
@@ -306,10 +307,10 @@ async fn test_fetch_table_rls_settings() {
 
 #[tokio::test]
 async fn test_policy_dependencies() -> Result<()> {
-    let depends_on = vec![DbObjectId::Table {
+    let depends_on = vec![AttrTarget::object(DbObjectId::Table {
         schema: "public".to_string(),
         name: "users".to_string(),
-    }];
+    })];
 
     let policy = Policy {
         schema: "public".to_string(),
@@ -327,10 +328,10 @@ async fn test_policy_dependencies() -> Result<()> {
     let deps = policy.depends_on();
 
     assert_eq!(deps.len(), 1);
-    assert!(deps.contains(&DbObjectId::Table {
+    assert!(deps.contains(&AttrTarget::object(DbObjectId::Table {
         schema: "public".to_string(),
         name: "users".to_string(),
-    }));
+    })));
 
     Ok(())
 }
@@ -446,47 +447,35 @@ async fn test_fetch_policy_column_dependencies() {
         let policy = &policies[0];
 
         // Policy should depend on the table
-        assert!(policy.depends_on.contains(&DbObjectId::Table {
+        assert!(policy.depends_on.contains(&AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "orders".to_string(),
-        }));
+        })));
 
         // Policy should have column-level dependencies for columns referenced in expression
         // Note: PostgreSQL tracks these via pg_depend with refobjsubid > 0
         let column_deps: HashSet<_> = policy
             .depends_on
             .iter()
-            .filter(|d| matches!(d, DbObjectId::Column { .. }))
+            .filter(|d| d.column_name().is_some())
             .collect();
 
         // Should have dependencies on tenant_id and status columns
         assert!(
-            column_deps.contains(&&DbObjectId::Column {
-                schema: "public".to_string(),
-                table: "orders".to_string(),
-                column: "tenant_id".to_string(),
-            }),
+            column_deps.contains(&&AttrTarget::column(DbObjectId::Table { schema: "public".to_string(), name: "orders".to_string() }, "tenant_id")),
             "Policy should depend on tenant_id column, but depends_on is: {:?}",
             policy.depends_on
         );
 
         assert!(
-            column_deps.contains(&&DbObjectId::Column {
-                schema: "public".to_string(),
-                table: "orders".to_string(),
-                column: "status".to_string(),
-            }),
+            column_deps.contains(&&AttrTarget::column(DbObjectId::Table { schema: "public".to_string(), name: "orders".to_string() }, "status")),
             "Policy should depend on status column, but depends_on is: {:?}",
             policy.depends_on
         );
 
         // Should NOT have dependency on 'amount' column (not referenced in policy)
         assert!(
-            !column_deps.contains(&&DbObjectId::Column {
-                schema: "public".to_string(),
-                table: "orders".to_string(),
-                column: "amount".to_string(),
-            }),
+            !column_deps.contains(&&AttrTarget::column(DbObjectId::Table { schema: "public".to_string(), name: "orders".to_string() }, "amount")),
             "Policy should NOT depend on unreferenced amount column"
         );
     })

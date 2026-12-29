@@ -5,6 +5,7 @@ use anyhow::Result;
 use pgmt::catalog::constraint::{Constraint, ConstraintType, Deferral};
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::constraint as raw_constraint;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Constraint>> {
@@ -243,16 +244,18 @@ async fn test_fetch_constraint_dependencies() -> Result<()> {
 
         // Should depend on both tables, and on the column it references
         assert_eq!(fk_constraint.depends_on().len(), 3);
+        assert!(
+            fk_constraint
+                .depends_on()
+                .iter()
+                .any(|dep| { dep.column_name() == Some("id") && dep.name() == "users" })
+        );
         assert!(fk_constraint.depends_on().iter().any(|dep| {
-            matches!(dep, pgmt::catalog::id::DbObjectId::Column { table, column, .. }
-                if table == "users" && column == "id")
-        }));
-        assert!(fk_constraint.depends_on().iter().any(|dep| {
-            matches!(dep, pgmt::catalog::id::DbObjectId::Table { schema, name }
+            matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                 if schema == "public" && name == "orders")
         }));
         assert!(fk_constraint.depends_on().iter().any(|dep| {
-            matches!(dep, pgmt::catalog::id::DbObjectId::Table { schema, name }
+            matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                 if schema == "public" && name == "users")
         }));
 
@@ -294,16 +297,20 @@ async fn test_fetch_foreign_key_depends_on_referenced_unique_key() -> Result<()>
         assert!(
             fk_on("tenant_id")
                 .depends_on()
-                .contains(&DbObjectId::Constraint {
+                .contains(&AttrTarget::object(DbObjectId::Constraint {
                     schema: "public".to_string(),
                     table: "users".to_string(),
                     name: "users_tenant_id_key".to_string(),
-                })
+                }))
         );
-        assert!(fk_on("email").depends_on().contains(&DbObjectId::Index {
-            schema: "public".to_string(),
-            name: "users_email_key_idx".to_string(),
-        }));
+        assert!(
+            fk_on("email")
+                .depends_on()
+                .contains(&AttrTarget::object(DbObjectId::Index {
+                    schema: "public".to_string(),
+                    name: "users_email_key_idx".to_string(),
+                }))
+        );
 
         Ok(())
     })
@@ -343,20 +350,20 @@ async fn test_fetch_check_constraint_dependencies_from_its_expression() -> Resul
         };
 
         assert!(
-            by_name("value_positive").contains(&DbObjectId::Function {
+            by_name("value_positive").contains(&AttrTarget::object(DbObjectId::Function {
                 schema: "public".to_string(),
                 name: "is_positive".to_string(),
                 arguments: "n integer".to_string(),
-            }),
+            })),
             "expected an edge to is_positive, got {:?}",
             by_name("value_positive")
         );
         assert!(
-            by_name("reflexive").contains(&DbObjectId::Operator {
+            by_name("reflexive").contains(&AttrTarget::object(DbObjectId::Operator {
                 schema: "public".to_string(),
                 name: "===".to_string(),
                 arguments: "integer, integer".to_string(),
-            }),
+            })),
             "expected an edge to ===, got {:?}",
             by_name("reflexive")
         );

@@ -5,6 +5,7 @@
 //! `format_type` for a column's rendered type, `pg_get_expr` for defaults and
 //! generation expressions, and the aggregated column list of a primary key.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -273,9 +274,9 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             Vec::new(),
             None,
             None,
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: schema.to_string(),
-            }],
+            })],
         );
         table.rls_enabled = row.rls_enabled;
         table.rls_forced = row.rls_forced;
@@ -314,24 +315,16 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         let resolved = shared.resolve_type(row.type_oid);
         let mut depends_on = Vec::new();
         if let Some(dep) = resolved.as_ref().and_then(|t| t.dependency()) {
-            depends_on.push(dep);
+            depends_on.push(dep.into());
         }
 
         // A DEFAULT can only name its own table through a constant such as
         // `'t'::regclass`, and a generation expression reads its own columns;
         // neither is a dependency on anything else.
-        let own = &converted.objects[idx].table;
+        let own = converted.objects[idx].table.id();
         let mut expression_depends_on =
             shared.column_references(Class::PgAttrdef, row.attrelid, row.attnum);
-        expression_depends_on.retain(|dep| match dep {
-            DbObjectId::Table { schema, name }
-            | DbObjectId::Column {
-                schema,
-                table: name,
-                ..
-            } => (schema, name) != (&own.schema, &own.name),
-            _ => true,
-        });
+        expression_depends_on.retain(|dep| dep.object != own);
         dedup_preserving_order(&mut expression_depends_on);
 
         // A user-defined type is rendered schema-qualified; a built-in or an
@@ -368,7 +361,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            depends_on.push(collation.id());
+            depends_on.push(collation.id().into());
         }
 
         let identity = match IdentityKind::from_attidentity(row.attidentity.as_deref()) {

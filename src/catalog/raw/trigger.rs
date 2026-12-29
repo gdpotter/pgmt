@@ -6,6 +6,7 @@
 //! (timing, events, WHEN clause, arguments), and
 //! `pg_get_function_identity_arguments` for the trigger function's identity.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -208,23 +209,23 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
             })?;
 
         let mut depends_on = vec![
-            DbObjectId::Table {
+            AttrTarget::object(DbObjectId::Table {
                 schema: schema.to_string(),
                 name: row.table_name.clone(),
-            },
-            DbObjectId::Function {
+            }),
+            AttrTarget::object(DbObjectId::Function {
                 schema: function_schema.to_string(),
                 name: row.function_name.clone(),
                 arguments: row.function_args.clone(),
-            },
+            }),
         ];
         if let (Some(namespace), Some(name)) = (row.from_table_namespace, &row.from_table_name)
             && let Some(from_schema) = shared.namespaces.name(namespace)
         {
-            depends_on.push(DbObjectId::Table {
+            depends_on.push(AttrTarget::object(DbObjectId::Table {
                 schema: from_schema.to_string(),
                 name: name.clone(),
-            });
+            }));
         }
 
         converted.objects.push((

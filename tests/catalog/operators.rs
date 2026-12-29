@@ -4,6 +4,7 @@ use anyhow::Result;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::operator::Operator;
 use pgmt::catalog::raw::operator as raw_operator;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Operator>> {
@@ -70,19 +71,20 @@ async fn test_fetch_operator_dependencies() {
         let deps = operators[0].depends_on();
 
         // Schema, implementing function, and the operand type are all dependencies.
-        assert!(deps.contains(&DbObjectId::Schema {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
             name: "public".to_string()
-        }));
+        })));
         assert!(
-            deps.iter()
-                .any(|d| matches!(d, DbObjectId::Function { name, .. } if name == "money_eq")),
+            deps.iter().any(
+                |d| matches!(&d.object, DbObjectId::Function { name, .. } if name == "money_eq")
+            ),
             "deps: {deps:?}"
         );
         assert!(
-            deps.contains(&DbObjectId::Type {
+            deps.contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
                 name: "money_amount".to_string()
-            }),
+            })),
             "deps: {deps:?}"
         );
 
@@ -91,7 +93,7 @@ async fn test_fetch_operator_dependencies() {
         assert!(
             !deps
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Operator { .. })),
+                .any(|d| matches!(&d.object, DbObjectId::Operator { .. })),
             "operator must not depend on its commutator/negator: {deps:?}"
         );
     })
@@ -175,15 +177,15 @@ async fn test_fetch_operator_with_array_operand() {
         // type `_color`.
         let deps = op.depends_on();
         assert!(
-            deps.contains(&DbObjectId::Type {
+            deps.contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
                 name: "color".to_string()
-            }),
+            })),
             "expected element-type dependency on color, got {deps:?}"
         );
         assert!(
             !deps.iter().any(|d| matches!(
-                d,
+                &d.object,
                 DbObjectId::Type { name, .. } if name == "_color"
             )),
             "must not depend on the array type _color: {deps:?}"

@@ -14,6 +14,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::id::DbObjectId;
+use crate::catalog::target::AttrTarget;
 use crate::catalog::utils::is_system_schema;
 use crate::diff::operations::{
     ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation,
@@ -107,7 +108,7 @@ fn missing_dependencies(
     steps: &[MigrationStep],
     old_catalog: &Catalog,
     new_catalog: &Catalog,
-) -> BTreeSet<(DbObjectId, DbObjectId)> {
+) -> BTreeSet<(DbObjectId, AttrTarget)> {
     let (old_ids, new_ids) = (old_catalog.object_ids(), new_catalog.object_ids());
     let mut missing = BTreeSet::new();
     for step in steps {
@@ -118,7 +119,7 @@ fn missing_dependencies(
         };
         let id = step.id();
         for dep in catalog.forward_deps.get(&id).into_iter().flatten() {
-            if !Catalog::id_present_in(ids, dep) {
+            if !Catalog::id_present_in(ids, &dep.object) {
                 missing.insert((id.clone(), dep.clone()));
             }
         }
@@ -392,13 +393,13 @@ pub fn annotate(
     // schemas, which are expected to be missing — they may be filtered by
     // config).
     for (object_id, missing_dep) in missing_dependencies(&steps, old_catalog, new_catalog) {
-        if let Some(schema) = missing_dep.schema()
+        if let Some(schema) = missing_dep.object.schema()
             && is_system_schema(schema)
         {
             continue;
         }
         warn!(
-            "{:?} depends on {:?} which is not in the catalog (may be filtered by config)",
+            "{} depends on {} which is not in the catalog (may be filtered by config)",
             object_id, missing_dep
         );
     }
@@ -945,7 +946,7 @@ mod tests {
         };
         let steps = vec![table_create("public", "a"), table_create("public", "b")];
         let mut new_catalog = Catalog::empty();
-        new_catalog.forward_deps.insert(a, vec![b]);
+        new_catalog.forward_deps.insert(a, vec![b.into()]);
         let empty = Catalog::empty();
         let edges = collect_edges(&steps, &empty, &new_catalog);
         assert!(
@@ -969,7 +970,7 @@ mod tests {
         };
         let steps = vec![table_drop("public", "a"), table_drop("public", "b")];
         let mut old_catalog = Catalog::empty();
-        old_catalog.forward_deps.insert(a, vec![b]);
+        old_catalog.forward_deps.insert(a, vec![b.into()]);
         let empty = Catalog::empty();
         let edges = collect_edges(&steps, &old_catalog, &empty);
         assert!(
@@ -993,7 +994,7 @@ mod tests {
             target: AttrTarget::object(schema.clone()),
             privileges: vec!["USAGE".to_string()],
             with_grant_option: false,
-            depends_on: vec![schema],
+            depends_on: vec![schema.into()],
             object_owner: "owner".to_string(),
             is_default_acl: false,
         };

@@ -61,6 +61,7 @@ mod tests {
     use super::*;
     use crate::catalog::collation::CollationProvider;
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::target::AttrTarget;
 
     fn test_collation() -> Collation {
         Collation {
@@ -73,9 +74,9 @@ mod tests {
             lc_ctype: None,
             rules: None,
             comment: None,
-            depends_on: vec![DbObjectId::Schema {
+            depends_on: vec![AttrTarget::object(DbObjectId::Schema {
                 name: "public".to_string(),
-            }],
+            })],
         }
     }
 

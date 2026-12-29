@@ -11,6 +11,7 @@ use std::path::Path;
 use tracing::debug;
 
 use crate::catalog::id::{DbObjectId, capitalize};
+use crate::catalog::target::AttrTarget;
 use crate::config::Config;
 use crate::db::cleaner;
 use crate::db::connection::connect_with_retry;
@@ -29,9 +30,9 @@ pub enum OutputFormat {
 pub struct ObjectDependencyInfo {
     pub id: DbObjectId,
     pub source_file: Option<String>,
-    pub intrinsic_dependencies: Vec<DbObjectId>,
-    pub augmented_dependencies: Vec<DbObjectId>,
-    pub all_dependencies: Vec<DbObjectId>,
+    pub intrinsic_dependencies: Vec<AttrTarget>,
+    pub augmented_dependencies: Vec<AttrTarget>,
+    pub all_dependencies: Vec<AttrTarget>,
 }
 
 /// Complete dependency report
@@ -100,11 +101,14 @@ pub async fn cmd_debug_dependencies(
             .augmentation
             .additional_dependencies
             .get(object_id)
+            .into_iter()
+            .flatten()
             .cloned()
-            .unwrap_or_default();
+            .map(AttrTarget::object)
+            .collect::<Vec<_>>();
 
         // Combine intrinsic + augmented for all_dependencies
-        let mut all_deps: Vec<&DbObjectId> = intrinsic_deps.iter().collect();
+        let mut all_deps: Vec<&AttrTarget> = intrinsic_deps.iter().collect();
         for aug in &augmented_deps {
             if !all_deps.contains(&aug) {
                 all_deps.push(aug);
@@ -137,8 +141,11 @@ pub async fn cmd_debug_dependencies(
             .augmentation
             .additional_dependencies
             .get(object_id)
+            .into_iter()
+            .flatten()
             .cloned()
-            .unwrap_or_default();
+            .map(AttrTarget::object)
+            .collect::<Vec<_>>();
 
         objects.push(ObjectDependencyInfo {
             id: object_id.clone(),
@@ -215,14 +222,14 @@ fn print_text_report(report: &DependencyReport) {
         if !obj_info.intrinsic_dependencies.is_empty() {
             println!("    Intrinsic (from PostgreSQL):");
             for dep in &obj_info.intrinsic_dependencies {
-                println!("      → {}", format_object_id(dep));
+                println!("      → {}", format_dependency(dep));
             }
         }
 
         if !obj_info.augmented_dependencies.is_empty() {
             println!("    Augmented (from -- require:):");
             for dep in &obj_info.augmented_dependencies {
-                println!("      → {}", format_object_id(dep));
+                println!("      → {}", format_dependency(dep));
             }
         }
 
@@ -231,6 +238,18 @@ fn print_text_report(report: &DependencyReport) {
             println!("    (no dependencies)");
         }
         println!();
+    }
+}
+
+/// What an object depends on, as the text report shows it.
+fn format_dependency(dependency: &AttrTarget) -> String {
+    match &dependency.sub {
+        None => format_object_id(&dependency.object),
+        Some(_) => format!(
+            "{}: {}",
+            capitalize(dependency.kind()),
+            dependency.full_name()
+        ),
     }
 }
 
@@ -287,15 +306,6 @@ mod tests {
                 "Constraint: app.t.c",
             ),
             (
-                DbObjectId::Column {
-                    schema: s("app"),
-                    table: s("t"),
-                    column: s("x"),
-                },
-                r#"{"type":"Column","schema":"app","table":"t","column":"x"}"#,
-                "Column: app.t.x",
-            ),
-            (
                 DbObjectId::Cast {
                     source: s("text"),
                     target: s("app.ty"),
@@ -312,7 +322,7 @@ mod tests {
             ),
             (
                 DbObjectId::Comment {
-                    object_id: Box::new(table),
+                    object_id: Box::new(table.clone()),
                 },
                 r#"{"type":"Comment","object_id":{"type":"Table","schema":"app","name":"t"}}"#,
                 "Comment on Table: app.t",
@@ -321,6 +331,16 @@ mod tests {
         for (id, json, text) in cases {
             assert_eq!(serde_json::to_string(&id).unwrap(), json);
             assert_eq!(format_object_id(&id), text);
+            let dependency = AttrTarget::object(id);
+            assert_eq!(serde_json::to_string(&dependency).unwrap(), json);
+            assert_eq!(format_dependency(&dependency), text);
         }
+
+        let column = AttrTarget::column(table, "x");
+        assert_eq!(
+            serde_json::to_string(&column).unwrap(),
+            r#"{"type":"Column","schema":"app","table":"t","column":"x"}"#
+        );
+        assert_eq!(format_dependency(&column), "Column: app.t.x");
     }
 }

@@ -96,12 +96,12 @@ async fn test_augmented_catalog_loading() {
 
         let deps = table_deps.unwrap();
         assert!(
-            deps.contains(&schema_id),
+            deps.contains(&schema_id.clone().into()),
             "Table should have file-based dependency on schema"
         );
 
         // Verify reverse dependencies
-        let schema_reverse_deps = catalog.reverse_deps.get(&schema_id);
+        let schema_reverse_deps = catalog.reverse_deps.get(&schema_id.into());
         assert!(schema_reverse_deps.is_some());
         let reverse_deps = schema_reverse_deps.unwrap();
         assert!(

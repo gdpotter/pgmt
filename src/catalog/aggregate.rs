@@ -4,6 +4,7 @@
 //! Loading lives in `catalog::raw::aggregate`.
 
 use super::id::{DbObjectId, DependsOn};
+use crate::catalog::target::AttrTarget;
 
 /// Represents a PostgreSQL aggregate function
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub struct Aggregate {
     /// Complete CREATE AGGREGATE statement (reconstructed)
     pub definition: String,
     pub comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl Aggregate {
@@ -53,7 +54,7 @@ impl DependsOn for Aggregate {
         }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

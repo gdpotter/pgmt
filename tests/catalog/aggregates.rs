@@ -4,6 +4,7 @@ use anyhow::Result;
 use pgmt::catalog::aggregate::Aggregate;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::aggregate as raw_aggregate;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Aggregate>> {
@@ -160,15 +161,15 @@ async fn test_fetch_aggregate_dependencies() -> Result<()> {
 
         // Should depend on schema
         let deps = agg.depends_on();
-        assert!(deps.contains(&DbObjectId::Schema {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Schema {
             name: "public".to_string()
-        }));
+        })));
 
         // Should depend on state transition function
         // The sfunc takes (state, value) so arguments are from the aggregate's query result
         let sfunc_dep = deps
             .iter()
-            .find(|d| matches!(d, DbObjectId::Function { name, .. } if name == "my_sfunc"));
+            .find(|d| matches!(&d.object, DbObjectId::Function { name, .. } if name == "my_sfunc"));
         assert!(
             sfunc_dep.is_some(),
             "Should depend on state transition function. Actual deps: {:?}",
@@ -269,10 +270,10 @@ async fn test_fetch_aggregate_with_custom_state_type() -> Result<()> {
 
         // Should depend on custom state type
         let deps = agg.depends_on();
-        assert!(deps.contains(&DbObjectId::Type {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "running_stats".to_string(),
-        }));
+        })));
 
         Ok(())
     })
@@ -436,14 +437,14 @@ async fn test_aggregate_with_custom_array_state_type() -> Result<()> {
 
         // Should depend on base type "item", not internal "_item"
         let deps = agg.depends_on();
-        assert!(deps.contains(&DbObjectId::Type {
+        assert!(deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "item".to_string()
-        }));
-        assert!(!deps.contains(&DbObjectId::Type {
+        })));
+        assert!(!deps.contains(&AttrTarget::object(DbObjectId::Type {
             schema: "public".to_string(),
             name: "_item".to_string()
-        }));
+        })));
 
         Ok(())
     })
@@ -492,9 +493,9 @@ async fn test_aggregate_with_extension_state_type() -> Result<()> {
         // Should depend on Extension, not Type
         let deps = agg.depends_on();
         assert!(
-            deps.contains(&DbObjectId::Extension {
+            deps.contains(&AttrTarget::object(DbObjectId::Extension {
                 name: "hstore".to_string()
-            }),
+            })),
             "Aggregate should depend on DbObjectId::Extension for extension state type. Deps: {:?}",
             deps
         );
@@ -503,7 +504,7 @@ async fn test_aggregate_with_extension_state_type() -> Result<()> {
         assert!(
             !deps
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "hstore")),
+                .any(|d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "hstore")),
             "Should not have DbObjectId::Type for extension state type"
         );
 
@@ -552,10 +553,10 @@ async fn test_aggregate_with_domain_state_type() -> Result<()> {
         // Should depend on Domain, not Type
         let deps = agg.depends_on();
         assert!(
-            deps.contains(&DbObjectId::Domain {
+            deps.contains(&AttrTarget::object(DbObjectId::Domain {
                 schema: "public".to_string(),
                 name: "positive_int".to_string(),
-            }),
+            })),
             "Aggregate should depend on DbObjectId::Domain for domain state type. Deps: {:?}",
             deps
         );
@@ -564,7 +565,7 @@ async fn test_aggregate_with_domain_state_type() -> Result<()> {
         assert!(
             !deps
                 .iter()
-                .any(|d| matches!(d, DbObjectId::Type { name, .. } if name == "positive_int")),
+                .any(|d| matches!(&d.object, DbObjectId::Type { name, .. } if name == "positive_int")),
             "Should not have DbObjectId::Type for domain state type"
         );
 
@@ -616,7 +617,7 @@ async fn test_aggregate_reusing_one_routine_depends_on_it_once() {
             aggregate
                 .depends_on
                 .iter()
-                .filter(|d| **d == accumulate)
+                .filter(|d| d.object == accumulate)
                 .count(),
             1,
             "expected one edge to accumulate, got {:?}",

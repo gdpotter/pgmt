@@ -5,6 +5,7 @@
 
 use super::id::{DbObjectId, DependsOn};
 use super::index::IndexColumn;
+use crate::catalog::target::AttrTarget;
 
 /* ---------- Data structures ---------- */
 
@@ -101,7 +102,7 @@ pub struct Constraint {
     pub constraint_type: ConstraintType,
     pub validity: Validity,
     pub comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl Constraint {
@@ -119,7 +120,7 @@ impl DependsOn for Constraint {
         self.id()
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

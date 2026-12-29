@@ -5,6 +5,7 @@ use anyhow::Result;
 use pgmt::catalog::id::{DbObjectId, DependsOn};
 use pgmt::catalog::raw::sequence as raw_sequence;
 use pgmt::catalog::sequence::Sequence;
+use pgmt::catalog::target::AttrTarget;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<Sequence>> {
@@ -36,9 +37,9 @@ async fn test_fetch_basic_sequence() -> Result<()> {
         assert_eq!(seq.depends_on().len(), 1);
         assert_eq!(
             seq.depends_on()[0],
-            DbObjectId::Schema {
+            AttrTarget::object(DbObjectId::Schema {
                 name: "test_schema".to_string()
-            }
+            })
         );
 
         Ok(())
@@ -195,9 +196,9 @@ async fn test_sequence_id_and_dependencies() -> Result<()> {
         assert_eq!(deps.len(), 1);
         assert_eq!(
             deps[0],
-            DbObjectId::Schema {
+            AttrTarget::object(DbObjectId::Schema {
                 name: "test_schema".to_string()
-            }
+            })
         );
 
         Ok(())

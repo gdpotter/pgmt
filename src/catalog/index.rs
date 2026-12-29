@@ -5,6 +5,7 @@
 
 use super::collation::CollationRef;
 use super::id::{DbObjectId, DependsOn};
+use crate::catalog::target::AttrTarget;
 
 /* ---------- Data structures ---------- */
 
@@ -79,7 +80,7 @@ pub struct Index {
     pub tablespace: Option<String>,
     pub storage_parameters: Vec<(String, String)>, // WITH (...) options
     pub comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl Index {
@@ -96,7 +97,7 @@ impl DependsOn for Index {
         self.id()
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

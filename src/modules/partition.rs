@@ -265,7 +265,7 @@ pub(crate) fn detect_partition_divergence(
             continue; // not dropped
         }
         let owner = historical_module.as_deref();
-        let Some(referrers) = old_catalog.reverse_deps.get(object) else {
+        let Some(referrers) = old_catalog.reverse_deps.get(&object.clone().into()) else {
             continue;
         };
         let mut breaking: BTreeSet<&str> = BTreeSet::new();
@@ -455,7 +455,9 @@ pub fn validate_module_references(
             continue;
         }
 
-        for dep in deps {
+        // Each column an object uses is a dependency of its own.
+        let used: BTreeSet<&DbObjectId> = deps.iter().map(|dep| &dep.object).collect();
+        for dep in used {
             let to = partition.module_for_object(dep, mapping)?;
             match (from, to) {
                 // Into the base, or within one module: always fine.
@@ -517,6 +519,7 @@ fn dependency_closures(config: &Config) -> BTreeMap<String, BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::target::AttrTarget;
     use crate::config::types::{ModuleSpec, Modules};
 
     /// (name, paths, depends_on, conflicts_with)
@@ -658,15 +661,20 @@ mod tests {
         // billing → core: declared dependency, fine.
         catalog
             .forward_deps
-            .insert(invoices.clone(), vec![users.clone()]);
-        // analytics → core: NOT declared → warning.
-        catalog
-            .forward_deps
-            .insert(events.clone(), vec![users.clone()]);
+            .insert(invoices.clone(), vec![users.clone().into()]);
+        // analytics → core: NOT declared → one warning, for all it uses of it.
+        catalog.forward_deps.insert(
+            events.clone(),
+            vec![
+                AttrTarget::column(users.clone(), "id"),
+                AttrTarget::column(users.clone(), "email"),
+                users.clone().into(),
+            ],
+        );
         // base → billing: error.
         catalog
             .forward_deps
-            .insert(base_view.clone(), vec![invoices.clone()]);
+            .insert(base_view.clone(), vec![invoices.clone().into()]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "errors: {:?}", report.errors);
@@ -704,7 +712,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(c_obj.clone(), vec![base_obj.clone()]);
+            .insert(c_obj.clone(), vec![base_obj.clone().into()]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert!(report.is_clean(), "{:?}", report);
@@ -731,7 +739,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(owner_grant.clone(), vec![users.clone()]);
+            .insert(owner_grant.clone(), vec![users.clone().into()]);
 
         // Attached state with no owning file is intra-module by construction.
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
@@ -761,7 +769,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(explicit_grant.clone(), vec![users.clone()]);
+            .insert(explicit_grant.clone(), vec![users.clone().into()]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "{:?}", report);
@@ -857,7 +865,7 @@ mod tests {
         let mut catalog = Catalog::empty();
         catalog
             .forward_deps
-            .insert(us_obj.clone(), vec![eu_obj.clone()]);
+            .insert(us_obj.clone(), vec![eu_obj.clone().into()]);
 
         let report = validate_module_references(&catalog, &mapping, &partition, &config)?;
         assert_eq!(report.errors.len(), 1, "{:?}", report);

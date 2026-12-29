@@ -8,6 +8,7 @@
 //! A policy depends on what its expressions name. The columns among those make a
 //! cascade precise enough to recreate only the policies reading a changed one.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -146,10 +147,10 @@ pub fn convert(raw: &RawPolicies, shared: &SharedCatalog) -> Result<Converted<(O
                 using_expr: row.using_expr.clone(),
                 with_check_expr: row.with_check_expr.clone(),
                 comment: None,
-                depends_on: vec![DbObjectId::Table {
+                depends_on: vec![AttrTarget::object(DbObjectId::Table {
                     schema: schema.to_string(),
                     name: row.table_name.clone(),
-                }],
+                })],
             },
         ));
     }

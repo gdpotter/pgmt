@@ -57,6 +57,7 @@ fn triggers_differ_structurally(old: &Trigger, new: &Trigger) -> bool {
 mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::target::AttrTarget;
 
     fn create_test_trigger(name: &str) -> Trigger {
         Trigger {
@@ -69,15 +70,15 @@ mod tests {
             function_args: "".to_string(),
             comment: None,
             depends_on: vec![
-                DbObjectId::Table {
+                AttrTarget::object(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "users".to_string(),
-                },
-                DbObjectId::Function {
+                }),
+                AttrTarget::object(DbObjectId::Function {
                     schema: "public".to_string(),
                     name: "set_updated_at".to_string(),
                     arguments: "".to_string(),
-                },
+                }),
             ],
             definition: format!(
                 "CREATE TRIGGER {} BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()",

@@ -312,10 +312,10 @@ async fn test_same_named_collations_in_different_schemas() -> Result<()> {
 
                 // The domain's dependency points at the right collation.
                 assert!(final_catalog.domains[0].depends_on.contains(
-                    &DbObjectId::Collation {
+                    &AttrTarget::object(DbObjectId::Collation {
                         schema: "schema_b".to_string(),
                         name: "ci".to_string()
-                    }
+                    })
                 ));
                 Ok(())
             },

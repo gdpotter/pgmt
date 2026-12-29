@@ -1,5 +1,6 @@
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
+use pgmt::catalog::target::AttrTarget;
 use pgmt::diff::operations::{CommentOperation, MigrationStep, TriggerOperation};
 
 #[tokio::test]
@@ -711,15 +712,23 @@ async fn test_trigger_dependency_ordering() -> Result<()> {
 
                 // Verify trigger dependencies
                 use pgmt::catalog::id::DbObjectId;
-                assert!(trigger.depends_on.contains(&DbObjectId::Table {
-                    schema: "test_schema".to_string(),
-                    name: "users".to_string(),
-                }));
-                assert!(trigger.depends_on.contains(&DbObjectId::Function {
-                    schema: "test_schema".to_string(),
-                    name: "generic_audit".to_string(),
-                    arguments: "".to_string(),
-                }));
+                assert!(
+                    trigger
+                        .depends_on
+                        .contains(&AttrTarget::object(DbObjectId::Table {
+                            schema: "test_schema".to_string(),
+                            name: "users".to_string(),
+                        }))
+                );
+                assert!(
+                    trigger
+                        .depends_on
+                        .contains(&AttrTarget::object(DbObjectId::Function {
+                            schema: "test_schema".to_string(),
+                            name: "generic_audit".to_string(),
+                            arguments: "".to_string(),
+                        }))
+                );
 
                 Ok(())
             },

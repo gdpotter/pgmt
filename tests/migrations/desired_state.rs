@@ -8,6 +8,7 @@ use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::catalog::id::DbObjectId;
+use pgmt::catalog::target::AttrTarget;
 use pgmt::config::filter::ObjectFilter;
 use pgmt::config::types::{Objects, TrackingTable};
 use pgmt::config::{Config, ShadowDatabase, ShadowResetMode};
@@ -29,7 +30,7 @@ fn write_schema_with_require(root: &std::path::Path) {
     .unwrap();
 }
 
-fn beta_deps(catalog: &pgmt::catalog::Catalog) -> Vec<DbObjectId> {
+fn beta_deps(catalog: &pgmt::catalog::Catalog) -> Vec<AttrTarget> {
     let beta = DbObjectId::Table {
         schema: "public".to_string(),
         name: "beta".to_string(),
@@ -43,10 +44,10 @@ async fn test_build_desired_state_honors_augment_flag() -> Result<()> {
         let temp = tempfile::TempDir::new()?;
         write_schema_with_require(temp.path());
 
-        let alpha = DbObjectId::Table {
+        let alpha = AttrTarget::object(DbObjectId::Table {
             schema: "public".to_string(),
             name: "alpha".to_string(),
-        };
+        });
 
         let shadow = ShadowDatabase::Url {
             url: db.url(),

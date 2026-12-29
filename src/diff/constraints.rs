@@ -43,6 +43,7 @@ mod tests {
     use super::*;
     use crate::catalog::constraint::{ConstraintType, Deferral};
     use crate::catalog::id::DbObjectId;
+    use crate::catalog::target::AttrTarget;
 
     #[test]
     fn test_foreign_key_diff() {
@@ -65,14 +66,14 @@ mod tests {
             validity: Validity::Valid,
             comment: None,
             depends_on: vec![
-                DbObjectId::Table {
+                AttrTarget::object(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "orders".to_string(),
-                },
-                DbObjectId::Table {
+                }),
+                AttrTarget::object(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "users".to_string(),
-                },
+                }),
             ],
         };
 
@@ -95,14 +96,14 @@ mod tests {
             validity: Validity::Valid,
             comment: None,
             depends_on: vec![
-                DbObjectId::Table {
+                AttrTarget::object(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "orders".to_string(),
-                },
-                DbObjectId::Table {
+                }),
+                AttrTarget::object(DbObjectId::Table {
                     schema: "public".to_string(),
                     name: "users".to_string(),
-                },
+                }),
             ],
         };
 

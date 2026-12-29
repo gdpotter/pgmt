@@ -8,6 +8,7 @@
 //! Primary keys are not raw rows here: the table catalog carries a table's
 //! primary key, including its comment.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -344,10 +345,10 @@ pub fn convert(
             continue;
         }
 
-        let mut depends_on = vec![DbObjectId::Table {
+        let mut depends_on = vec![AttrTarget::object(DbObjectId::Table {
             schema: schema.to_string(),
             name: row.table_name.clone(),
-        }];
+        })];
 
         let deferral = Deferral::new(row.deferrable, row.initially_deferred);
         let constraint_type = match row.contype.as_str() {
@@ -390,10 +391,10 @@ pub fn convert(
                     })?
                     .to_string();
 
-                depends_on.push(DbObjectId::Table {
+                depends_on.push(AttrTarget::object(DbObjectId::Table {
                     schema: referenced_schema.clone(),
                     name: referenced_table.clone(),
-                });
+                }));
                 // The referenced columns must already carry a unique key. A
                 // primary key is part of its table; a unique constraint or a
                 // standalone unique index is an object of its own, and an
@@ -403,15 +404,19 @@ pub fn convert(
                     &row.referenced_key_constraint,
                     &row.referenced_key_index,
                 ) {
-                    (Some("u"), Some(constraint), _) => depends_on.push(DbObjectId::Constraint {
-                        schema: referenced_schema.clone(),
-                        table: referenced_table.clone(),
-                        name: constraint.clone(),
-                    }),
-                    (None, _, Some(index)) => depends_on.push(DbObjectId::Index {
-                        schema: referenced_schema.clone(),
-                        name: index.clone(),
-                    }),
+                    (Some("u"), Some(constraint), _) => {
+                        depends_on.push(AttrTarget::object(DbObjectId::Constraint {
+                            schema: referenced_schema.clone(),
+                            table: referenced_table.clone(),
+                            name: constraint.clone(),
+                        }))
+                    }
+                    (None, _, Some(index)) => {
+                        depends_on.push(AttrTarget::object(DbObjectId::Index {
+                            schema: referenced_schema.clone(),
+                            name: index.clone(),
+                        }))
+                    }
                     _ => {}
                 }
 
@@ -638,7 +643,7 @@ mod tests {
             constraint
                 .depends_on
                 .iter()
-                .filter(|dep| **dep == orders)
+                .filter(|dep| dep.object == orders)
                 .count(),
             1,
             "expected one edge to the table, got {:?}",
@@ -651,10 +656,14 @@ mod tests {
         let raw = only(foreign_key(Some(Oid(100)), Some("users")));
         let converted = convert(&raw, &shared_with_app_schema()).expect("converts");
         let (_, constraint) = &converted.objects[0];
-        assert!(constraint.depends_on.contains(&DbObjectId::Table {
-            schema: "app".to_string(),
-            name: "users".to_string(),
-        }));
+        assert!(
+            constraint
+                .depends_on
+                .contains(&AttrTarget::object(DbObjectId::Table {
+                    schema: "app".to_string(),
+                    name: "users".to_string(),
+                }))
+        );
     }
 
     #[test]

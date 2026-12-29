@@ -4,6 +4,7 @@
 //! columns read through `to_jsonb` because their names move between server
 //! versions.
 
+use crate::catalog::target::AttrTarget;
 use anyhow::{Context, Result};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -208,9 +209,9 @@ pub fn convert(
                 lc_ctype,
                 rules,
                 comment: None,
-                depends_on: vec![DbObjectId::Schema {
+                depends_on: vec![AttrTarget::object(DbObjectId::Schema {
                     name: schema.to_string(),
-                }],
+                })],
             },
         ));
     }

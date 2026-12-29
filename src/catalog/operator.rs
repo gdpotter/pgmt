@@ -4,6 +4,7 @@
 //! Loading lives in `catalog::raw::operator`.
 
 use super::id::{DbObjectId, DependsOn};
+use crate::catalog::target::AttrTarget;
 
 /// A user-defined PostgreSQL operator (`CREATE OPERATOR`).
 ///
@@ -22,7 +23,7 @@ pub struct Operator {
     /// The full reconstructed `CREATE OPERATOR` statement (no trailing `;`).
     pub definition: String,
     pub comment: Option<String>,
-    pub depends_on: Vec<DbObjectId>,
+    pub depends_on: Vec<AttrTarget>,
 }
 
 impl Operator {
@@ -44,7 +45,7 @@ impl DependsOn for Operator {
         }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

@@ -185,8 +185,7 @@ impl SchemaGenerator {
             DbObjectId::Operator { schema, .. } => (schema, "operators".to_string()),
             DbObjectId::Constraint { schema, table, .. }
             | DbObjectId::Trigger { schema, table, .. }
-            | DbObjectId::Policy { schema, table, .. }
-            | DbObjectId::Column { schema, table, .. } => (schema, format!("tables/{table}")),
+            | DbObjectId::Policy { schema, table, .. } => (schema, format!("tables/{table}")),
             DbObjectId::Sequence { schema, name } => {
                 match self.find_owning_table_for_sequence(schema, name) {
                     Some(table) => return self.file_for_object(&table),
@@ -261,15 +260,14 @@ impl SchemaGenerator {
         dependencies.into_iter().collect()
     }
 
-    /// Get dependencies for a migration step
+    /// Get the objects a migration step depends on
     fn get_step_dependencies(&self, step: &MigrationStep) -> Vec<DbObjectId> {
-        let step_id = step.id();
-
-        self.catalog
-            .forward_deps
-            .get(&step_id)
-            .cloned()
-            .unwrap_or_default()
+        let recorded = self.catalog.forward_deps.get(&step.id());
+        recorded
+            .into_iter()
+            .flatten()
+            .map(|dependency| dependency.object.clone())
+            .collect()
     }
 
     /// Write organized files to disk

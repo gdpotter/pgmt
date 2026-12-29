@@ -145,6 +145,7 @@ mod tests {
     use super::*;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::index::{IndexColumn, IndexType};
+    use crate::catalog::target::AttrTarget;
 
     fn create_test_index(name: &str, unique: bool, comment: Option<String>) -> Index {
         Index {
@@ -169,10 +170,10 @@ mod tests {
             tablespace: None,
             storage_parameters: vec![],
             comment,
-            depends_on: vec![DbObjectId::Table {
+            depends_on: vec![AttrTarget::object(DbObjectId::Table {
                 schema: "public".to_string(),
                 name: "users".to_string(),
-            }],
+            })],
         }
     }
 

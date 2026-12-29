@@ -3,6 +3,7 @@
 //! Views are read through `catalog::raw::view`, which fetches the OID-keyed
 //! rows and converts them into these structs.
 use super::id::{DbObjectId, DependsOn};
+use crate::catalog::target::AttrTarget;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewColumn {
@@ -35,7 +36,7 @@ pub struct View {
     pub columns: Vec<ViewColumn>,
     pub comment: Option<String>,
     pub options: ViewOptions,
-    pub depends_on: Vec<DbObjectId>, // populated from pg_depend
+    pub depends_on: Vec<AttrTarget>, // populated from pg_depend
 }
 
 impl View {
@@ -55,7 +56,7 @@ impl DependsOn for View {
         }
     }
 
-    fn depends_on(&self) -> &[DbObjectId] {
+    fn depends_on(&self) -> &[AttrTarget] {
         &self.depends_on
     }
 }

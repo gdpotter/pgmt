@@ -74,7 +74,7 @@ impl ObjectFilter {
     /// A cast isn't in a schema. It is left out if every type and function of its
     /// own that it uses is in an excluded one.
     fn should_include_cast(&self, cast: &catalog::cast::Cast) -> bool {
-        let schemas = cast.depends_on.iter().filter_map(DbObjectId::schema);
+        let schemas = cast.depends_on.iter().filter_map(|d| d.object.schema());
         let mut included = schemas.map(|schema| self.should_include_schema(schema));
         included
             .next()
@@ -442,6 +442,7 @@ mod substrate_filter_tests {
     use crate::catalog::extension::Extension;
     use crate::catalog::id::DbObjectId;
     use crate::catalog::schema::Schema;
+    use crate::catalog::target::AttrTarget;
 
     /// Excluding a substrate schema must also drop its extensions, its entry
     /// in the dependency maps, and anything pointing at it — this is what the
@@ -476,18 +477,18 @@ mod substrate_filter_tests {
                 relocatable: false,
                 comment: None,
                 default_comment: None,
-                depends_on: vec![DbObjectId::Schema {
+                depends_on: vec![AttrTarget::object(DbObjectId::Schema {
                     name: "topology".to_string(),
-                }],
+                })],
             },
         ];
         catalog.forward_deps.insert(
             DbObjectId::Extension {
                 name: "postgis_topology".to_string(),
             },
-            vec![DbObjectId::Schema {
+            vec![AttrTarget::object(DbObjectId::Schema {
                 name: "topology".to_string(),
-            }],
+            })],
         );
         catalog.forward_deps.insert(
             DbObjectId::Extension {
@@ -528,9 +529,11 @@ mod substrate_filter_tests {
             "dependency maps must not retain filtered objects"
         );
         assert!(
-            !filtered.reverse_deps.contains_key(&DbObjectId::Schema {
-                name: "topology".to_string()
-            }),
+            !filtered
+                .reverse_deps
+                .contains_key(&AttrTarget::object(DbObjectId::Schema {
+                    name: "topology".to_string()
+                })),
             "reverse deps must be rebuilt after filtering"
         );
     }

@@ -269,7 +269,7 @@ async fn test_table_with_dependent_view_migration() -> Result<()> {
 
             // Verify view dependencies are still tracked
             let depends_on_users = final_view.depends_on().iter().any(|dep| {
-                matches!(dep, pgmt::catalog::id::DbObjectId::Table { schema, name }
+                matches!(&dep.object, pgmt::catalog::id::DbObjectId::Table { schema, name }
                     if schema == "test_schema" && name == "users")
             });
             assert!(depends_on_users);
