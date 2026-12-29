@@ -7,7 +7,7 @@ use anyhow::Result;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::config::builder::ConfigBuilder;
 use pgmt::config::types::ConfigInput;
-use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
+use pgmt::db::schema_processor::SchemaProcessor;
 use pgmt::modules::{ModulePartition, validate_module_references};
 use std::fs;
 use tempfile::TempDir;
@@ -57,17 +57,9 @@ fn policy(table: &str, name: &str) -> DbObjectId {
 /// Apply a schema directory and return the processed result.
 async fn process(
     db: &crate::helpers::harness::TestDatabase,
-    config: &pgmt::config::Config,
     root: &std::path::Path,
 ) -> Result<pgmt::db::schema_processor::ProcessedSchema> {
-    let processor = SchemaProcessor::new(
-        db.pool().clone(),
-        SchemaProcessorConfig {
-            clean_before_apply: false,
-            objects: config.objects.clone(),
-        },
-    );
-    processor
+    SchemaProcessor::new(db.pool().clone())
         .process_schema_directory(&root.join("schema"))
         .await
 }
@@ -89,7 +81,7 @@ modules:
 "#,
         )?;
 
-        let processed = process(db, &config, project.path()).await?;
+        let processed = process(db, project.path()).await?;
 
         let partition = ModulePartition::from_config(&config)?;
 
@@ -152,7 +144,7 @@ modules:
 "#,
         )?;
 
-        let processed = process(db, &config, project.path()).await?;
+        let processed = process(db, project.path()).await?;
 
         let partition = ModulePartition::from_config(&config)?;
         let report = validate_module_references(
@@ -208,7 +200,7 @@ modules:
     paths: ["schema/core/**"]
 "#,
         )?;
-        let processed = process(db, &config, project.path()).await?;
+        let processed = process(db, project.path()).await?;
         let partition = ModulePartition::from_config(&config)?;
 
         assert_eq!(
@@ -265,7 +257,7 @@ modules:
     depends_on: [core]
 "#,
         )?;
-        let processed = process(db, &with_dep, project.path()).await?;
+        let processed = process(db, project.path()).await?;
         let partition = ModulePartition::from_config(&with_dep)?;
 
         assert_eq!(
@@ -357,7 +349,7 @@ modules:
     depends_on: [core]
 "#,
         )?;
-        let processed = process(db, &config, project.path()).await?;
+        let processed = process(db, project.path()).await?;
         let partition = ModulePartition::from_config(&config)?;
 
         let index = DbObjectId::Index {

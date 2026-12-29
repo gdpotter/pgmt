@@ -97,30 +97,20 @@ pub async fn generate(
         verbose: true,
     };
 
-    // Each pristine-start phase gets its own shadow: the replay leaves the
-    // shadow populated and `clean_shadow_db` is a no-op on branches, so a
-    // shared one would make the schema-file apply collide.
-    //
     // Module projects collect per-section attribution during the replay (which
     // module's section created each object) — that is what lets DROP steps and
     // re-tags be attributed, since dropped objects have no current file.
     let mut historical = HistoricalAttribution::default();
     let attribution = config.modules.is_enabled().then_some(&mut historical);
-    let (baselines, migrations, roles, cfg) = (
-        &baselines_dir,
-        &migrations_dir,
-        &roles_file,
-        &baseline_config,
-    );
+    let (baselines, migrations, cfg) = (&baselines_dir, &migrations_dir, &baseline_config);
     let starting_state = request.starting_state;
     let old_catalog = shadow
-        .with_fresh(|pool| async move {
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
             get_migration_starting_state(
                 &pool,
                 starting_state,
                 baselines,
                 migrations,
-                roles,
                 cfg,
                 config,
                 attribution,
@@ -219,11 +209,10 @@ pub async fn generate(
         )?;
 
         if baseline_config.validate_consistency {
-            let (written, catalog, roles) = (&result.path, &new_catalog, &roles_file);
+            let (written, catalog) = (&result.path, &new_catalog);
             shadow
-                .with_fresh(|pool| async move {
-                    validate_baseline_against_catalog(&pool, written, catalog, cfg, roles, config)
-                        .await
+                .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
+                    validate_baseline_against_catalog(&pool, written, catalog, cfg, config).await
                 })
                 .await?;
         }

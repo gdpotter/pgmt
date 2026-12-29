@@ -213,7 +213,7 @@ fn test_complex_dependency_chain() {
 /// in the unmoduled base. Asserting per-kind ownership is what catches that.
 #[tokio::test]
 async fn test_each_file_owns_the_objects_it_creates() -> anyhow::Result<()> {
-    use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
+    use pgmt::db::schema_processor::SchemaProcessor;
     use std::fs;
 
     with_test_db(async |db| {
@@ -265,13 +265,7 @@ async fn test_each_file_owns_the_objects_it_creates() -> anyhow::Result<()> {
             fs::write(schema.join(name), body)?;
         }
 
-        let processor = SchemaProcessor::new(
-            db.pool().clone(),
-            SchemaProcessorConfig {
-                clean_before_apply: false,
-                objects: Default::default(),
-            },
-        );
+        let processor = SchemaProcessor::new(db.pool().clone());
         let processed = processor.process_schema_directory(&schema).await?;
         let owner = &processed.file_mapping.object_files;
 

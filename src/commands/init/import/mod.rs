@@ -1,15 +1,14 @@
 pub mod database;
-pub mod directory;
-pub mod sql_file;
+pub mod sql_files;
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::Catalog;
+use crate::config::types::{Objects, ShadowDatabase};
 
 pub use database::import_from_database;
-pub use directory::import_from_directory;
-pub use sql_file::{import_from_sql_file, validate_sql_file};
+pub use sql_files::{import_from_sql_files, validate_sql_file};
 
 /// Import source options for schema initialization
 #[derive(Debug, Clone)]
@@ -19,8 +18,6 @@ pub enum ImportSource {
     Database(String),   // Existing database URL
 }
 
-impl ImportSource {}
-
 /// Import a schema from various sources into a temporary shadow database
 /// and return the catalog representation
 ///
@@ -29,22 +26,21 @@ impl ImportSource {}
 /// image (e.g. Supabase's auth/storage) are preserved — the same contract
 /// `pgmt apply` operates under.
 ///
-/// `shadow_url` is the already-provisioned shadow connection string (ignored
-/// for live-database imports, which read the source catalog directly).
+/// A live-database import reads the source directly and leaves the shadow alone.
 pub async fn import_schema(
     source: ImportSource,
-    shadow_url: &str,
+    shadow: &ShadowDatabase,
     roles_file: Option<&Path>,
-    objects: &crate::config::types::Objects,
+    objects: &Objects,
 ) -> Result<Catalog> {
     match source {
         ImportSource::Directory(dir) => {
-            validate_directory_source(&dir)?;
-            import_from_directory(dir, shadow_url, roles_file, objects).await
+            let files = validate_directory_source(&dir)?;
+            import_from_sql_files(&files, shadow, roles_file, objects).await
         }
         ImportSource::SqlFile(file) => {
             validate_sql_file(&file)?;
-            import_from_sql_file(file, shadow_url, roles_file, objects).await
+            import_from_sql_files(&[file], shadow, roles_file, objects).await
         }
         ImportSource::Database(url) => {
             validate_database_url(&url)?;
@@ -53,8 +49,9 @@ pub async fn import_schema(
     }
 }
 
-/// Validate that a directory source is accessible and contains SQL files
-fn validate_directory_source(dir: &Path) -> Result<()> {
+/// The SQL files of a directory source, in the order they run. An error if there
+/// are none.
+fn validate_directory_source(dir: &Path) -> Result<Vec<PathBuf>> {
     if !dir.exists() {
         return Err(anyhow::anyhow!(
             "Directory does not exist: {}",
@@ -77,8 +74,7 @@ fn validate_directory_source(dir: &Path) -> Result<()> {
         ));
     }
 
-    // Silent validation - message already shown during prompt
-    Ok(())
+    Ok(sql_files)
 }
 
 /// Basic validation of database URL format

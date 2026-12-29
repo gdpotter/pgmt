@@ -2,8 +2,8 @@ use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::commands::init::import::ImportSource;
 use pgmt::commands::init::{BaselineCreationConfig, InitOptions, ObjectManagementConfig};
-use pgmt::config::types::{Directories, Objects};
-use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
+use pgmt::config::types::{Directories, Objects, ShadowDatabase, ShadowResetMode};
+use pgmt::db::schema_processor::SchemaProcessor;
 use pgmt::prompts::ShadowDatabaseInput;
 use pgmt::schema_generator::{SchemaGenerator, SchemaGeneratorConfig};
 use std::fs;
@@ -12,6 +12,14 @@ use tempfile::TempDir;
 
 use crate::fixtures::init_test_schemas::create_comprehensive_schema;
 use crate::helpers::harness::with_test_db;
+
+/// The test database itself as the shadow, cleaned before each use.
+fn same_database(url: &str) -> ShadowDatabase {
+    ShadowDatabase::Url {
+        url: url.to_string(),
+        reset: ShadowResetMode::Clean,
+    }
+}
 
 // Integration tests for the init command end-to-end workflow
 // These tests validate the complete init process including:
@@ -777,7 +785,6 @@ async fn test_init_empty_database_has_no_objects() -> Result<()> {
 async fn test_init_sql_file_import_with_roles() -> Result<()> {
     let _shadow_guard = crate::helpers::shadow_guard().await;
     use pgmt::commands::init::import::import_schema;
-    use pgmt::config::types::ShadowDatabase;
 
     let temp_dir = TempDir::new()?;
 
@@ -806,10 +813,9 @@ GRANT SELECT ON import_test_items TO import_test_role;
 
     // Import the schema with the roles file
     // This should apply roles.sql BEFORE schema.sql, allowing the GRANT to succeed
-    let shadow_url = ShadowDatabase::Auto.get_connection_string().await?;
     let catalog = import_schema(
         ImportSource::SqlFile(schema_file),
-        &shadow_url,
+        &ShadowDatabase::Auto,
         Some(roles_file.as_path()),
         &pgmt::config::types::Objects::default(),
     )
@@ -1282,15 +1288,14 @@ async fn test_generated_files_keep_each_object_together() -> Result<()> {
             }
         }
 
-        let rebuilt = SchemaProcessor::new(
-            db.pool().clone(),
-            SchemaProcessorConfig {
-                clean_before_apply: true,
-                objects: Objects::default(),
-            },
-        )
-        .process_schema_directory(dir.path())
-        .await?;
+        let schema_dir = dir.path();
+        let rebuilt = same_database(&db.url())
+            .with_fresh(&Objects::default(), None, |pool| async move {
+                SchemaProcessor::new(pool)
+                    .process_schema_directory(schema_dir)
+                    .await
+            })
+            .await?;
         let steps = pgmt::diff::plan(&catalog, &rebuilt.catalog)?;
         assert!(
             steps.is_empty(),
@@ -1321,9 +1326,9 @@ async fn test_sql_file_import_cleans_preinstalled_shadow_state() -> Result<()> {
             "CREATE SCHEMA topology;\nCREATE TABLE topology.t (id int);\n",
         )?;
 
-        let catalog = pgmt::commands::init::import::import_from_sql_file(
-            dump,
-            &db.url(),
+        let catalog = pgmt::commands::init::import::import_from_sql_files(
+            &[dump],
+            &same_database(&db.url()),
             None,
             &pgmt::config::types::Objects::default(),
         )
@@ -1374,10 +1379,14 @@ async fn test_sql_file_import_preserves_unmanaged_schemas() -> Result<()> {
             exclude: Default::default(),
         };
 
-        let catalog =
-            pgmt::commands::init::import::import_from_sql_file(dump, &db.url(), None, &objects)
-                .await
-                .expect("import referencing a preserved platform schema should succeed");
+        let catalog = pgmt::commands::init::import::import_from_sql_files(
+            &[dump],
+            &same_database(&db.url()),
+            None,
+            &objects,
+        )
+        .await
+        .expect("import referencing a preserved platform schema should succeed");
 
         assert!(
             catalog
@@ -1400,7 +1409,7 @@ async fn test_fetch_substrate_schemas() -> Result<()> {
         db.execute("CREATE SCHEMA tiger").await;
         db.execute("CREATE SCHEMA topology").await;
 
-        let substrate = pgmt::commands::init::commands::fetch_substrate_schemas(&db.url())
+        let substrate = pgmt::commands::init::commands::fetch_substrate_schemas(db.pool())
             .await
             .unwrap();
 

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
+use std::str::FromStr;
 use std::time::Duration;
 use tracing::info;
 use tracing::log::LevelFilter;
@@ -64,128 +65,39 @@ pub async fn connect_to_database(url: &str, label: &str) -> Result<PgPool> {
         })
 }
 
-/// Database connection configuration
-#[derive(Debug, Clone)]
-pub struct ConnectionConfig {
-    /// Maximum number of retries for database connections
-    pub max_retries: u32,
-    /// Delay between connection retries
-    pub retry_delay: Duration,
-}
+const SHADOW_CONNECT_RETRIES: u32 = 5;
+const SHADOW_RETRY_DELAY: Duration = Duration::from_millis(200);
 
-impl Default for ConnectionConfig {
-    fn default() -> Self {
-        Self {
-            max_retries: 5,
-            retry_delay: Duration::from_millis(200),
-        }
-    }
-}
-
-/// Connect to database with retry logic
+/// Connect to a shadow database, retrying while its container starts up.
 ///
-/// This function handles common connection scenarios like Docker container startup timing,
-/// network issues, and other transient connection problems.
-pub async fn connect_with_retry(url: &str) -> Result<PgPool> {
-    connect_with_retry_config(url, &ConnectionConfig::default()).await
-}
-
-/// Connect to database with custom retry configuration
-pub async fn connect_with_retry_config(url: &str, config: &ConnectionConfig) -> Result<PgPool> {
-    let mut last_error = None;
-
-    for attempt in 0..=config.max_retries {
-        match pgmt_pool_options().connect(url).await {
-            Ok(pool) => {
-                if attempt > 0 {
-                    info!(
-                        "✅ Connected to database (after {} retry{})",
-                        attempt,
-                        if attempt == 1 { "" } else { "ies" }
-                    );
-                } else {
-                    info!("✅ Connected to database");
-                }
-                return Ok(pool);
-            }
-            Err(e) => {
-                last_error = Some(e);
-                if attempt < config.max_retries {
-                    if attempt == 0 {
-                        info!("🔄 Database not ready, retrying...");
-                    }
-                    tokio::time::sleep(config.retry_delay).await;
-                }
-            }
-        }
-    }
-
-    Err(anyhow::anyhow!(
-        "Failed to connect to database at {} after {} attempts: {}",
-        mask_url_password(url),
-        config.max_retries + 1,
-        last_error.unwrap()
-    ))
-}
-
-/// Connect to database with retry logic and no slow query logging
-///
-/// Use this for operations where slow queries are expected (e.g., large schema imports).
-/// This prevents sqlx from logging the entire SQL content when queries exceed 1 second.
-pub async fn connect_with_retry_quiet(url: &str) -> Result<PgPool> {
-    connect_with_retry_config_quiet(url, &ConnectionConfig::default()).await
-}
-
-/// Connect to database with custom retry configuration and no slow query logging
-pub async fn connect_with_retry_config_quiet(
-    url: &str,
-    config: &ConnectionConfig,
-) -> Result<PgPool> {
-    use sqlx::ConnectOptions;
-    use std::str::FromStr;
-
-    let mut last_error = None;
-
-    let connect_options = PgConnectOptions::from_str(url)
+/// Slow statements aren't logged: a whole schema file can be one statement, and
+/// the log would repeat all of it.
+pub async fn connect_to_shadow(url: &str) -> Result<PgPool> {
+    let options = PgConnectOptions::from_str(url)
         .map_err(|e| anyhow::anyhow!("Invalid database URL: {}", e))?
-        .log_slow_statements(LevelFilter::Off, Duration::from_secs(0));
+        .log_slow_statements(LevelFilter::Off, Duration::ZERO);
 
-    for attempt in 0..=config.max_retries {
-        let result = pgmt_pool_options()
-            .connect_with(connect_options.clone())
-            .await;
-
-        match result {
+    let mut retries = 0;
+    loop {
+        match pgmt_pool_options().connect_with(options.clone()).await {
             Ok(pool) => {
-                if attempt > 0 {
-                    info!(
-                        "✅ Connected to database (after {} retry{})",
-                        attempt,
-                        if attempt == 1 { "" } else { "ies" }
-                    );
-                } else {
-                    info!("✅ Connected to database");
-                }
+                info!("✅ Connected to shadow database (retries: {retries})");
                 return Ok(pool);
             }
-            Err(e) => {
-                last_error = Some(e);
-                if attempt < config.max_retries {
-                    if attempt == 0 {
-                        info!("🔄 Database not ready, retrying...");
-                    }
-                    tokio::time::sleep(config.retry_delay).await;
-                }
+            Err(e) if retries == SHADOW_CONNECT_RETRIES => {
+                return Err(anyhow::anyhow!(
+                    "Failed to connect to database at {} after {} attempts: {}",
+                    mask_url_password(url),
+                    retries + 1,
+                    e
+                ));
+            }
+            Err(_) => {
+                retries += 1;
+                tokio::time::sleep(SHADOW_RETRY_DELAY).await;
             }
         }
     }
-
-    Err(anyhow::anyhow!(
-        "Failed to connect to database at {} after {} attempts: {}",
-        mask_url_password(url),
-        config.max_retries + 1,
-        last_error.unwrap()
-    ))
 }
 
 /// Initialize database session with proper schema context for migration execution
@@ -222,23 +134,6 @@ pub async fn initialize_database_session(pool: &PgPool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_connection_config_default() {
-        let config = ConnectionConfig::default();
-        assert_eq!(config.max_retries, 5);
-        assert_eq!(config.retry_delay, Duration::from_millis(200));
-    }
-
-    #[test]
-    fn test_connection_config_custom() {
-        let config = ConnectionConfig {
-            max_retries: 3,
-            retry_delay: Duration::from_millis(100),
-        };
-        assert_eq!(config.max_retries, 3);
-        assert_eq!(config.retry_delay, Duration::from_millis(100));
-    }
 
     #[test]
     fn test_mask_url_password() {

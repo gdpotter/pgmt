@@ -118,21 +118,29 @@ impl ShadowUrlArgs {
     /// Resolve the shadow database. Unlike dev/target this never fails for
     /// being unset: the default is auto-provisioned Docker.
     pub fn resolve(&self, file: &ConfigInput) -> Result<ShadowDatabase> {
-        // CLI flag, env override, or bare `shadow_url:` yaml key: explicit URL
-        // with the default reset mode
         if let Some(url) = self
             .shadow_url
             .clone()
             .or_else(|| env_var("PGMT_SHADOW_URL"))
-            .or_else(|| databases(file).and_then(|d| d.shadow_url.clone()))
         {
             return Ok(ShadowDatabase::Url {
                 url,
                 reset: ShadowResetMode::default(),
             });
         }
+        Self::from_file(file)
+    }
 
-        // pgmt.yaml shadow configuration
+    /// The shadow database a config file describes.
+    pub fn from_file(file: &ConfigInput) -> Result<ShadowDatabase> {
+        // The bare `shadow_url:` key
+        if let Some(url) = databases(file).and_then(|d| d.shadow_url.clone()) {
+            return Ok(ShadowDatabase::Url {
+                url,
+                reset: ShadowResetMode::default(),
+            });
+        }
+
         if let Some(shadow_input) = databases(file).and_then(|d| d.shadow.as_ref()) {
             // Explicit URL in config
             if let Some(url) = &shadow_input.url {

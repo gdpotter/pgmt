@@ -5,70 +5,23 @@ use std::path::Path;
 use super::connection::initialize_database_session;
 use super::error_context::SqlErrorContext;
 
-/// Configuration for SQL file execution
-#[derive(Debug, Clone)]
-pub struct SqlExecutorConfig {
-    /// Whether to initialize database session before execution
-    pub initialize_session: bool,
-    /// Whether to provide verbose output during execution
-    pub verbose: bool,
-}
-
-impl Default for SqlExecutorConfig {
-    fn default() -> Self {
-        Self {
-            initialize_session: true,
-            verbose: true,
-        }
-    }
-}
-
-/// Execute a SQL file against a database using PostgreSQL's native parsing
-pub async fn execute_sql_file(
-    pool: &PgPool,
-    file_path: &Path,
-    config: &SqlExecutorConfig,
-) -> Result<()> {
+/// Run a SQL file, letting Postgres split its statements.
+///
+/// The session settings are reset first: a pg_dump file empties `search_path`,
+/// which would carry over to the next file.
+pub async fn execute_sql_file(pool: &PgPool, file_path: &Path) -> Result<()> {
     let content = std::fs::read_to_string(file_path)
         .map_err(|e| anyhow::anyhow!("Failed to read SQL file {}: {}", file_path.display(), e))?;
-
-    execute_sql_content(pool, &content, file_path, config).await
-}
-
-/// Execute SQL content with proper error handling and session management
-pub async fn execute_sql_content(
-    pool: &PgPool,
-    content: &str,
-    source: &Path,
-    config: &SqlExecutorConfig,
-) -> Result<()> {
-    let trimmed_content = content.trim();
-    if trimmed_content.is_empty() {
-        if config.verbose {
-            println!("   ⏭️  Skipping empty file: {}", source.display());
-        }
+    if content.trim().is_empty() {
         return Ok(());
     }
 
-    if config.initialize_session {
-        initialize_database_session(pool).await?;
-    }
-    match sqlx::raw_sql(sqlx::AssertSqlSafe(content.to_string()))
+    initialize_database_session(pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(content.clone()))
         .execute(pool)
         .await
-    {
-        Ok(result) => {
-            if config.verbose {
-                println!(
-                    "   ✅ Executed {} (affected {} rows)",
-                    source.display(),
-                    result.rows_affected()
-                );
-            }
-            Ok(())
-        }
-        Err(e) => Err(format_sql_error(&e, source, content)),
-    }
+        .map_err(|e| format_sql_error(&e, file_path, &content))?;
+    Ok(())
 }
 
 /// Format SQL error with rich context from PostgreSQL
@@ -249,13 +202,6 @@ fn is_sql_file(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::env;
-
-    #[test]
-    fn test_sql_executor_config_default() {
-        let config = SqlExecutorConfig::default();
-        assert!(config.initialize_session);
-        assert!(config.verbose);
-    }
 
     #[test]
     fn test_is_sql_file() {

@@ -21,12 +21,8 @@ CREATE TABLE users (
         fs::write(schema_dir.join("users.sql"), invalid_schema)?;
 
         // Test the schema processor directly (this is what apply command uses)
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false, // DB is already clean
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(shadow_db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(shadow_db.pool().clone());
         let result = processor.process_schema_directory(&schema_dir).await;
 
         assert!(
@@ -78,12 +74,8 @@ async fn test_schema_executor_succeeds_with_valid_schema() -> Result<()> {
         )?;
 
         // Test the schema processor
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(shadow_db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(shadow_db.pool().clone());
         let result = processor.process_schema_directory(&schema_dir).await;
 
         assert!(
@@ -121,12 +113,8 @@ CREATE VIEW user_emails AS SELECT id, email FROM users;"#,
         )?;
 
         // Test the schema processor
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(shadow_db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(shadow_db.pool().clone());
         let result = processor.process_schema_directory(&schema_dir).await;
 
         assert!(

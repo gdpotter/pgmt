@@ -4,10 +4,9 @@ use crate::catalog::id::DependsOn;
 use crate::catalog::unmanaged::{self, Unmanaged};
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
-use crate::db::cleaner;
 use crate::db::error_context::SqlErrorContext;
 use crate::db::plan_executor::{execute_sections, render_sections};
-use crate::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
+use crate::db::schema_processor::SchemaProcessor;
 use crate::diff::grants::is_owner_grant;
 use anyhow::{Context, Result};
 use sqlx::PgPool;
@@ -83,9 +82,8 @@ pub struct DesiredState {
 
 /// Build the desired state on the shadow database, as two pristine phases:
 ///
-/// 1. Clean the shadow, apply the roles file and the schema files, and load
-///    the **managed** catalog (the shadow inherits image substrate, which is
-///    outside the managed universe).
+/// 1. Apply the schema files and load the **managed** catalog (the shadow
+///    inherits image substrate, which is outside the managed universe).
 /// 2. [`settle`] that catalog on a fresh shadow: apply pgmt's plan for it and
 ///    load what the server made of the plan.
 ///
@@ -105,21 +103,30 @@ pub async fn build_desired_state(
     shadow: &crate::config::ShadowDatabase,
 ) -> Result<DesiredState> {
     let filter = ObjectFilter::from_config(config);
+    let schema_dir = root_dir.join(&config.directories.schema);
+    let roles_file = root_dir.join(&config.directories.roles);
 
-    let (written, mapping, augmentation) = shadow
-        .with_fresh(|pool| async move {
-            clean_shadow_for_schema(config, root_dir, &pool).await?;
-            apply_schema_files_to_shadow(config, root_dir, &pool).await
+    let processed = shadow
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
+            SchemaProcessor::new(pool)
+                .process_schema_directory(&schema_dir)
+                .await
         })
         .await?;
+    let augmentation = config
+        .schema
+        .augment_dependencies_from_files
+        .then_some(processed.augmentation);
     // File-declared edges order the plan that settles the state, and are laid
     // back over the reloaded catalog, which knows nothing of files.
-    let written = with_augmentation(filter.filter_catalog(written), augmentation.as_ref());
+    let written = with_augmentation(
+        filter.filter_catalog(processed.catalog),
+        augmentation.as_ref(),
+    );
 
     info!("🔁 Replaying generated SQL on a fresh shadow database...");
     let settled = shadow
-        .with_fresh(|pool| async move {
-            clean_shadow_for_schema(config, root_dir, &pool).await?;
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
             settle(&pool, &written, async |pool| {
                 Catalog::load_managed(pool, &filter).await
             })
@@ -137,7 +144,7 @@ pub async fn build_desired_state(
     Ok(DesiredState {
         base: settled.base,
         catalog: with_augmentation(settled.catalog, augmentation.as_ref()),
-        mapping,
+        mapping: processed.file_mapping,
         augmentation,
     })
 }
@@ -259,62 +266,6 @@ fn names_without_owner_grants(catalog: &Catalog) -> BTreeSet<String> {
     objects.chain(parts).chain(domain_checks).collect()
 }
 
-/// Clean the shadow database and apply the roles file, leaving it ready for
-/// schema files. (For docker/branch shadows the clean is a no-op.)
-async fn clean_shadow_for_schema(
-    config: &Config,
-    root_dir: &Path,
-    shadow_pool: &PgPool,
-) -> Result<()> {
-    let roles_file = root_dir.join(&config.directories.roles);
-
-    info!("🧹 Cleaning database before applying schema...");
-    cleaner::clean_shadow_db(shadow_pool, &config.objects)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to clean database: {}", e))?;
-
-    apply_roles_file(shadow_pool, &roles_file).await?;
-    Ok(())
-}
-
-/// Apply the schema files to an already-cleaned shadow and return the
-/// resulting **unfiltered**, unaugmented catalog, the file→object mapping, and
-/// the file-declared dependency edges when
-/// `schema.augment_dependencies_from_files` is on.
-async fn apply_schema_files_to_shadow(
-    config: &Config,
-    root_dir: &Path,
-    shadow_pool: &PgPool,
-) -> Result<(
-    Catalog,
-    FileToObjectMapping,
-    Option<FileDependencyAugmentation>,
-)> {
-    let schema_dir = root_dir.join(&config.directories.schema);
-
-    let processor_config = SchemaProcessorConfig {
-        clean_before_apply: false, // Already cleaned by clean_shadow_for_schema
-        objects: config.objects.clone(),
-    };
-    let processor = SchemaProcessor::new(shadow_pool.clone(), processor_config);
-    let processed_schema = processor.process_schema_directory(&schema_dir).await?;
-
-    let augmentation = config
-        .schema
-        .augment_dependencies_from_files
-        .then_some(processed_schema.augmentation);
-
-    info!("🔍 Validating applied schema...");
-    validate_schema_applied(shadow_pool).await?;
-    info!("✅ Schema validation completed");
-
-    Ok((
-        processed_schema.catalog,
-        processed_schema.file_mapping,
-        augmentation,
-    ))
-}
-
 /// The two sides of a comparison against the schema files.
 pub struct Comparison {
     /// What the schema files describe. See [`build_desired_state`].
@@ -404,10 +355,10 @@ async fn settle_target(
 
     info!("🔁 Replaying the target on a fresh shadow database to compare it...");
     let filter = ObjectFilter::from_config(config);
+    let roles_file = root_dir.join(&config.directories.roles);
     let written = &written;
     let settled = shadow
-        .with_fresh(|pool| async move {
-            clean_shadow_for_schema(config, root_dir, &pool).await?;
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
             settle(&pool, written, async |pool| {
                 Catalog::load_managed(pool, &filter).await
             })
@@ -428,20 +379,4 @@ async fn settle_target(
             Ok(target)
         }
     }
-}
-
-/// Validate that schema was applied correctly by checking basic connectivity and structure
-async fn validate_schema_applied(pool: &PgPool) -> Result<()> {
-    // Basic connectivity test
-    sqlx::query("SELECT 1")
-        .execute(pool)
-        .await
-        .map_err(|e| anyhow::anyhow!("Database connectivity test failed: {}", e))?;
-
-    sqlx::query("SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('information_schema', 'pg_catalog')")
-        .execute(pool)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to query system tables: {}", e))?;
-
-    Ok(())
 }

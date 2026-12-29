@@ -4,18 +4,23 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sqlx::PgPool;
+
 use super::InitArgs;
 use super::import::{ImportSource, import_schema};
-use super::project::{create_project_structure, generate_config_file};
+use super::project::{create_project_structure, generate_config_file, merged_config_input};
 use super::prompts::{gather_init_options_with_args, prompt_baseline_creation};
 use crate::baseline::operations::{
     BaselineCreationRequest, create_baseline, display_baseline_summary,
 };
 use crate::catalog::Catalog;
 use crate::catalog::id::{DbObjectId, plural_kind};
+use crate::config::connections::ShadowUrlArgs;
 use crate::config::load_config;
+use crate::config::types::{ShadowDatabase, ShadowResetMode};
 use crate::constants::CONFIG_FILENAME;
 use crate::db::connection::mask_url_password;
+use crate::db::schema_processor::SchemaProcessor;
 use crate::prompts::ShadowDatabaseInput;
 
 /// Result of checking for existing configuration
@@ -213,8 +218,9 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
     create_project_structure(&options)?;
     println!("✅ Project directories created");
 
+    let shadow = ShadowUrlArgs::from_file(&merged_config_input(&options, existing_input.as_ref()))?;
     let catalog = if let Some(import_source) = options.import_source.clone() {
-        match import_catalog_from_source(&import_source, &options).await? {
+        match import_catalog_from_source(&import_source, &options, &shadow).await? {
             Some((catalog, substrate_exclusions)) => {
                 if !substrate_exclusions.is_empty() {
                     options
@@ -253,7 +259,7 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
     }
 
     let baseline_result = if let Some(ref cat) = catalog {
-        process_imported_catalog(cat, &options).await?
+        process_imported_catalog(cat, &options, &shadow).await?
     } else {
         BaselineResult::NotRequested
     };
@@ -273,58 +279,15 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
     Ok(())
 }
 
-/// Convert prompts::ShadowDatabaseInput + version to config::types::ShadowDatabase
-fn resolve_shadow_database(
-    shadow_config: &ShadowDatabaseInput,
-    shadow_pg_version: Option<&String>,
-    detected_pg_version: Option<&String>,
-) -> crate::config::types::ShadowDatabase {
-    use crate::config::types::{ShadowDatabase, ShadowDockerConfig};
-
-    match shadow_config {
-        ShadowDatabaseInput::Auto => {
-            // CLI takes precedence, then detected version, then default
-            let version = shadow_pg_version.or(detected_pg_version);
-            if let Some(v) = version {
-                let major_version = crate::prompts::extract_major_version(v);
-                ShadowDatabase::Docker(ShadowDockerConfig {
-                    version: Some(major_version),
-                    ..Default::default()
-                })
-            } else {
-                ShadowDatabase::Auto
-            }
-        }
-        ShadowDatabaseInput::Docker { image, platform } => {
-            ShadowDatabase::Docker(ShadowDockerConfig {
-                image: image.clone(),
-                platform: platform.clone(),
-                ..Default::default()
-            })
-        }
-        ShadowDatabaseInput::Manual(url) => ShadowDatabase::Url {
-            url: url.clone(),
-            reset: crate::config::types::ShadowResetMode::default(),
-        },
-    }
-}
-
 /// Import catalog from source without processing it yet
 /// Returns the catalog for later processing
 async fn import_catalog_from_source(
     import_source: &ImportSource,
     options: &InitOptions,
+    shadow: &ShadowDatabase,
 ) -> Result<Option<(Catalog, Vec<String>)>> {
-    use crate::config::types::{ShadowDatabase, ShadowResetMode};
-
     println!("📥 Importing existing schema...");
     println!("   Source: {}", import_source.description());
-
-    let shadow_database = resolve_shadow_database(
-        &options.shadow_config,
-        options.shadow_pg_version.as_ref(),
-        options.detected_pg_version.as_ref(),
-    );
 
     let sql_source = matches!(
         import_source,
@@ -337,7 +300,7 @@ async fn import_catalog_from_source(
     if let ShadowDatabase::Url {
         url,
         reset: ShadowResetMode::Clean,
-    } = &shadow_database
+    } = shadow
         && sql_source
     {
         println!(
@@ -355,34 +318,29 @@ async fn import_catalog_from_source(
         }
     }
 
-    // Provision the shadow now (live-database imports don't need one): SQL
-    // sources apply onto a fresh branch, and what already exists on that
-    // branch is the image-provided substrate.
-    let (shadow_url, substrate_exclusions) = if sql_source {
-        let shadow_url = shadow_database.get_connection_string().await?;
-
-        // Substrate is only trustworthy on branch-backed shadows: a clean-mode
-        // external database may hold leftovers from earlier runs.
-        let branch_backed = !matches!(
-            shadow_database,
-            ShadowDatabase::Url {
-                reset: ShadowResetMode::Clean,
-                ..
-            }
-        );
-        let exclusions = if branch_backed {
-            let substrate = fetch_substrate_schemas(&shadow_url).await?;
-            if substrate.is_empty() {
-                Vec::new()
-            } else {
-                super::prompts::prompt_substrate_exclusions(&substrate)?
-            }
-        } else {
-            Vec::new()
-        };
-        (shadow_url, exclusions)
+    // What a fresh branch holds before any SQL runs is the image-provided
+    // substrate. A clean-mode external database can't tell: it may hold
+    // leftovers from earlier runs.
+    let branch_backed = !matches!(
+        shadow,
+        ShadowDatabase::Url {
+            reset: ShadowResetMode::Clean,
+            ..
+        }
+    );
+    let substrate = if sql_source && branch_backed {
+        shadow
+            .with_fresh(&options.objects, None, |pool| async move {
+                fetch_substrate_schemas(&pool).await
+            })
+            .await?
     } else {
-        (String::new(), Vec::new())
+        Vec::new()
+    };
+    let substrate_exclusions = if substrate.is_empty() {
+        Vec::new()
+    } else {
+        super::prompts::prompt_substrate_exclusions(&substrate)?
     };
 
     // Resolve roles file path for import (roles must exist before schema GRANTs)
@@ -393,7 +351,7 @@ async fn import_catalog_from_source(
 
     match import_schema(
         import_source.clone(),
-        &shadow_url,
+        shadow,
         roles_path.as_deref(),
         &options.objects,
     )
@@ -451,12 +409,11 @@ async fn import_catalog_from_source(
     }
 }
 
-/// Schemas present on the freshly-branched shadow before any of the user's
+/// Schemas present on a fresh branch of the shadow before any of the user's
 /// schema is applied: the image/baseline-provided substrate (PostGIS's tiger
 /// and topology, Supabase's auth and storage, …). `public` is never substrate
 /// — it always exists and is where managed objects usually live.
-pub async fn fetch_substrate_schemas(shadow_url: &str) -> Result<Vec<String>> {
-    let pool = crate::db::connection::connect_with_retry_quiet(shadow_url).await?;
+pub async fn fetch_substrate_schemas(pool: &PgPool) -> Result<Vec<String>> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT nspname FROM pg_namespace
          WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'public')
@@ -464,9 +421,8 @@ pub async fn fetch_substrate_schemas(shadow_url: &str) -> Result<Vec<String>> {
            AND nspname NOT LIKE 'pg_toast_temp_%'
          ORDER BY nspname",
     )
-    .fetch_all(&pool)
+    .fetch_all(pool)
     .await?;
-    pool.close().await;
     Ok(rows.into_iter().map(|(n,)| n).collect())
 }
 
@@ -487,6 +443,7 @@ pub enum BaselineResult {
 async fn process_imported_catalog(
     catalog: &Catalog,
     options: &InitOptions,
+    shadow: &ShadowDatabase,
 ) -> Result<BaselineResult> {
     let total_objects = catalog.object_count();
 
@@ -513,15 +470,14 @@ async fn process_imported_catalog(
         .as_ref()
         .map(|f| options.project_dir.join(f));
 
-    match validate_schema_files(
-        &schema_dir,
-        roles_path.as_deref(),
-        &options.shadow_config,
-        options.shadow_pg_version.as_ref(),
-        options.detected_pg_version.as_ref(),
-    )
-    .await
-    {
+    let validation = shadow
+        .with_fresh(&options.objects, roles_path.as_deref(), |pool| async move {
+            SchemaProcessor::new(pool)
+                .process_schema_directory(&schema_dir)
+                .await
+        })
+        .await;
+    match validation {
         Ok(_) => {
             println!("✅ Schema validation passed");
         }
@@ -834,63 +790,6 @@ pub fn print_success_summary(
     }
 
     println!("  📚 Visit https://pgmt.dev for more information");
-}
-
-/// Validate generated schema files by applying them to a shadow database
-async fn validate_schema_files(
-    schema_dir: &std::path::Path,
-    roles_file: Option<&std::path::Path>,
-    shadow_config: &ShadowDatabaseInput,
-    shadow_pg_version: Option<&String>,
-    detected_pg_version: Option<&String>,
-) -> Result<()> {
-    validate_schema_files_impl(
-        schema_dir,
-        roles_file,
-        shadow_config,
-        shadow_pg_version,
-        detected_pg_version,
-    )
-    .await
-}
-
-/// Implementation of schema validation
-async fn validate_schema_files_impl(
-    schema_dir: &std::path::Path,
-    roles_file: Option<&std::path::Path>,
-    shadow_config: &ShadowDatabaseInput,
-    shadow_pg_version: Option<&String>,
-    detected_pg_version: Option<&String>,
-) -> Result<()> {
-    use crate::db::cleaner;
-    use crate::db::connection::connect_with_retry;
-    use crate::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-
-    let shadow_database =
-        resolve_shadow_database(shadow_config, shadow_pg_version, detected_pg_version);
-    let shadow_url = shadow_database.get_connection_string().await?;
-
-    let pool = connect_with_retry(&shadow_url).await?;
-
-    cleaner::clean_shadow_db(&pool, &crate::config::types::Objects::default()).await?;
-
-    if let Some(roles_path) = roles_file
-        && roles_path.exists()
-    {
-        crate::schema_ops::apply_roles_file(&pool, roles_path).await?;
-    }
-
-    // Process schema directory (loads, orders, and applies all files)
-    // Note: clean_before_apply is false since we already cleaned above
-    let config = SchemaProcessorConfig {
-        clean_before_apply: false, // Already cleaned above
-        ..Default::default()
-    };
-    let processor = SchemaProcessor::new(pool.clone(), config);
-    processor.process_schema_directory(schema_dir).await?;
-
-    pool.close().await;
-    Ok(())
 }
 
 /// Generate modular schema files using the diffing-based schema generator

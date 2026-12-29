@@ -13,10 +13,7 @@ use tracing::debug;
 use crate::catalog::id::{DbObjectId, capitalize};
 use crate::catalog::target::AttrTarget;
 use crate::config::Config;
-use crate::db::cleaner;
-use crate::db::connection::connect_with_retry;
-use crate::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-use crate::schema_ops::apply_roles_file;
+use crate::db::schema_processor::SchemaProcessor;
 
 /// Output format for debug commands
 #[derive(Debug, Clone, PartialEq)]
@@ -53,25 +50,15 @@ pub async fn cmd_debug_dependencies(
 ) -> Result<()> {
     debug!("Loading schema files into shadow database for dependency analysis");
 
-    let shadow_url = shadow.get_connection_string().await?;
-    let shadow_pool = connect_with_retry(&shadow_url).await?;
-
-    debug!("Cleaning shadow database");
-    cleaner::clean_shadow_db(&shadow_pool, &config.objects).await?;
-
-    let roles_file = root_dir.join(&config.directories.roles);
-    apply_roles_file(&shadow_pool, &roles_file).await?;
-
-    let processor = SchemaProcessor::new(
-        shadow_pool,
-        SchemaProcessorConfig {
-            clean_before_apply: false,
-            objects: config.objects.clone(),
-        },
-    );
-
     let schema_dir = root_dir.join(&config.directories.schema);
-    let mut processed = processor.process_schema_directory(&schema_dir).await?;
+    let roles_file = root_dir.join(&config.directories.roles);
+    let mut processed = shadow
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
+            SchemaProcessor::new(pool)
+                .process_schema_directory(&schema_dir)
+                .await
+        })
+        .await?;
 
     // Scope to managed objects: the shadow branch inherits image-provided
     // substrate, which is not part of the project's dependency graph.

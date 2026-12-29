@@ -9,7 +9,6 @@ use crate::commands::migrate::section_executor::{ExecutionMode, SectionExecutor}
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
 use crate::config::types::TrackingTable;
-use crate::db::cleaner;
 use crate::migration::section_parser::MigrationSection;
 use crate::migration::{
     ParsedMigration, discover_migrations, find_baseline_for_version, find_latest_baseline,
@@ -102,30 +101,7 @@ async fn execute_validation_sections(
     Ok(())
 }
 
-/// Load a baseline SQL file into a shadow database and return the resulting catalog
-pub async fn load_baseline_into_shadow(
-    shadow_pool: &PgPool,
-    baseline_path: &Path,
-    roles_file: &Path,
-    config: &Config,
-) -> Result<Catalog> {
-    load_baseline_into_shadow_inner(shadow_pool, baseline_path, roles_file, config, None).await
-}
-
-/// Clean the shadow and apply the roles file: the pristine pre-history state
-/// every replay starts from. (For docker/branch shadows the clean is a no-op
-/// and this state is the image substrate.)
-async fn prepare_shadow_for_replay(
-    shadow_pool: &PgPool,
-    roles_file: &Path,
-    config: &Config,
-) -> Result<()> {
-    cleaner::clean_shadow_db(shadow_pool, &config.objects).await?;
-    crate::schema_ops::apply_roles_file(shadow_pool, roles_file).await?;
-    Ok(())
-}
-
-/// Parse and execute a baseline file's sections against an already-prepared
+/// Parse and execute a baseline file's sections against a fresh
 /// shadow (validation mode), optionally collecting per-section attribution.
 async fn apply_baseline_file_sections(
     shadow_pool: &PgPool,
@@ -146,20 +122,6 @@ async fn apply_baseline_file_sections(
         .with_context(|| format!("Failed to apply baseline SQL: {}", baseline_path.display()))
 }
 
-/// Section-by-section baseline replay (validation mode), optionally
-/// collecting object→module attribution from the baseline's section tags.
-async fn load_baseline_into_shadow_inner(
-    shadow_pool: &PgPool,
-    baseline_path: &Path,
-    roles_file: &Path,
-    config: &Config,
-    attribution: Option<&mut HistoricalAttribution>,
-) -> Result<Catalog> {
-    prepare_shadow_for_replay(shadow_pool, roles_file, config).await?;
-    apply_baseline_file_sections(shadow_pool, baseline_path, config, attribution).await?;
-    load_managed_catalog(shadow_pool, config).await
-}
-
 /// Checkpoint the migration log: replay the full history (latest baseline +
 /// subsequent migrations) onto a pristine shadow and return the shadow's
 /// pre-history **base** (image substrate — baseline generation diffs against
@@ -178,7 +140,6 @@ pub async fn replay_history_for_checkpoint(
     shadow_pool: &PgPool,
     baselines_dir: &Path,
     migrations_dir: &Path,
-    roles_file: &Path,
     config: &Config,
 ) -> Result<(Catalog, Catalog, HistoricalAttribution)> {
     let all_migrations = discover_migrations(migrations_dir)?;
@@ -186,7 +147,6 @@ pub async fn replay_history_for_checkpoint(
     let mut collector: Option<&mut HistoricalAttribution> =
         config.modules.is_enabled().then_some(&mut attribution);
 
-    prepare_shadow_for_replay(shadow_pool, roles_file, config).await?;
     let base = load_managed_catalog(shadow_pool, config).await?;
 
     let migrations_to_replay = if let Some(baseline) = find_latest_baseline(baselines_dir)? {
@@ -215,16 +175,15 @@ pub async fn replay_history_for_checkpoint(
 /// Execute a baseline's pre-parsed sections against a real target database
 /// (used by `migrate provision`).
 ///
-/// Unlike [`load_baseline_into_shadow`], this does not clean the database or
-/// apply the roles file: the target is a real, long-lived database whose roles
-/// are managed externally — the same contract as `migrate apply`'s grants.
+/// Nothing cleans the database or applies the roles file first: the target is a
+/// real, long-lived database whose roles are managed externally — the same
+/// contract as `migrate apply`'s grants.
 ///
 /// The baseline executes section-by-section through the same machinery as
 /// migrations, with section rows recorded under `is_baseline = TRUE`. A
 /// header-less baseline is a single transactional "default" section — the
-/// whole file applies atomically. A
-/// multi-section baseline gets per-section atomicity with resume: a re-run
-/// skips sections already recorded Completed.
+/// whole file applies atomically. A multi-section baseline gets per-section
+/// atomicity with resume: a re-run skips sections already recorded Completed.
 ///
 /// **Precondition:** the caller has already parsed + selected the sections
 /// (each paired with its stable index in the full baseline file), ensured the
@@ -334,13 +293,13 @@ fn warn_pre_baseline_migrations(migrations: &[ParsedMigration], baseline_version
     }
 }
 
-/// Validate that a baseline file reproduces the expected catalog
+/// Validate that a baseline file, applied to a fresh shadow, reproduces the
+/// expected catalog
 pub async fn validate_baseline_against_catalog(
     shadow_pool: &PgPool,
     baseline_path: &Path,
     expected_catalog: &Catalog,
     baseline_config: &BaselineConfig,
-    roles_file: &Path,
     config: &Config,
 ) -> Result<()> {
     if !baseline_config.validate_consistency {
@@ -351,8 +310,8 @@ pub async fn validate_baseline_against_catalog(
         println!("Validating baseline matches intended schema...");
     }
 
-    let baseline_catalog =
-        load_baseline_into_shadow(shadow_pool, baseline_path, roles_file, config).await?;
+    apply_baseline_file_sections(shadow_pool, baseline_path, config, None).await?;
+    let baseline_catalog = load_managed_catalog(shadow_pool, config).await?;
     validate_baseline_consistency(&baseline_catalog, expected_catalog, config)?;
 
     if baseline_config.verbose {
@@ -388,7 +347,6 @@ pub async fn get_migration_starting_state(
     state: StartingState,
     baselines_dir: &Path,
     migrations_dir: &Path,
-    roles_file: &Path,
     baseline_config: &BaselineConfig,
     config: &Config,
     mut attribution: Option<&mut HistoricalAttribution>,
@@ -406,10 +364,9 @@ pub async fn get_migration_starting_state(
         if baseline_config.verbose {
             info!("Loading baseline: {}", baseline.path.display());
         }
-        load_baseline_into_shadow_inner(
+        apply_baseline_file_sections(
             shadow_pool,
             &baseline.path,
-            roles_file,
             config,
             attribution.as_deref_mut(),
         )
@@ -426,7 +383,6 @@ pub async fn get_migration_starting_state(
         if baseline_config.verbose {
             info!("No baseline found, reconstructing from existing migrations");
         }
-        prepare_shadow_for_replay(shadow_pool, roles_file, config).await?;
 
         if migrations.is_empty() {
             println!("No existing migrations found, starting from empty schema");

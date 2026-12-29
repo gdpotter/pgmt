@@ -272,18 +272,14 @@ pub async fn cmd_migrate_validate(
         validate_consistency: false,
         verbose: !validation_options.quiet,
     };
-    // Reconstruction and desired-state each need their own pristine branch:
-    // the replay dirties the shadow and branch cleans are no-ops, so sharing
-    // one branch would make the schema-file apply collide. See `migrate new`.
-    let (baselines, migrations_from, roles) = (&baselines_dir, &migrations_dir, &roles_file);
+    let (baselines, migrations_from) = (&baselines_dir, &migrations_dir);
     let expected_catalog = shadow
-        .with_fresh(|pool| async move {
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
             get_migration_starting_state(
                 &pool,
                 StartingState::FullHistory,
                 baselines,
                 migrations_from,
-                roles,
                 &baseline_config,
                 config,
                 None,

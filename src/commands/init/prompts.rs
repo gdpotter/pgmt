@@ -401,7 +401,7 @@ fn prompt_import_sql_file() -> Result<PathBuf> {
 
         let file_path = PathBuf::from(file_path.trim());
 
-        match super::import::sql_file::validate_sql_file(&file_path) {
+        match super::import::validate_sql_file(&file_path) {
             Ok(_) => {
                 println!("✅ SQL file validation passed");
                 return Ok(file_path);

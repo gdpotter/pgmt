@@ -49,13 +49,7 @@ pub fn generate_config_file(
     existing: Option<&crate::config::types::ConfigInput>,
     project_dir: &Path,
 ) -> Result<()> {
-    use crate::config::merge::Merge;
-
-    let gathered = gathered_config_input(options);
-    let mut merged = match existing {
-        Some(base) => base.clone().merge(gathered),
-        None => gathered,
-    };
+    let mut merged = merged_config_input(options, existing);
 
     // Substrate schemas excluded during import are appended to whatever
     // exclude list the config already carries.
@@ -75,6 +69,21 @@ pub fn generate_config_file(
     std::fs::write(config_path, format!("{CONFIG_HEADER}\n{yaml}"))?;
 
     Ok(())
+}
+
+/// Init's gathered answers overlaid on `existing`: the config that is about to be
+/// written, before any substrate exclusions.
+pub fn merged_config_input(
+    options: &super::InitOptions,
+    existing: Option<&crate::config::types::ConfigInput>,
+) -> crate::config::types::ConfigInput {
+    use crate::config::merge::Merge;
+
+    let gathered = gathered_config_input(options);
+    match existing {
+        Some(base) => base.clone().merge(gathered),
+        None => gathered,
+    }
 }
 
 /// The config-shaped subset of init's gathered answers, as a `ConfigInput`

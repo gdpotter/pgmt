@@ -47,7 +47,12 @@ impl DatabasesInput {
     pub fn merge_with(self, other: DatabasesInput) -> DatabasesInput {
         DatabasesInput {
             dev_url: other.dev_url.or(self.dev_url),
-            shadow_url: other.shadow_url.or(self.shadow_url),
+            // An overlay's `shadow:` block replaces the bare `shadow_url:` key,
+            // which would otherwise win over it.
+            shadow_url: match other.shadow {
+                Some(_) => other.shadow_url,
+                None => other.shadow_url.or(self.shadow_url),
+            },
             target_url: other.target_url.or(self.target_url),
             shadow: match (self.shadow, other.shadow) {
                 (Some(a), Some(b)) => Some(a.merge_with(b)),

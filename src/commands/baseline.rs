@@ -96,10 +96,10 @@ pub async fn cmd_migrate_baseline(
     // predicate; module projects also collect per-section attribution so the
     // checkpoint keeps every object's module tag.
     debug!("Replaying migration history into shadow database");
-    let (baselines, migrations_from, roles) = (&baselines_dir, &migrations_dir, &roles_file);
+    let (baselines, migrations_from) = (&baselines_dir, &migrations_dir);
     let (base_catalog, replayed, historical) = shadow
-        .with_fresh(|pool| async move {
-            replay_history_for_checkpoint(&pool, baselines, migrations_from, roles, config).await
+        .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
+            replay_history_for_checkpoint(&pool, baselines, migrations_from, config).await
         })
         .await?;
 
@@ -172,15 +172,14 @@ pub async fn cmd_migrate_baseline(
 
         // Baseline validation replays into a pristine shadow, so it needs its
         // own fresh branch — the checkpoint replay above dirtied its own.
-        let (baseline_path, catalog, roles) = (&result.path, &replayed, &roles_file);
+        let (baseline_path, catalog) = (&result.path, &replayed);
         let validation_result = shadow
-            .with_fresh(|pool| async move {
+            .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
                 validate_baseline_against_catalog(
                     &pool,
                     baseline_path,
                     catalog,
                     &baseline_config,
-                    roles,
                     config,
                 )
                 .await

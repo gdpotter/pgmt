@@ -131,9 +131,8 @@ async fn test_url_shadow_clean_mode_does_not_touch_databases() -> Result<()> {
     Ok(())
 }
 
-/// A phase that fails must still give its branch back. A `connect_fresh` /
-/// `drop_branch` pair with a `?` between them skips the reclaim on exactly the
-/// path where it matters, leaking one branch database per failed run.
+/// A phase that fails must still give its branch back, or every failed run
+/// leaks a branch database.
 #[tokio::test]
 async fn test_with_fresh_reclaims_the_branch_when_the_phase_fails() -> Result<()> {
     let _shadow_guard = crate::helpers::shadow_cleanup_guard().await;
@@ -153,7 +152,7 @@ async fn test_with_fresh_reclaims_the_branch_when_the_phase_fails() -> Result<()
         let branch_name = std::sync::Arc::new(std::sync::Mutex::new(None));
         let recorder = std::sync::Arc::clone(&branch_name);
         let outcome: Result<()> = shadow
-            .with_fresh(|pool| async move {
+            .with_fresh(&Default::default(), None, |pool| async move {
                 let name: String = sqlx::query_scalar("SELECT current_database()")
                     .fetch_one(&pool)
                     .await?;

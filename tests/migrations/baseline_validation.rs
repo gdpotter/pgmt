@@ -79,7 +79,6 @@ async fn test_baseline_validation_ignores_excluded_substrate() -> Result<()> {
         let temp = tempfile::TempDir::new().unwrap();
         let baseline_path = temp.path().join("baseline_1.sql");
         std::fs::write(&baseline_path, "CREATE TABLE public.users (id int);\n").unwrap();
-        let roles_path = temp.path().join("roles.sql");
 
         pgmt::migration::baseline::validate_baseline_against_catalog(
             db.pool(),
@@ -89,7 +88,6 @@ async fn test_baseline_validation_ignores_excluded_substrate() -> Result<()> {
                 validate_consistency: true,
                 verbose: false,
             },
-            &roles_path,
             &config,
         )
         .await

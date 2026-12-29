@@ -448,3 +448,77 @@ fn count_sql_files(dir: &std::path::Path) -> usize {
     }
     count
 }
+
+/// Updating an existing project works on the shadow its pgmt.yaml describes: a
+/// `reset: branch` database is never written to, and a `reset: clean` one keeps
+/// the schemas the project excludes.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn test_reinit_respects_the_shadow_settings() -> Result<()> {
+    use crate::helpers::cli::with_cli_helper;
+    use expectrl::{Eof, Expect};
+    use std::time::Duration;
+
+    for (reset, table) in [("branch", "public.kept"), ("clean", "auth.kept")] {
+        with_cli_helper(async |helper| {
+            let shadow = helper.connect_to_shadow_db().await?;
+            let setup = format!("CREATE SCHEMA auth; CREATE TABLE {table} (id int)");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(setup))
+                .execute(&shadow)
+                .await?;
+            shadow.close().await;
+            let dev = helper.connect_to_dev_db().await?;
+            sqlx::raw_sql("CREATE TABLE imported (id int)")
+                .execute(&dev)
+                .await?;
+            dev.close().await;
+
+            fs::write(
+                helper.project_root.join("pgmt.yaml"),
+                format!(
+                    "databases:\n  shadow:\n    url: {}\n    reset: {reset}\n\
+                     objects:\n  exclude:\n    schemas: [auth]\n",
+                    helper.shadow_database_url
+                ),
+            )?;
+
+            let args = [
+                "init",
+                "--dev-url",
+                &helper.dev_database_url,
+                "--shadow-url",
+                &helper.shadow_database_url,
+                "--no-baseline",
+            ];
+            let mut session = helper.interactive_command(&args).await?;
+            let source_url = format!("{}\r", helper.dev_database_url);
+            for (shown, keys) in [
+                ("Cancel - keep", "\r"),
+                // Up from the first choice wraps around to the last.
+                ("Live database connection", "k\r"),
+                ("Source database URL", source_url.as_str()),
+                ("No, cancel", "\r"),
+                ("] public", "\r"),
+            ] {
+                session.expect(shown)?;
+                // The menu starts reading keys only after it is drawn.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                session.send(keys)?;
+            }
+            session.expect("Schema validation passed")?;
+            session.expect("Project initialized")?;
+            session.expect(Eof)?;
+
+            let shadow = helper.connect_to_shadow_db().await?;
+            let kept: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&shadow)
+                .await?;
+            shadow.close().await;
+            assert!(kept, "init dropped {table} from a `reset: {reset}` shadow");
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    }
+    Ok(())
+}

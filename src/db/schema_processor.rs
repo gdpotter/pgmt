@@ -13,30 +13,10 @@ use crate::catalog::file_dependencies::{
     FileDependencyAugmentation, FileToObjectMapping, create_dependency_augmentation,
 };
 use crate::catalog::identity::{self, CatalogIdentity};
-use crate::config::types::Objects;
-use crate::db::cleaner;
 use crate::db::schema_executor::SchemaFileExecutor;
 use crate::schema_loader::SchemaFile;
 use crate::schema_loader::{SchemaLoader, SchemaLoaderConfig};
 use std::collections::BTreeMap;
-
-/// Configuration for schema processing behavior
-#[derive(Debug, Clone)]
-pub struct SchemaProcessorConfig {
-    /// Whether to clean the database before applying schema
-    pub clean_before_apply: bool,
-    /// Object filter config (controls which schemas the cleaner drops)
-    pub objects: Objects,
-}
-
-impl Default for SchemaProcessorConfig {
-    fn default() -> Self {
-        Self {
-            clean_before_apply: true,
-            objects: Objects::default(),
-        }
-    }
-}
 
 /// Result of processing a schema directory
 #[derive(Debug)]
@@ -54,32 +34,22 @@ pub struct ProcessedSchema {
 /// Unified schema processor that handles the complete schema processing workflow
 pub struct SchemaProcessor {
     pool: PgPool,
-    config: SchemaProcessorConfig,
 }
 
 impl SchemaProcessor {
-    /// Create a new schema processor with the given pool and configuration
-    pub fn new(pool: PgPool, config: SchemaProcessorConfig) -> Self {
-        Self { pool, config }
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     /// Process a schema directory, returning a catalog with file dependencies tracked
     ///
     /// This method:
-    /// 1. Optionally cleans the database
-    /// 2. Loads and orders schema files based on dependencies
-    /// 3. Applies each file incrementally while tracking created objects
-    /// 4. Builds file-to-object mappings
-    /// 5. Creates dependency augmentation from file relationships
-    /// 6. Returns the catalog and the augmentation
+    /// 1. Loads and orders schema files based on dependencies
+    /// 2. Applies each file incrementally while tracking created objects
+    /// 3. Builds file-to-object mappings
+    /// 4. Creates dependency augmentation from file relationships
+    /// 5. Returns the catalog and the augmentation
     pub async fn process_schema_directory(&self, schema_dir: &Path) -> Result<ProcessedSchema> {
-        if self.config.clean_before_apply {
-            debug!("🧹 Cleaning database before applying schema...");
-            cleaner::clean_shadow_db(&self.pool, &self.config.objects)
-                .await
-                .context("Failed to clean database before applying schema")?;
-        }
-
         info!("📁 Loading schema files from: {}", schema_dir.display());
         let loader = SchemaLoader::new(SchemaLoaderConfig::new(schema_dir.to_path_buf()));
         let schema_files = loader.load_ordered_schema_files()?;

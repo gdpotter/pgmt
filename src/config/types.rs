@@ -1,5 +1,7 @@
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 /// Raw configuration input - all fields Optional for merging
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -158,40 +160,38 @@ impl ShadowDatabase {
         }
     }
 
-    /// Connect to a fresh, pristine shadow database scoped to a single apply.
+    /// Run `phase` on a fresh shadow database: holding none of the objects pgmt
+    /// manages, with the roles in `roles_file` (if there is one) created.
     ///
-    /// Branch/Docker shadows return a brand-new branch of the untouched source;
-    /// a `reset: clean` URL returns the configured database (which the apply
-    /// scoped-cleans itself). Every pristine-start phase must take its own
-    /// connection: `clean_shadow_db` is a no-op on branches, so a branch reused
-    /// across phases still holds the previous phase's objects and the next
-    /// apply fails with "already exists".
+    /// Docker and `reset: branch` shadows give each phase its own copy of the
+    /// source, dropped when the phase ends. A `reset: clean` URL is the same
+    /// database every time, so the schemas `objects` manages are dropped from it
+    /// first. Whatever a phase creates is gone in the next one.
     ///
-    /// Prefer [`Self::with_fresh`], which reclaims the branch on every exit
-    /// path. Call this directly only when the pool must outlive one scope, and
-    /// then pair it with [`crate::db::branch::drop_branch`] by hand.
-    pub async fn connect_fresh(&self) -> anyhow::Result<sqlx::PgPool> {
-        let url = self.get_connection_string().await?;
-        crate::db::connection::connect_with_retry(&url).await
-    }
-
-    /// Run one pristine-start phase against its own fresh shadow, reclaiming
-    /// the ephemeral branch whether the phase succeeds or fails.
-    ///
-    /// A hand-rolled `connect_fresh` / `drop_branch` pair leaks the branch on
-    /// every `?` between them, and a phase that ends in an error is exactly
-    /// when the leak happens. Async `Drop` does not exist, so the scope is a
-    /// combinator rather than a guard: the pool lives only as long as `phase`.
-    ///
-    /// The phase's own error wins over a failed reclaim — the reclaim failure
-    /// is logged, since it costs a stale branch, not a wrong answer.
-    pub async fn with_fresh<T, F, Fut>(&self, phase: F) -> anyhow::Result<T>
+    /// The copy is dropped whether the phase succeeds or fails. If dropping it
+    /// fails too, the phase's own error is returned and the other one logged.
+    pub async fn with_fresh<T, F, Fut>(
+        &self,
+        objects: &Objects,
+        roles_file: Option<&Path>,
+        phase: F,
+    ) -> anyhow::Result<T>
     where
         F: FnOnce(sqlx::PgPool) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<T>>,
     {
-        let pool = self.connect_fresh().await?;
-        let outcome = phase(pool.clone()).await;
+        let url = self.get_connection_string().await?;
+        let pool = crate::db::connection::connect_to_shadow(&url).await?;
+        let outcome = async {
+            crate::db::cleaner::clean_shadow_db(&pool, objects)
+                .await
+                .context("Failed to clean the shadow database")?;
+            if let Some(roles_file) = roles_file {
+                crate::schema_ops::apply_roles_file(&pool, roles_file).await?;
+            }
+            phase(pool.clone()).await
+        }
+        .await;
 
         match (outcome, crate::db::branch::drop_branch(pool).await) {
             (Ok(value), reclaimed) => reclaimed.map(|()| value),

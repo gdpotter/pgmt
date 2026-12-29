@@ -2,52 +2,27 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::Catalog;
-use crate::db::connection::connect_with_retry_quiet;
-use crate::db::sql_executor::{SqlExecutorConfig, execute_sql_file};
+use crate::config::types::{Objects, ShadowDatabase};
+use crate::db::sql_executor::execute_sql_file;
 
-/// Import schema from a single SQL file
-pub async fn import_from_sql_file(
-    file: PathBuf,
-    shadow_url: &str,
+/// Import the schema that `files`, run in order on a fresh shadow, create.
+///
+/// The catalog isn't filtered: which schemas are excluded is decided after the
+/// import.
+pub async fn import_from_sql_files(
+    files: &[PathBuf],
+    shadow: &ShadowDatabase,
     roles_file: Option<&Path>,
-    objects: &crate::config::types::Objects,
+    objects: &Objects,
 ) -> Result<Catalog> {
-    tracing::debug!("Executing SQL file: {}", file.display());
-
-    // Connect to shadow database with retry logic (quiet mode to avoid slow query logging)
-    let pool = connect_with_retry_quiet(shadow_url).await?;
-
-    // Custom shadow images (postgis, supabase, …) preinstall extensions and
-    // schemas via init scripts, so a "fresh" shadow is not empty and dumps
-    // collide with statements like CREATE SCHEMA topology. Reset the managed
-    // universe first — the same scoped clean `pgmt apply` performs — so the
-    // import sees the world exactly as apply will.
-    crate::db::cleaner::clean_shadow_db(&pool, objects).await?;
-
-    // Apply roles file first if it exists (roles must exist before GRANTs)
-    if let Some(roles_path) = roles_file
-        && roles_path.exists()
-    {
-        tracing::debug!("Applying roles from: {}", roles_path.display());
-        crate::schema_ops::apply_roles_file(&pool, roles_path).await?;
-    }
-
-    let executor_config = SqlExecutorConfig {
-        initialize_session: true,
-        verbose: false, // Quiet during init
-    };
-
-    execute_sql_file(&pool, &file, &executor_config).await?;
-
-    // Extract catalog
-    // Physical-world load: init applies the objects filter at a single
-    // point after the substrate-exclusion prompt (scoping isn't final here).
-    let catalog = Catalog::load_unfiltered(&pool).await?;
-
-    // Cleanup
-    pool.close().await;
-
-    Ok(catalog)
+    shadow
+        .with_fresh(objects, roles_file, |pool| async move {
+            for file in files {
+                execute_sql_file(&pool, file).await?;
+            }
+            Catalog::load_unfiltered(&pool).await
+        })
+        .await
 }
 
 /// Validate that a SQL file exists and is readable

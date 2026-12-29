@@ -25,12 +25,8 @@ async fn test_schema_executor_reports_specific_file_on_error() -> Result<()> {
         fs::write(schema_dir.join("02_users.sql"), invalid_schema)?;
 
         // Test that the processor provides detailed error information
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(db.pool().clone());
         let result = processor.process_schema_directory(schema_dir).await;
 
         assert!(result.is_err());
@@ -68,12 +64,8 @@ async fn test_syntax_error_has_no_suggestion() -> Result<()> {
             "CREATE VIEW feed AS SELEC 1;",
         )?;
 
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(db.pool().clone());
         let error = processor
             .process_schema_directory(temp_dir.path())
             .await
@@ -100,12 +92,8 @@ async fn test_loader_errors_are_not_wrapped() -> Result<()> {
             "-- require: missing.sql\nCREATE VIEW feed AS SELECT 1;",
         )?;
 
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(db.pool().clone());
         let error = processor
             .process_schema_directory(temp_dir.path())
             .await
@@ -145,12 +133,8 @@ async fn test_schema_executor_succeeds_with_valid_files() -> Result<()> {
         )?;
 
         // Test that the processor succeeds with valid files
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(db.pool().clone());
         let result = processor.process_schema_directory(schema_dir).await;
 
         assert!(result.is_ok(), "Should succeed with valid schema files");
@@ -205,12 +189,8 @@ CREATE TABLE app.users (
         )?;
 
         // Test that the processor respects dependency order
-        use pgmt::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
-        let processor_config = SchemaProcessorConfig {
-            clean_before_apply: false,
-            ..Default::default()
-        };
-        let processor = SchemaProcessor::new(db.pool().clone(), processor_config);
+        use pgmt::db::schema_processor::SchemaProcessor;
+        let processor = SchemaProcessor::new(db.pool().clone());
         let result = processor.process_schema_directory(schema_dir).await;
 
         assert!(
