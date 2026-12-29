@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use crate::fixtures::init_test_schemas::create_comprehensive_schema;
+use crate::helpers::docker::with_docker_cleanup;
 use crate::helpers::harness::with_test_db;
 
 /// The test database itself as the shadow, cleaned before each use.
@@ -783,7 +784,6 @@ async fn test_init_empty_database_has_no_objects() -> Result<()> {
 /// This ensures GRANT statements in the schema don't fail due to missing roles
 #[tokio::test]
 async fn test_init_sql_file_import_with_roles() -> Result<()> {
-    let _shadow_guard = crate::helpers::shadow_guard().await;
     use pgmt::commands::init::import::import_schema;
 
     let temp_dir = TempDir::new()?;
@@ -813,12 +813,12 @@ GRANT SELECT ON import_test_items TO import_test_role;
 
     // Import the schema with the roles file
     // This should apply roles.sql BEFORE schema.sql, allowing the GRANT to succeed
-    let catalog = import_schema(
+    let catalog = with_docker_cleanup(import_schema(
         ImportSource::SqlFile(schema_file),
         &ShadowDatabase::Auto,
         Some(roles_file.as_path()),
         &pgmt::config::types::Objects::default(),
-    )
+    ))
     .await?;
 
     // Verify the import succeeded and catalog contains expected objects

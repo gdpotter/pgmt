@@ -75,7 +75,7 @@ async fn test_shadow_database_failure_includes_logs() -> Result<()> {
             image: "postgres:18-alpine".to_string(),
             platform: None,
             environment,
-            container_name: Some(container_name),
+            container_name: Some(container_name.clone()),
             auto_cleanup: true,
         };
 
@@ -94,6 +94,10 @@ async fn test_shadow_database_failure_includes_logs() -> Result<()> {
             "Error should mention PGMT_KEEP_SHADOW_ON_FAILURE, got: {}",
             error_msg
         );
+
+        let gone = docker_manager.stop_container(&container_name, true).await;
+        let error = gone.expect_err("the failed container should have been removed");
+        assert!(error.to_string().contains("No such container"), "{error}");
     })
     .await;
 

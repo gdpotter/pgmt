@@ -438,6 +438,12 @@ impl DockerManager {
 
         debug!("Container created after {:?}", create_start.elapsed());
 
+        // Register for cleanup at process exit (backup to RAII) before starting
+        // it, so an interrupted startup doesn't leave the container behind.
+        if config.auto_cleanup {
+            register_container(container.id.clone());
+        }
+
         let start_container_time = std::time::Instant::now();
         if let Err(e) = self
             .docker
@@ -445,6 +451,7 @@ impl DockerManager {
             .await
         {
             // Clean up the created-but-not-started container
+            unregister_container(&container.id);
             let _ = self.remove_container(&container.id, true).await;
             return Err(anyhow!("Failed to start container: {}", e));
         }
@@ -453,44 +460,42 @@ impl DockerManager {
             start_container_time.elapsed()
         );
 
-        // Inspect container to get the auto-assigned port
+        let container_info = match self.prepare_shadow(&container.id, config).await {
+            Ok(container_info) => container_info,
+            Err(e) => return Err(self.failed_startup(&container.id, &container_name, e).await),
+        };
+
+        info!(
+            "PostgreSQL container ready: {}",
+            container_info.connection_string()
+        );
+
+        Ok(ShadowDatabase {
+            container_info,
+            auto_cleanup: config.auto_cleanup,
+        })
+    }
+
+    /// Wait for a container that was just started, and branch the work database
+    /// from its pristine one.
+    async fn prepare_shadow(
+        &self,
+        container_id: &str,
+        config: &ShadowDockerConfig,
+    ) -> Result<ContainerInfo> {
+        let readiness_start = std::time::Instant::now();
+        self.wait_for_postgres_ready(container_id).await?;
+        debug!("PostgreSQL ready after {:?}", readiness_start.elapsed());
+
+        // Inspect container to get the auto-assigned port. A container that has
+        // exited has none, so this comes after the wait, which says it exited.
         let inspect_result = self
             .docker
-            .inspect_container(&container.id, None::<InspectContainerOptions>)
+            .inspect_container(container_id, None::<InspectContainerOptions>)
             .await
             .map_err(|e| anyhow!("Failed to inspect container: {}", e))?;
-
         let host_port = self.extract_host_port(&inspect_result)?;
         debug!("Docker assigned port: {}", host_port);
-
-        let readiness_start = std::time::Instant::now();
-        if let Err(readiness_err) = self.wait_for_postgres_ready(&container.id).await {
-            let logs = self.fetch_container_logs(&container.id).await;
-            let keep_on_failure =
-                std::env::var("PGMT_KEEP_SHADOW_ON_FAILURE").is_ok_and(|v| !v.is_empty());
-
-            if keep_on_failure {
-                // Leave the container alive for debugging — don't register it
-                // so global cleanup won't remove it either
-                return Err(anyhow!(
-                    "{readiness_err}\n\n\
-                     Container logs (last 50 lines):\n{logs}\n\n\
-                     The container has been kept alive for debugging:\n  \
-                     docker logs {container_name}\n  \
-                     docker exec -it {container_name} bash\n  \
-                     docker rm -f {container_name}"
-                ));
-            } else {
-                // Force-remove the failed container (works in any state)
-                let _ = self.remove_container(&container.id, true).await;
-                return Err(anyhow!(
-                    "{readiness_err}\n\n\
-                     Container logs (last 50 lines):\n{logs}\n\n\
-                     Tip: Re-run with PGMT_KEEP_SHADOW_ON_FAILURE=1 to keep the container alive for debugging."
-                ));
-            }
-        }
-        debug!("PostgreSQL ready after {:?}", readiness_start.elapsed());
 
         let database = config
             .environment
@@ -509,7 +514,7 @@ impl DockerManager {
             .unwrap_or_else(|| "pgmt_shadow_password".to_string());
 
         let container_info = ContainerInfo {
-            id: container.id.clone(),
+            id: container_id.to_string(),
             host: "127.0.0.1".to_string(),
             port: host_port,
             database,
@@ -522,22 +527,37 @@ impl DockerManager {
         // future reuse that no pgmt version ever wrote to it), then hand out
         // an ephemeral branch as the work database.
         mark_source_pristine(&container_info).await?;
-        let container_info = branch_shadow(&container_info).await?;
+        branch_shadow(&container_info).await
+    }
 
-        // Register container for cleanup at process exit (backup to RAII)
-        if config.auto_cleanup {
-            register_container(container.id.clone());
+    /// Remove a container that didn't start up, unless it is to be kept for
+    /// debugging, and report `error` together with the container's logs.
+    async fn failed_startup(
+        &self,
+        container_id: &str,
+        container_name: &str,
+        error: anyhow::Error,
+    ) -> anyhow::Error {
+        let logs = self.fetch_container_logs(container_id).await;
+        unregister_container(container_id);
+
+        if std::env::var("PGMT_KEEP_SHADOW_ON_FAILURE").is_ok_and(|v| !v.is_empty()) {
+            return anyhow!(
+                "{error:#}\n\n\
+                 Container logs (last 50 lines):\n{logs}\n\n\
+                 The container has been kept alive for debugging:\n  \
+                 docker logs {container_name}\n  \
+                 docker exec -it {container_name} bash\n  \
+                 docker rm -f {container_name}"
+            );
         }
-
-        info!(
-            "PostgreSQL container ready: {}",
-            container_info.connection_string()
-        );
-
-        Ok(ShadowDatabase {
-            container_info,
-            auto_cleanup: config.auto_cleanup,
-        })
+        // Force-remove the failed container (works in any state)
+        let _ = self.remove_container(container_id, true).await;
+        anyhow!(
+            "{error:#}\n\n\
+             Container logs (last 50 lines):\n{logs}\n\n\
+             Tip: Re-run with PGMT_KEEP_SHADOW_ON_FAILURE=1 to keep the container alive for debugging."
+        )
     }
 
     /// Stop and optionally remove a container.
