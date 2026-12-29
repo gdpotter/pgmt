@@ -111,16 +111,17 @@ These are separate concerns. A `Drop` operation can be `Safe`:
 
 ## Cascade Mechanism
 
-PostgreSQL won't drop an object while another uses it, or retype or drop a column that a view, policy, trigger, or `BEGIN ATOMIC` function reads. pgmt handles this by synthesizing DROP and CREATE operations for the affected objects.
+PostgreSQL won't drop an object while another uses it, or retype or drop a column that a view, policy, trigger, or `BEGIN ATOMIC` function reads. pgmt handles this by dropping the affected objects first and creating them again afterwards.
 
 The `cascade::expand()` function in `src/diff/cascade.rs`:
 
-1. Starts from the objects the plan drops and those that read a retyped or dropped column
-2. Finds everything built on them via the dependency graph
-3. Synthesizes DROP operations (before the change)
-4. Synthesizes CREATE operations (after the change)
-5. Re-applies grants and comments, since DROP discards them
+1. Starts from what the plan removes, and what is in the way of the types it changes
+2. Finds everything built on that via the dependency graph
+3. Takes all of it out of the old catalog, and diffs the old catalog against what is left
+4. Diffs what is left against the new catalog
+
+Both halves are ordinary diffs. To the second one, a recreated object is simply new, so its grants and comments come back with it.
 
 A table or sequence the plan keeps is never recreated, because that would lose its rows or its position. If a column's `DEFAULT` uses a recreated object, the default is dropped before it and set again after.
 
-`diff::recreate()` generates the operations: the diff from the old object to nothing, then from nothing to the new one. `can_recreate()` lists which kinds of object this applies to.
+`can_step_aside()` lists which kinds of object can be dropped and created again.

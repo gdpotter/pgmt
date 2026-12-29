@@ -88,6 +88,19 @@ pgmt automatically detects:
 - **Collations**: Table columns, domains, composite attributes, and index keys using a custom collation are ordered after it
 - **Function-based casts in views**: A view using a `WITH FUNCTION` cast (`value::target`) is ordered after the cast
 
+### Function Bodies
+
+PostgreSQL doesn't record what a function's body uses, except for one written
+with `BEGIN ATOMIC`. Where no dependency decides, pgmt creates objects in the
+order your schema files do, so write a function after what its body uses. If
+that is in another file, `-- require:` it:
+
+```sql
+-- require: functions/tax_rate.sql
+CREATE FUNCTION app.price_with_tax(price numeric) RETURNS numeric
+LANGUAGE sql AS $$ SELECT price * (1 + app.tax_rate()) $$;
+```
+
 ### Casts Inside Views and Functions
 
 When a view or function body applies a **custom cast** (e.g. `value::target_type`),

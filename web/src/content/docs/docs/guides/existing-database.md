@@ -20,7 +20,7 @@ pgmt will:
 
 1. Analyze your database and show what it found (tables, views, functions, etc.)
 2. Ask which object types to manage
-3. Generate schema files from your database
+3. Generate schema files from your database, listing any objects it [doesn't support](/docs/reference/supported-features#objects-pgmt-doesnt-support) and leaves out
 4. Validate the generated schema
 5. Prompt to create a baseline - choose **Yes**
 
@@ -50,7 +50,7 @@ databases:
       platform: linux/amd64 # omit on amd64 hosts
 ```
 
-The same image must be available wherever pgmt runs (your machine, CI, teammates), since `migrate apply` and validation all spin up a shadow. See [Configuration](/docs/reference/configuration) for all shadow options.
+The same image must be available wherever pgmt runs (your machine, CI, teammates), since applying schema files, generating migrations, and validating them all use a shadow. See [Configuration](/docs/reference/configuration) for all shadow options.
 
 During import, pgmt also checks what the fresh shadow already provides: schemas
 like PostGIS's `tiger` and `topology` exist before your schema is applied, so

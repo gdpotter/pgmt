@@ -156,6 +156,8 @@ pgmt apply [OPTIONS]
 - **In terminal (interactive):** Auto-apply safe changes, prompt for destructive
 - **In CI/pipes (non-interactive):** Fail with exit code 2 if destructive changes exist
 
+Only one `pgmt apply` can run in a project at a time. While `--watch` is running, any other `pgmt apply` there fails.
+
 **Exit codes:**
 
 - `0`: Success (or no changes needed)
@@ -295,7 +297,7 @@ pgmt migrate apply [OPTIONS]
                               # [env: PGMT_MODULES]. Default: base only
 ```
 
-`--dry-run` lists each pending migration, the sections that would run, and the module sections it would skip. It reads the target's tracking table but runs no DDL and records nothing.
+`--dry-run` lists each pending migration, the sections that would run, and the module sections it would skip, and leaves the target unchanged. It makes the same checks as the real run and exits `1` with the same error if that would refuse, for example because an applied migration was edited. It doesn't run your SQL, so it can't tell whether a statement will fail.
 
 **Examples:**
 
@@ -334,6 +336,8 @@ pgmt migrate provision [OPTIONS]
 - **Already provisioned:** applies any pending migrations (like `migrate apply`).
 
 If the baseline collides with objects already in the target, the apply fails atomically (Postgres reports `relation "x" already exists`) and nothing is left behind.
+
+`--dry-run` works as it does for [`migrate apply`](#pgmt-migrate-apply), and lists the baseline's sections too.
 
 **Examples:**
 
@@ -389,6 +393,8 @@ pgmt migrate validate [OPTIONS]
 --quiet                       # Suppress verbose output (useful with --format=json)
 --shadow-url <URL>            # Shadow database [env: PGMT_SHADOW_URL]
 ```
+
+With `--format json`, stdout holds only the JSON. Progress messages go to stderr.
 
 **Examples:**
 

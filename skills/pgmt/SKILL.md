@@ -30,6 +30,8 @@ When asked to add/change/drop a table, column, view, function, index, policy, gr
 
 To preview without touching anything: `pgmt apply --dry-run` or `pgmt diff`.
 
+If pgmt says it doesn't support an object in the schema files (a partitioned table or materialized view, for example), don't rewrite the object to get past it. Tell the human: they can exclude it under `objects.exclude` in `pgmt.yaml` and manage it themselves.
+
 ## Module projects (`modules:` in pgmt.yaml)
 
 If `pgmt.yaml` has a `modules:` map, the project partitions its schema into named **modules** (deployable slices). Files map to modules by path globs; files matching no module are "the base" and deploy everywhere. Everything below changes:
@@ -80,7 +82,7 @@ This reverse-engineers `schema/` files and writes a baseline so the first real m
 | `pgmt diff` | Preview what `apply` would do. |
 | `pgmt migrate new "desc"` | Generate a migration file from current diff. |
 | `pgmt migrate update [ver]` | Regenerate an unapplied migration (after rebase). |
-| `pgmt migrate apply` | Deploy pending migrations to a target DB. Module projects: add `--modules <list|all>` (bare apply = base only). Failed migrations resume per-section on re-run. |
+| `pgmt migrate apply` | Deploy pending migrations to a target DB. Module projects: add `--modules <list|all>` (bare apply = base only). Failed migrations resume per-section on re-run. `--dry-run` previews, and fails if the real run would be refused. |
 | `pgmt migrate provision` | Stand up a fresh DB from baseline + migrations; module projects: `--modules` for subset deploys and adopting modules onto existing targets. |
 | `pgmt migrate baseline` | Collapse the migration log into a baseline checkpoint (replays history; errors if there are no migrations). |
 | `pgmt migrate status` | Show which migrations are applied; half-applied ones show INCOMPLETE. |

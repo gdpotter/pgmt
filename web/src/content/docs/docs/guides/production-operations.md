@@ -59,7 +59,7 @@ Then run `pgmt migrate apply` again. The section will retry from scratch.
 
 ## Concurrent Deployments
 
-Two deployers pointed at the same database — overlapping CI runs, a manual apply racing a pipeline — can't step on each other. `migrate apply` and `migrate provision` take a PostgreSQL advisory lock (scoped to the tracking table) for the duration of the run. The second runner prints a notice and waits:
+Two deployers pointed at the same database — overlapping CI runs, a manual apply racing a pipeline — can't step on each other. `migrate apply` and `migrate provision` take a PostgreSQL advisory lock (scoped to the tracking table) for the duration of the run, with `--dry-run` too. The second runner prints a notice and waits:
 
 ```
 Another pgmt operation is running against this database (advisory lock 4779231646775632092 held); waiting...
@@ -144,6 +144,14 @@ pgmt migrate status --target-url postgres://prod/myapp
 pgmt migrate status
 ```
 
+To see what a deploy would do, preview it:
+
+```bash
+pgmt migrate apply --dry-run --target-url postgres://prod/myapp
+```
+
+The preview fails if the deploy would be refused, for example because of a [checksum mismatch](#checksum-mismatches), so it also works as a check in CI before you merge.
+
 `status` is strictly read-only: it takes no lock and never creates or evolves the tracking tables on the reported database, so a stuck deploy stays diagnosable. Precedence for which database it reports on is `--target-url` flag > `PGMT_TARGET_URL` > yaml `databases.target_url` > dev fallback.
 
 Migrations with pending or failed sections are flagged `INCOMPLETE` with the command to resume them (`pgmt migrate apply` for a migration, `pgmt migrate provision` for a half-applied baseline).
@@ -168,7 +176,7 @@ Production databases can drift from expected schema - manual `ALTER TABLE` comma
 pgmt migrate diff --target-url postgres://prod/myapp
 ```
 
-This compares your migration chain's expected state against what's actually in the database. Any differences show up as drift.
+This compares your schema files against what's actually in the database. Any differences show up as drift, including schema changes you haven't deployed there yet.
 
 For automated drift detection in CI, see [CI/CD Integration](/docs/guides/ci-cd#drift-detection).
 

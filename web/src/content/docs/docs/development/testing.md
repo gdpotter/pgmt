@@ -18,9 +18,9 @@ cargo test -- --nocapture
 cargo test test_table_creation
 
 # Run by category
-cargo test --test catalog      # Catalog tests
-cargo test --test migrations   # Migration tests
-cargo test --test cli          # CLI tests
+cargo test catalog::      # Catalog tests
+cargo test migrations::   # Migration tests
+cargo test cli::          # CLI tests
 ```
 
 ## Test Types

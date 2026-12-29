@@ -96,6 +96,14 @@ Regenerate it above the baseline with `pgmt migrate update <version>`.
 really didn't) but pgmt's records say otherwise, use `pgmt migrate resolve`.
 See [Repairing Tracking State](/docs/guides/production-operations#repairing-tracking-state).
 
+## Unsupported Objects
+
+**"pgmt doesn't support some objects that others need":** your schema files
+create something pgmt can't manage yet, such as a partitioned table, and
+another object needs it. Exclude both under `objects.exclude` and manage them
+yourself. If nothing needs the object, pgmt only warns. See
+[Objects pgmt Doesn't Support](/docs/reference/supported-features#objects-pgmt-doesnt-support).
+
 ## Column Order Validation Errors
 
 **Error: new column must come after existing column**
