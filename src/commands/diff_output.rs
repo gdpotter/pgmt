@@ -107,7 +107,6 @@ fn output_summary_format(steps: &[MigrationStep]) {
 
     println!("Schema Diff Summary:\n");
 
-    // Count changes by type
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for step in steps {
         *counts.entry(step.id().kind()).or_insert(0) += 1;
@@ -153,7 +152,6 @@ fn output_detailed_format(
             }
         );
 
-        // Show actual diff for views and functions
         match step {
             MigrationStep::View(op) => {
                 if let Some(diff) = get_view_diff(op, from_catalog, to_catalog) {

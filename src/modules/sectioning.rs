@@ -146,7 +146,7 @@ pub(crate) fn assign_section_names(sections: &mut [StepSection]) {
 }
 
 /// Section a diff into module-tagged sections. Attribute each step to its
-/// owning module, run THE planning pipeline once (`diff::plan_annotated`:
+/// owning module, run the planning pipeline once (`diff::plan_annotated`:
 /// diff → cascade → coalesce → annotate → module-affinity order), and cut the
 /// already-ordered stream at module boundaries. No re-ordering: the ordering
 /// lives in `plan_annotated`, this only cuts.
@@ -409,7 +409,7 @@ pub(crate) fn write_sectioned_baseline(
 
 /// Turn a set of provenance-cut remap sections into the acquisition sections
 /// migration V carries when ownership moves at re-anchor V: the
-/// MODULE-sourced remap sections — the moved objects' CREATE DDL,
+/// module-sourced remap sections — the moved objects' CREATE DDL,
 /// destination-tagged (unmoduled for demotions), with the reviewer-facing
 /// audience comment. Base-sourced moves (`remaps="(unmoduled)"`, e.g.
 /// modularizing an existing project) are excluded: the base is established
@@ -457,7 +457,7 @@ pub(crate) fn acquisition_sections(provenance_cut_sections: &[StepSection]) -> V
         .collect()
 }
 
-/// The MODULE-sourced acquisition sections for re-anchor V, rendered from the
+/// The module-sourced acquisition sections for re-anchor V, rendered from the
 /// STARTING catalog (the diff's old side — objects at their V−1 state).
 ///
 /// This reuses the exact machinery baseline generation uses — CREATE steps for

@@ -134,7 +134,6 @@ impl Catalog {
         // the connection's search_path, and we need functions and grants to match.
         let mut conn = pool.acquire().await?;
 
-        // Set consistent search_path for all queries on this connection
         sqlx::query("SET search_path = public, pg_catalog")
             .execute(&mut *conn)
             .await?;

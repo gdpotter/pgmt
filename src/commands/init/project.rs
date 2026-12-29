@@ -18,7 +18,6 @@ pub fn create_project_structure(options: &super::InitOptions) -> Result<()> {
     fs::create_dir_all(&baselines_dir)?;
     fs::create_dir_all(&full_schema_dir)?;
 
-    // Create schema subdirectories
     fs::create_dir_all(full_schema_dir.join(SCHEMAS_SUBDIR))?;
     fs::create_dir_all(full_schema_dir.join(TYPES_SUBDIR))?;
     fs::create_dir_all(full_schema_dir.join(TABLES_SUBDIR))?;
@@ -285,7 +284,7 @@ mod tests {
         let config_path = temp_dir.join("pgmt.yaml");
         let content = std::fs::read_to_string(&config_path).unwrap();
 
-        // Should use detected version, NOT auto: true
+        // Should use detected version, not auto: true
         let parsed: crate::config::types::ConfigInput =
             serde_norway::from_str(&content).expect("generated pgmt.yaml should parse");
         let docker = parsed

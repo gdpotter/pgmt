@@ -82,7 +82,7 @@ pub fn parse_section_files(
 /// never diverge within a run.
 pub struct ModuleRuntime {
     /// The subscription: modules established on this target (base excluded —
-    /// it is established everywhere). This is THE establishment source for
+    /// it is established everywhere). This is the establishment source for
     /// every consumer (skip notices, adoption guard, dependency closure).
     /// Private so the doc invariant "mutated only through methods" is
     /// enforced; read via [`Self::established`].
@@ -100,7 +100,7 @@ pub struct ModuleRuntime {
 }
 
 impl ModuleRuntime {
-    /// The modules established on this target (base excluded). THE
+    /// The modules established on this target (base excluded). The
     /// establishment source for every consumer.
     pub fn established(&self) -> &BTreeSet<String> {
         &self.established
@@ -183,7 +183,7 @@ impl ModuleRuntime {
     }
 
     /// The never-established modules this apply's crossing sweep would
-    /// SUBSCRIBE — a read-only forecast the `apply` adoption guard consults so
+    /// subscribe — a read-only forecast the `apply` adoption guard consults so
     /// it can ride a crossing instead of refusing toward provision. Thread a
     /// *simulated* subscription through every committed re-anchor above the
     /// derived cursor, in version order, using the exact wholeness evaluation
@@ -194,8 +194,8 @@ impl ModuleRuntime {
     ///
     /// A module in the result (a brand-new module whose sources this target
     /// holds whole, at a split / modularization / merge crossing) needs
-    /// NOTHING from the baseline — the crossing relabels objects already
-    /// present. Modules NOT in the result the guard treats as before:
+    /// nothing from the baseline — the crossing relabels objects already
+    /// present. Modules not in the result the guard treats as usual:
     /// baseline-content refusal if they need it, ordinary replay adoption
     /// otherwise. A wholeness membrane stops the walk (its own crossing and
     /// everything after are not forecast as subscribing); the real apply loop
@@ -270,7 +270,7 @@ impl ModuleRuntime {
     /// so wholeness only finalizes once V's sections have run.
     pub async fn cross_re_anchors_through(&mut self, ceiling: Option<u64>) -> Result<()> {
         // No committed re-anchor is in range, so there is nothing for the
-        // cursor to decide. This MUST stay above the cursor read: the apply
+        // cursor to decide. This must stay above the cursor read: the apply
         // loop calls this once per migration file, so deriving a cursor no
         // re-anchor consults is a round trip per migration.
         if !self
@@ -313,7 +313,7 @@ impl ModuleRuntime {
         version: u64,
         acquirable: &BTreeSet<(Option<String>, Option<String>)>,
     ) -> Result<Option<PendingCrossing>> {
-        // Find the candidate BEFORE deriving the cursor: with no re-anchor at
+        // Find the candidate before deriving the cursor: with no re-anchor at
         // this version there is nothing for the cursor to decide, and the apply
         // loop calls this once per migration file. Re-anchor versions are
         // unique (one baseline file per version), so the version alone
@@ -336,7 +336,7 @@ impl ModuleRuntime {
         re_anchor: &ReAnchor,
         acquirable: &BTreeSet<(Option<String>, Option<String>)>,
     ) -> Result<PendingCrossing> {
-        // Section names of THIS re-anchor the target has a completed|
+        // Section names of this re-anchor the target has a completed|
         // satisfied row for (per-section adoption). Feeds the extended
         // wholeness predicate.
         let applied_sections = self
@@ -344,7 +344,7 @@ impl ModuleRuntime {
             .covered_baseline_section_names(re_anchor.version)
             .await?;
 
-        // The gate consumes the SAME run-eligibility decision the classifier's
+        // The gate consumes the same run-eligibility decision the classifier's
         // `to_run` obeys: filter the migration's acquisition pairs through
         // `run_eligible` here, so evaluate_crossing never re-predicts what runs.
         let will_run: BTreeSet<(Option<String>, Option<String>)> = acquirable
@@ -420,7 +420,7 @@ impl ModuleRuntime {
 
         // Re-read the consumed re-anchor's file: its whole-file checksum pins
         // the consumed bytes, and the source-held remap sections (evaluated
-        // against the PRE-crossing subscription) are the ones being relabeled.
+        // against the pre-crossing subscription) are the ones being relabeled.
         let re_anchor = self
             .re_anchors
             .iter()
@@ -522,7 +522,7 @@ impl ModuleRuntime {
 }
 
 /// Migration versions `≤ through_version` whose base/established-module
-/// sections are NOT yet applied on the target — i.e. versions the established
+/// sections are not yet applied on the target — i.e. versions the established
 /// set still needs before it is caught up to `through_version`. An empty
 /// result means caught up.
 ///

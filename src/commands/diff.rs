@@ -63,7 +63,6 @@ pub async fn cmd_diff(
     eprintln!("Computing differences...\n");
     let ordered_steps = plan(&dev_catalog, &schema_catalog)?;
 
-    // Output results
     let context = DiffContext::new("dev database", "schema files");
     output_diff(
         &ordered_steps,

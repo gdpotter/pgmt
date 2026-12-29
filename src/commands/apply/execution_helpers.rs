@@ -39,7 +39,6 @@ pub async fn apply_safe_rendered_steps(
 
     let has_skipped = destructive_count > 0;
 
-    // Handle destructive operations
     if destructive_count > 0 && show_skipped {
         println!(
             "⚠️  {} destructive operation{} detected but not applied in safe-only mode",
@@ -61,7 +60,6 @@ pub async fn apply_safe_rendered_steps(
         }
     }
 
-    // Apply safe operations
     if safe_count > 0 {
         println!(
             "✅ Auto-applying {} safe operation{}...",

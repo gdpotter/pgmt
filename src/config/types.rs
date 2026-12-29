@@ -48,8 +48,8 @@ pub struct ModuleSpecInput {
 }
 
 /// Resolved, validated module declarations. Empty map = the feature is off
-/// (no `modules:` in pgmt.yaml) and pgmt behaves exactly as before modules
-/// existed. Files matching no module belong to the unmoduled base, which is
+/// (no `modules:` in pgmt.yaml) and everything is
+/// unmoduled. Files matching no module belong to the unmoduled base, which is
 /// not a module and has no entry here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Modules {
@@ -162,7 +162,7 @@ impl ShadowDatabase {
     ///
     /// Branch/Docker shadows return a brand-new branch of the untouched source;
     /// a `reset: clean` URL returns the configured database (which the apply
-    /// scoped-cleans itself). Every pristine-start phase MUST take its own
+    /// scoped-cleans itself). Every pristine-start phase must take its own
     /// connection: `clean_shadow_db` is a no-op on branches, so a branch reused
     /// across phases still holds the previous phase's objects and the next
     /// apply fails with "already exists".

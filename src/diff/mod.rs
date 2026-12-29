@@ -33,7 +33,7 @@ use tracing::info;
 /// The engine: diff two catalogs, expand cascades, and order the steps — with
 /// module attribution.
 ///
-/// This is THE planning pipeline: `diff_all` → `cascade::expand` →
+/// This is the planning pipeline: `diff_all` → `cascade::expand` →
 /// `order_planned` (coalesce grants → annotate one edge graph → traverse with
 /// module affinity). Exactly one ordering per plan. `module_of` attributes each
 /// step to its owning module (`None` = the unmoduled base); the returned

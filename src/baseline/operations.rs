@@ -45,7 +45,6 @@ pub async fn create_baseline(request: BaselineCreationRequest) -> Result<Baselin
         println!("📸 Creating baseline schema snapshot...");
     }
 
-    // Generate baseline SQL from catalog
     if request.verbose {
         println!("🔄 Generating baseline SQL...");
     }
@@ -60,13 +59,11 @@ pub async fn create_baseline(request: BaselineCreationRequest) -> Result<Baselin
 
     let generation_result = generate_migration(generation_input)?;
 
-    // Ensure baselines directory exists
     if !request.baselines_dir.exists() {
         fs::create_dir_all(&request.baselines_dir)
             .map_err(|e| anyhow!("Failed to create baselines directory: {}", e))?;
     }
 
-    // Write baseline file
     let baseline_filename = format!("{}{}.sql", BASELINE_FILENAME_PREFIX, request.version);
     let baseline_path = request.baselines_dir.join(&baseline_filename);
 
@@ -98,7 +95,6 @@ pub fn display_baseline_summary(result: &BaselineCreationResult) {
     if result.steps.is_empty() {
         println!("   (Empty schema - no objects found)");
     } else {
-        // Count different types of objects
         let mut object_counts = std::collections::BTreeMap::new();
         for step in &result.steps {
             *object_counts

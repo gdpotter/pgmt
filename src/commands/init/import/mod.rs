@@ -69,7 +69,6 @@ fn validate_directory_source(dir: &Path) -> Result<()> {
         ));
     }
 
-    // Check if directory contains any SQL files
     let sql_files = crate::db::sql_executor::discover_sql_files_ordered(dir)?;
     if sql_files.is_empty() {
         return Err(anyhow::anyhow!(

@@ -55,11 +55,9 @@ pub fn check_existing_config(
         return Ok(ExistingConfigResult::Fresh);
     }
 
-    // Load existing config
     let config_path_str = config_path.to_string_lossy();
     let (existing_config, _) = load_config(&config_path_str)?;
 
-    // Show current configuration
     let databases = existing_config.databases.as_ref();
     let directories = existing_config.directories.as_ref();
     println!("📋 Existing configuration found:\n");
@@ -189,11 +187,9 @@ pub struct BaselineCreationConfig {
 pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
     println!("🚀 Welcome to pgmt! Let's set up your PostgreSQL migration project.\n");
 
-    // Check for existing config before proceeding
     let project_dir = std::env::current_dir()?;
     let existing_config = check_existing_config(&project_dir, args.fresh, args.defaults)?;
 
-    // Handle the different init modes
     let existing_input = match existing_config {
         ExistingConfigResult::NotFound | ExistingConfigResult::Fresh => None,
         ExistingConfigResult::Update(config) => Some(*config),
@@ -205,7 +201,6 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
     // Gather configuration through prompts or CLI args (WITHOUT object management yet)
     let mut options = gather_init_options_with_args(args, existing_input.as_ref()).await?;
 
-    // Show confirmation summary and get user approval (unless using defaults)
     if !args.defaults {
         let confirmed = super::prompts::prompt_project_confirmation(&options)?;
         if !confirmed {
@@ -214,12 +209,10 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
         }
     }
 
-    // Step 1: Create directories only (no config file yet)
     println!("🏗️  Creating project structure...");
     create_project_structure(&options)?;
     println!("✅ Project directories created");
 
-    // Step 2: Import existing schema catalog (just fetch, don't process yet)
     let catalog = if let Some(import_source) = options.import_source.clone() {
         match import_catalog_from_source(&import_source, &options).await? {
             Some((catalog, substrate_exclusions)) => {
@@ -246,9 +239,7 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
         None
     };
 
-    // Step 3: Show preview and ask object management WITH context (if interactive)
     if let Some(ref cat) = catalog {
-        // Show import preview
         show_catalog_preview(cat);
 
         // Ask object management questions with catalog context (if interactive)
@@ -261,14 +252,13 @@ pub async fn cmd_init_with_args(args: &InitArgs) -> Result<()> {
         options.object_config = super::prompts::prompt_object_management_config()?;
     }
 
-    // Step 4: Process the catalog (baseline, generate, validate, create)
     let baseline_result = if let Some(ref cat) = catalog {
         process_imported_catalog(cat, &options).await?
     } else {
         BaselineResult::NotRequested
     };
 
-    // Step 5: Write config file LAST (now we have all the information)
+    // Last, since the answers given during the import go in it too.
     println!("📝 Generating configuration file...");
     generate_config_file(&options, existing_input.as_ref(), &options.project_dir)?;
     println!("✅ pgmt.yaml created");
@@ -330,7 +320,6 @@ async fn import_catalog_from_source(
     println!("📥 Importing existing schema...");
     println!("   Source: {}", import_source.description());
 
-    // Convert ShadowDatabaseInput to ShadowDatabase for import
     let shadow_database = resolve_shadow_database(
         &options.shadow_config,
         options.shadow_pg_version.as_ref(),
@@ -507,7 +496,6 @@ async fn process_imported_catalog(
         return Ok(BaselineResult::NotRequested);
     }
 
-    // Step 1: Generate schema files (no questions, just do it)
     println!("\n📝 Generating schema files from your database...");
     let file_count = match generate_schema_files(catalog, options).await {
         Ok(count) => count,
@@ -518,7 +506,6 @@ async fn process_imported_catalog(
     };
     println!("✅ Generated {} schema files", file_count);
 
-    // Step 2: Validate schema files
     println!("\n🔍 Validating schema files...");
     let schema_dir = options.project_dir.join(&options.schema_dir);
     let roles_path = options
@@ -541,7 +528,6 @@ async fn process_imported_catalog(
         Err(e) => {
             let error_str = format!("{:#}", e);
 
-            // Check if this is a circular dependency (expected for complex databases)
             if error_str.contains("Circular dependency") {
                 println!("\n📌 Circular dependency detected in schema files");
                 if let Some(cycle_info) = extract_circular_dep_info(&error_str) {
@@ -571,7 +557,6 @@ async fn process_imported_catalog(
         }
     }
 
-    // Step 3: Schema is valid! Now ask about baseline
     let database_state = analyze_database_state(catalog);
     let should_create_baseline = match &options.baseline_config.create_baseline {
         Some(true) => true,   // CLI --create-baseline
@@ -582,7 +567,6 @@ async fn process_imported_catalog(
         }
     };
 
-    // Step 4: Create baseline if requested
     if should_create_baseline {
         let version = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         match create_baseline_during_init(catalog, options, version).await {
@@ -693,7 +677,6 @@ async fn create_baseline_during_init(
 ) -> Result<(std::path::PathBuf, String)> {
     println!("💾 Creating baseline from current database state...");
 
-    // Create baseline using shared logic
     let request = BaselineCreationRequest {
         catalog: catalog.clone(),
         base_catalog: Catalog::empty(),
@@ -709,16 +692,14 @@ async fn create_baseline_during_init(
 
     let result = create_baseline(request).await?;
 
-    // Show custom success message for init context
     println!(
         "✅ Created baseline: {}",
         result.path.file_name().unwrap().to_str().unwrap()
     );
 
-    // Show baseline summary using shared display function
     display_baseline_summary(&result);
 
-    // Note: pgmt deliberately does NOT record this baseline in the migration
+    // Note: pgmt deliberately does not record this baseline in the migration
     // tracking table. init runs nothing against the database (the schema is
     // already present, e.g. from a previous tool or a dump), and tracking
     // records only what pgmt executed. `migrate new` reconstructs from the
@@ -885,18 +866,14 @@ async fn validate_schema_files_impl(
     use crate::db::connection::connect_with_retry;
     use crate::db::schema_processor::{SchemaProcessor, SchemaProcessorConfig};
 
-    // Get shadow URL from in-memory config (no yaml file needed!)
     let shadow_database =
         resolve_shadow_database(shadow_config, shadow_pg_version, detected_pg_version);
     let shadow_url = shadow_database.get_connection_string().await?;
 
-    // Connect to shadow database
     let pool = connect_with_retry(&shadow_url).await?;
 
-    // Clean shadow database first
     cleaner::clean_shadow_db(&pool, &crate::config::types::Objects::default()).await?;
 
-    // Apply roles file before schema files (if provided)
     if let Some(roles_path) = roles_file
         && roles_path.exists()
     {
@@ -923,7 +900,6 @@ async fn generate_schema_files(catalog: &Catalog, options: &InitOptions) -> Resu
     let schema_path = options.project_dir.join(&options.schema_dir);
     std::fs::create_dir_all(&schema_path)?;
 
-    // Configure schema generation based on object management settings
     let config = SchemaGeneratorConfig {
         include_comments: options.object_config.comments,
         include_grants: options.object_config.grants,
@@ -931,11 +907,9 @@ async fn generate_schema_files(catalog: &Catalog, options: &InitOptions) -> Resu
         include_extensions: options.object_config.extensions,
     };
 
-    // Create and run the diffing-based schema generator
     let generator = SchemaGenerator::new(catalog.clone(), schema_path.clone(), config);
     generator.generate_files()?;
 
-    // Count generated files
     let file_count = count_generated_files(&schema_path)?;
 
     Ok(file_count)

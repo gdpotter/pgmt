@@ -35,7 +35,6 @@ pub fn resolve_type_dependency(
         });
     }
 
-    // Get schema and name, filtering out system schemas
     let (schema, name) = match (type_schema, type_name) {
         (Some(s), Some(n)) if !is_system_schema(s) => (s.to_string(), n.to_string()),
         _ => return None,

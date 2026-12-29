@@ -18,7 +18,7 @@ use crate::db::connection::connect_to_database;
 /// Report migration status for a target or dev database.
 ///
 /// Status is the triage tool for production incidents, so it is strictly
-/// READ-ONLY: it takes no advisory lock (a stuck deploy must stay diagnosable)
+/// read-only: it takes no advisory lock (a stuck deploy must stay diagnosable)
 /// and never creates or evolves the tracking tables against the reported
 /// database — it probes for their existence with `to_regclass` and degrades
 /// gracefully when they are absent. `database_label` ("target"/"dev") and
@@ -128,7 +128,7 @@ struct ModuleTally {
 }
 
 /// Print the "Modules" summary: one compact line per declared module plus the
-/// base. Establishment comes from the STORED subscription when the
+/// base. Establishment comes from the stored subscription when the
 /// subscription tables exist; the *literal* established set — what covered
 /// section rows imply via their stored `module` column — is the audit-side
 /// cross-check, and the read-only fallback on a pre-subscription target
@@ -256,13 +256,12 @@ pub async fn cmd_migrate_validate(
         eprintln!("🔍 Validating migration consistency...");
     }
 
-    // Create necessary directories
     let migrations_dir = root_dir.join(&config.directories.migrations);
     let baselines_dir = root_dir.join(&config.directories.baselines);
     std::fs::create_dir_all(&migrations_dir)?;
     std::fs::create_dir_all(&baselines_dir)?;
 
-    // Step 1: Reconstruct expected state from baseline + migration files,
+    // Reconstruct expected state from baseline + migration files,
     // through the same replay path migrate new/update use for their starting
     // state — both commands must see the same history.
     if !validation_options.quiet {
@@ -293,7 +292,6 @@ pub async fn cmd_migrate_validate(
         })
         .await?;
 
-    // Step 2: Get desired state from current schema files
     if !validation_options.quiet {
         eprintln!("🔍 Loading desired state from current schema files...");
     }
@@ -307,7 +305,6 @@ pub async fn cmd_migrate_validate(
     let expected_catalog = comparison.target;
     let desired_catalog = comparison.desired.catalog;
 
-    // Step 3: Compare expected state (baseline + migrations) vs desired state (schema files)
     if !validation_options.quiet {
         eprintln!(
             "🔍 Comparing expected state (baseline + migrations) vs desired state (schema files)..."
@@ -325,7 +322,6 @@ pub async fn cmd_migrate_validate(
         &validation_config,
     )?;
 
-    // Step 4: Collect migration information for reporting
     let all_migrations = discover_migrations(&migrations_dir)?;
     let migration_versions: Vec<u64> = all_migrations.iter().map(|m| m.version).collect();
 
@@ -339,7 +335,6 @@ pub async fn cmd_migrate_validate(
         None
     };
 
-    // Step 5: Format and output results for CI/CD validation
     let output = format_validation_output(
         &result,
         validation_options,
@@ -350,7 +345,6 @@ pub async fn cmd_migrate_validate(
 
     println!("{}", output);
 
-    // Return appropriate exit code for CI/CD
     if result.passed {
         if !validation_options.quiet {
             eprintln!("✅ Migration consistency validation passed");

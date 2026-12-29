@@ -169,7 +169,6 @@ pub fn discover_sql_files_ordered(dir: &Path) -> Result<Vec<std::path::PathBuf>>
             );
         }
 
-        // Show a sample of discovered files for confirmation
         if files.len() <= 5 {
             eprintln!(
                 "   Files: {}",

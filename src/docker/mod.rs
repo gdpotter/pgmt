@@ -156,7 +156,6 @@ impl DockerManager {
             }
         }
 
-        // Get verbose debug information for better error messages
         let (_, debug_info) = Self::is_available_verbose().await;
 
         Err(anyhow!(
@@ -300,11 +299,7 @@ impl DockerManager {
 
     /// Try connecting to a specific socket path
     async fn try_socket_path(socket_path: &str) -> Result<Docker> {
-        // For Unix sockets, connect directly to the socket path
         if let Some(socket_file) = socket_path.strip_prefix("unix://") {
-            // Remove "unix://" prefix
-
-            // Connect directly to the Unix socket with appropriate timeout
             let docker = Docker::connect_with_socket(
                 socket_file,
                 120, // 2 minute timeout (consistent with socket defaults)
@@ -320,7 +315,6 @@ impl DockerManager {
 
             Ok(docker)
         } else {
-            // For other protocols (tcp, etc.), use connect_with_defaults or other methods
             Err(anyhow!("Unsupported socket protocol: {}", socket_path))
         }
     }
@@ -338,7 +332,6 @@ impl DockerManager {
 
         info!("🚀 Starting PostgreSQL container: {}", container_name);
 
-        // Check if container already exists and is running
         if let Some(existing_info) = self
             .find_existing_container(&container_name, config)
             .await?
@@ -359,7 +352,6 @@ impl DockerManager {
                     register_container(existing_info.id.clone());
                 }
                 let branched = branch_shadow(&existing_info).await?;
-                // Wrap existing container in RAII
                 return Ok(ShadowDatabase {
                     container_info: branched,
                     auto_cleanup: config.auto_cleanup,
@@ -380,7 +372,6 @@ impl DockerManager {
         // Resolve the image (handles version -> image conversion)
         let resolved_image = config.resolved_image();
 
-        // Ensure the PostgreSQL image is available
         let image_start = std::time::Instant::now();
         self.ensure_image_available(&resolved_image, config.platform.as_deref())
             .await?;
@@ -402,7 +393,6 @@ impl DockerManager {
             env_vars.push("POSTGRES_PASSWORD=pgmt_shadow_password".to_string());
         }
 
-        // Add custom environment variables
         for (key, value) in &config.environment {
             env_vars.push(format!("{}={}", key, value));
         }
@@ -433,7 +423,6 @@ impl DockerManager {
             ..Default::default()
         };
 
-        // Create the container
         let create_start = std::time::Instant::now();
         let create_options = CreateContainerOptions {
             name: Some(container_name.clone()),
@@ -449,7 +438,6 @@ impl DockerManager {
 
         debug!("Container created after {:?}", create_start.elapsed());
 
-        // Start the container
         let start_container_time = std::time::Instant::now();
         if let Err(e) = self
             .docker
@@ -475,7 +463,6 @@ impl DockerManager {
         let host_port = self.extract_host_port(&inspect_result)?;
         debug!("Docker assigned port: {}", host_port);
 
-        // Wait for PostgreSQL to be ready
         let readiness_start = std::time::Instant::now();
         if let Err(readiness_err) = self.wait_for_postgres_ready(&container.id).await {
             let logs = self.fetch_container_logs(&container.id).await;
@@ -547,7 +534,6 @@ impl DockerManager {
             container_info.connection_string()
         );
 
-        // Wrap in RAII for automatic cleanup
         Ok(ShadowDatabase {
             container_info,
             auto_cleanup: config.auto_cleanup,
@@ -713,7 +699,6 @@ impl DockerManager {
 
     /// Check if a container is healthy (running and PostgreSQL is ready)
     async fn is_container_healthy(&self, container_id: &str) -> Result<bool> {
-        // Check if container is running
         let inspect = self
             .docker
             .inspect_container(container_id, None::<InspectContainerOptions>)
@@ -749,7 +734,6 @@ impl DockerManager {
         inspect: &ContainerInspectResponse,
         container_id: &str,
     ) -> Result<Option<ContainerInfo>> {
-        // Extract password from container environment variables
         let password = if let Some(config) = &inspect.config {
             if let Some(env_vars) = &config.env {
                 env_vars
@@ -764,7 +748,6 @@ impl DockerManager {
         } else {
             "pgmt_shadow_password".to_string()
         };
-        // Extract network settings and port mappings
         if let Some(network_settings) = &inspect.network_settings
             && let Some(ports) = &network_settings.ports
             && let Some(port_bindings) = ports.get("5432/tcp")
@@ -866,7 +849,6 @@ impl DockerManager {
             .map_err(|e| anyhow!("Database write test failed: {}", e))?;
         debug!("✅ Write permissions test passed");
 
-        // Clean up and close connection
         pool.close().await;
         debug!("✅ Connection closed successfully");
 
@@ -896,7 +878,6 @@ impl DockerManager {
             Err(_) => info!("Pulling PostgreSQL image: {}", image),
         }
 
-        // Pull the image
         let create_image_options = CreateImageOptions {
             from_image: Some(image.to_string()),
             platform: platform.unwrap_or_default().to_string(),
@@ -969,7 +950,6 @@ impl DockerManager {
             attempt += 1;
             debug!("🔍 Readiness check attempt {}", attempt);
 
-            // Get container info for connection testing
             let inspect = self
                 .docker
                 .inspect_container(container_id, None::<InspectContainerOptions>)
@@ -1112,7 +1092,6 @@ pub async fn cleanup_all_containers() -> Result<()> {
         cleanup_tasks.push(task);
     }
 
-    // Wait for all cleanup tasks to complete, but with a timeout
     const CLEANUP_TIMEOUT_SECS: u64 = 10;
     let cleanup_future = futures_util::future::join_all(cleanup_tasks);
 
@@ -1359,7 +1338,7 @@ mod tests {
     /// removal call passes `v: true`. Otherwise every run silently orphans a
     /// fresh volume, a leak nothing else surfaces. Lives in-crate so it reuses
     /// the manager's own Docker connection (the same socket detection
-    /// production uses) and inspects only THIS container's volume — never a
+    /// production uses) and inspects only this container's volume — never a
     /// daemon-wide count that other Docker activity could race.
     #[tokio::test]
     async fn test_shadow_teardown_reclaims_anonymous_volume() {
@@ -1386,7 +1365,7 @@ mod tests {
 
         let shadow = manager.start_shadow_database(&config).await.unwrap();
 
-        // Find the anonymous data volume by inspecting THIS container's mounts.
+        // Find the anonymous data volume by inspecting this container's mounts.
         let inspect = manager
             .docker
             .inspect_container(&container_name, None::<InspectContainerOptions>)

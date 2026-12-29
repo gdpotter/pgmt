@@ -25,12 +25,10 @@ pub(super) fn render_index_column(col: &IndexColumn) -> String {
     // Add collation if the key overrides its inherited collation
     spec.push_str(&collate_clause(col.collation.as_ref()));
 
-    // Add operator class if specified
     if let Some(ref opclass) = col.opclass {
         spec.push_str(&format!(" {}", opclass));
     }
 
-    // Add ordering for btree indexes
     if let Some(ref ordering) = col.ordering
         && ordering != "ASC"
     {
@@ -38,7 +36,6 @@ pub(super) fn render_index_column(col: &IndexColumn) -> String {
         spec.push_str(&format!(" {}", ordering));
     }
 
-    // Add nulls ordering for btree indexes
     let default_nulls = if col.ordering.as_deref() == Some("DESC") {
         "NULLS FIRST"
     } else {

@@ -32,13 +32,11 @@ pub async fn import_from_sql_file(
         crate::schema_ops::apply_roles_file(&pool, roles_path).await?;
     }
 
-    // Configure SQL executor for import scenario (quiet mode for init)
     let executor_config = SqlExecutorConfig {
         initialize_session: true,
         verbose: false, // Quiet during init
     };
 
-    // Execute the file
     execute_sql_file(&pool, &file, &executor_config).await?;
 
     // Extract catalog
@@ -68,7 +66,6 @@ pub fn validate_sql_file(file_path: &PathBuf) -> Result<()> {
         ));
     }
 
-    // Check if file has SQL content (basic validation)
     let content = std::fs::read_to_string(file_path)
         .map_err(|e| anyhow::anyhow!("Cannot read SQL file {}: {}", file_path.display(), e))?;
 

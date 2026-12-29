@@ -8,7 +8,7 @@
 //! level), and whether an intra-migration coupling constraint is violated.
 //!
 //! No database access — [`crate::commands::migrate::apply`] threads the stored
-//! state in and executes the verdict. This is THE decision of what runs: the
+//! state in and executes the verdict. This is the decision of what runs: the
 //! crossing gate's "will this acquisition section run in this apply" derives
 //! from the same [`crate::modules::run_eligible`] predicate this classifier's
 //! `to_run` obeys, so the gate's prediction and the executor's decision cannot
@@ -47,7 +47,7 @@ pub struct CouplingViolation {
 }
 
 /// The verdict for one migration's sections. Every vector pairs a section with
-/// its index in the FULL parsed file, so registration `section_order` stays
+/// its index in the full parsed file, so registration `section_order` stays
 /// stable per version regardless of which subset a call handles.
 #[derive(Debug, Clone, Default)]
 pub struct SectionClassification {
@@ -77,7 +77,7 @@ pub struct SectionClassification {
 /// auto-subscribing brand-new modules included — independent of the requested
 /// set (declining would leave the crossing's module partial).
 ///
-/// THE one definition of section selection.
+/// The one definition of section selection.
 pub(crate) fn section_selected(
     section: &MigrationSection,
     vocabulary: &BTreeSet<String>,
@@ -106,7 +106,7 @@ pub fn classify_sections(
     selection: &ModuleSelection,
     established: &BTreeSet<String>,
 ) -> SectionClassification {
-    // Selected sections, index-paired against the FULL file.
+    // Selected sections, index-paired against the full file.
     let selected: Vec<(i32, MigrationSection)> = sections
         .iter()
         .enumerate()
@@ -132,7 +132,7 @@ pub fn classify_sections(
         .cloned()
         .collect();
 
-    // Skip notices: only sections that are NOT already covered are actually
+    // Skip notices: only sections that are not already covered are actually
     // being skipped — an unselected module whose sections ran earlier is up to
     // date, not drifting.
     let mut skipped_modules: BTreeSet<&str> = BTreeSet::new();
@@ -411,7 +411,7 @@ mod tests {
             &established,
         );
 
-        // The gate's run-eligibility answer for c against the PRE-crossing
+        // The gate's run-eligibility answer for c against the pre-crossing
         // subscription.
         let module_c = Some("c".to_string());
         assert!(run_eligible(&module_c, &established, &plain_modules));

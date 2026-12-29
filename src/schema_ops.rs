@@ -95,7 +95,7 @@ pub struct DesiredState {
 /// cast moved onto each element. Phase 1 alone is therefore not a state any
 /// target can reach, and diffing against it would never converge.
 ///
-/// This is THE desired-state source. Every command that needs "what the schema
+/// This is the desired-state source. Every command that needs "what the schema
 /// files describe" — apply, diff, migrate new/update/validate/diff, baseline —
 /// goes through here, so settings like
 /// `schema.augment_dependencies_from_files` apply uniformly.
@@ -326,7 +326,7 @@ pub struct Comparison {
 
 /// Build the desired state and load the target it is compared with.
 ///
-/// This is THE comparison source. Every command that diffs some state against
+/// This is the comparison source. Every command that diffs some state against
 /// the schema files — apply, diff, validate, migrate new/update/validate/diff
 /// — gets both sides here, so a rule about how the two are made comparable
 /// applies to all of them.
@@ -438,7 +438,6 @@ async fn validate_schema_applied(pool: &PgPool) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("Database connectivity test failed: {}", e))?;
 
-    // Check that we can access basic PostgreSQL system tables
     sqlx::query("SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('information_schema', 'pg_catalog')")
         .execute(pool)
         .await

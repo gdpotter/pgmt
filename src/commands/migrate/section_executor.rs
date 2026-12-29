@@ -54,7 +54,7 @@ fn one_statement_note(error: &sqlx::Error, section: &MigrationSection) -> Option
 /// hint about the leftover or the fix. This query lists any invalid indexes and,
 /// if there are some, returns a guidance note to append to the failure.
 ///
-/// Design constraints (do not relax): pgmt NEVER auto-drops the index and NEVER
+/// Design constraints (do not relax): pgmt never auto-drops the index and never
 /// parses the section SQL — this is detect-and-report only. The probe must never
 /// mask the original error: if the query itself fails (permissions, etc.), we
 /// log at debug and return `None`, leaving the original error untouched.
@@ -193,7 +193,6 @@ impl SectionExecutor {
             return Ok(());
         }
 
-        // Execute based on mode
         let result = match section.mode {
             TransactionMode::Transactional => {
                 self.execute_transactional(migration_version, section).await
@@ -236,10 +235,8 @@ impl SectionExecutor {
         )
         .await?;
 
-        // Begin transaction
         let mut tx = self.pool.begin().await?;
 
-        // Set timeouts for this transaction
         let timeout_ms = section.timeout.as_millis();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SET LOCAL statement_timeout = '{}'",
@@ -280,7 +277,7 @@ impl SectionExecutor {
         let duration = start.elapsed();
         let rows = result.rows_affected() as i64;
 
-        // Record completion INSIDE the section's transaction, before commit, so
+        // Record completion inside the section's transaction, before commit, so
         // the `completed` tracking row and the section's DDL commit atomically:
         // a crash can never leave the DDL applied with the row stuck at
         // `running`. The recorded duration excludes the commit itself, which is
@@ -296,7 +293,6 @@ impl SectionExecutor {
         )
         .await?;
 
-        // Commit transaction (atomically persists both the DDL and the record)
         tx.commit().await?;
 
         self.reporter
@@ -375,10 +371,10 @@ impl SectionExecutor {
                         continue;
                     } else {
                         // Final attempt failed. Before recording the failure,
-                        // run a READ-ONLY probe for INVALID indexes left behind
+                        // run a read-only probe for INVALID indexes left behind
                         // by a failed/interrupted CREATE INDEX CONCURRENTLY, so
                         // the enriched guidance lands in `last_error` too. This
-                        // NEVER auto-drops anything and NEVER parses the SQL.
+                        // never auto-drops anything and never parses the SQL.
                         let guidance = detect_invalid_index_guidance(&self.pool).await;
 
                         let recorded_error = match &guidance {

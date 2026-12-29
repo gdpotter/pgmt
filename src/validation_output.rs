@@ -121,7 +121,6 @@ fn create_json_output(
     let status = if result.passed { "success" } else { "conflict" };
     let exit_code = if result.passed { 0 } else { 1 };
 
-    // Extract conflict information from validation result
     let conflicts = extract_conflicts_from_result(result);
     let suggested_actions = generate_suggested_actions(&conflicts);
 
@@ -246,7 +245,6 @@ fn classify_migration_step_conflict(step: &crate::diff::operations::MigrationSte
                     ),
                 },
                 TableOperation::Alter { name, actions, .. } => {
-                    // For ALTER operations, analyze the specific actions
                     let action_summary = format!("{} column actions", actions.len());
                     ConflictInfo {
                         object_type: "table".to_string(),

@@ -38,7 +38,7 @@ impl SqlRenderer for TriggerOperation {
 fn render_create_trigger(trigger: &Trigger) -> Vec<RenderedSql> {
     // Use the complete trigger definition from pg_get_triggerdef()
     // This is more reliable than reconstructing from individual fields
-    // Note: pg_get_triggerdef() does NOT include a trailing semicolon
+    // Note: pg_get_triggerdef() does not include a trailing semicolon
     let sql = format!("{};", trigger.definition);
     let mut statements = vec![RenderedSql::new(sql)];
     if trigger.state != TriggerState::Enabled {

@@ -45,7 +45,6 @@ fn render_create_extension(extension: &Extension) -> RenderedSql {
         quote_ident(&extension.name)
     );
 
-    // Add schema if not the default
     if extension.schema != "public" {
         sql.push_str(&format!(" SCHEMA {}", quote_ident(&extension.schema)));
     }

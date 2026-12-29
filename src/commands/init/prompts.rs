@@ -17,7 +17,6 @@ pub async fn gather_init_options_with_args(
     // Current directory as default project directory
     let project_dir = std::env::current_dir()?;
 
-    // Get directory defaults
     let dir_defaults = Directories::default();
 
     // Convenience views into the existing config's sections
@@ -110,7 +109,6 @@ pub async fn gather_init_options_with_args(
         // CLI arg was explicitly set (not default value)
         PathBuf::from(&args.schema_dir)
     } else {
-        // Use existing or default
         existing_directories
             .and_then(|d| d.schema_dir.clone())
             .map(PathBuf::from)
@@ -360,7 +358,6 @@ fn prompt_import_directory() -> Result<PathBuf> {
             Some("./db/migrate"),
         )?;
 
-        // Validate directory contains SQL files
         match crate::db::sql_executor::discover_sql_files_ordered(&dir) {
             Ok(files) if files.is_empty() => {
                 println!("⚠️  Directory '{}' contains no SQL files.", dir.display());
@@ -404,7 +401,6 @@ fn prompt_import_sql_file() -> Result<PathBuf> {
 
         let file_path = PathBuf::from(file_path.trim());
 
-        // Validate file exists and is readable
         match super::import::sql_file::validate_sql_file(&file_path) {
             Ok(_) => {
                 println!("✅ SQL file validation passed");
@@ -463,7 +459,6 @@ pub fn prompt_object_management_config() -> Result<ObjectManagementConfig> {
         .defaults(&[true, true, true, true]) // All enabled by default
         .interact()?;
 
-    // Convert selections to individual booleans
     let comments = selections.contains(&0);
     let grants = selections.contains(&1);
     let triggers = selections.contains(&2);
@@ -482,7 +477,6 @@ pub fn prompt_object_management_config() -> Result<ObjectManagementConfig> {
 pub fn prompt_object_management_config_with_context(
     catalog: &crate::catalog::Catalog,
 ) -> Result<ObjectManagementConfig> {
-    // Count objects
     let comment_count = count_commentable_objects(catalog);
     let grant_count = catalog.grants.len();
     let trigger_count = catalog.triggers.len();
@@ -581,7 +575,6 @@ pub fn prompt_baseline_creation(database_state: &DatabaseState) -> Result<bool> 
 /// Prompt for project creation confirmation with summary
 /// Returns whether to proceed with initialization
 pub fn prompt_project_confirmation(options: &InitOptions) -> Result<bool> {
-    // Build compact summary line
     let shadow_version = options
         .shadow_pg_version
         .as_ref()
@@ -611,7 +604,6 @@ pub fn prompt_project_confirmation(options: &InitOptions) -> Result<bool> {
         ShadowDatabaseInput::Manual(url) => format!("Manual ({})", mask_sensitive_url(url)),
     };
 
-    // Build roles info if present
     let roles_info = options
         .roles_file
         .as_ref()
@@ -634,7 +626,6 @@ pub fn prompt_project_confirmation(options: &InitOptions) -> Result<bool> {
         println!("   📥 Import: {}", import_source.description());
     }
 
-    // Show confirmation prompt
     let choices = vec!["Yes, proceed", "No, cancel"];
 
     let selection = Select::new()
@@ -648,12 +639,10 @@ pub fn prompt_project_confirmation(options: &InitOptions) -> Result<bool> {
 
 /// Mask sensitive parts of database URL for display
 fn mask_sensitive_url(url: &str) -> String {
-    // Handle case where URL doesn't contain ://
     if !url.contains("://") {
         return "Invalid URL".to_string();
     }
 
-    // Split on :// to remove protocol
     let parts: Vec<&str> = url.splitn(2, "://").collect();
     if parts.len() != 2 {
         return "Invalid URL".to_string();

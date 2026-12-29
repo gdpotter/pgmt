@@ -68,7 +68,6 @@ impl SqlExecutionError {
     pub fn format_error(&self, context_style: &SourceContextStyle, truncate_at: usize) -> String {
         let mut error_msg = String::new();
 
-        // Format header based on context style
         let context_label = match context_style {
             SourceContextStyle::File => "schema file",
             SourceContextStyle::Step => "migration step",
@@ -79,7 +78,6 @@ impl SqlExecutionError {
             context_label, self.source_context
         ));
 
-        // Add dependencies info if available
         if let Some(deps_info) = &self.dependencies_info {
             error_msg.push_str(&format!(" {}", deps_info));
         }
@@ -91,7 +89,6 @@ impl SqlExecutionError {
             error_msg.push_str(&format!(" (Line {})", line_num));
         }
 
-        // Add PostgreSQL detail/hint/context if available
         if let Some(detail) = &self.pg_detail {
             error_msg.push_str(&format!("\n\n  Detail: {}", detail));
         }
@@ -102,7 +99,6 @@ impl SqlExecutionError {
             error_msg.push_str(&format!("\n  Context: {}", ctx));
         }
 
-        // Show content preview - prioritize context around error line if available
         let content_preview = if let Some(line_num) = self.line_number {
             Self::format_content_with_line_context(&self.sql_content, line_num, truncate_at)
         } else {
@@ -138,7 +134,6 @@ impl SqlExecutionError {
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
 
-        // Show 3 lines before and 3 lines after the error line
         const CONTEXT_LINES: usize = 3;
 
         // Calculate line window (1-indexed to 0-indexed conversion)
@@ -148,7 +143,6 @@ impl SqlExecutionError {
 
         let mut result = String::new();
 
-        // Add prefix if we're not showing from the beginning
         if start_idx > 0 {
             result.push_str(&format!(
                 "... [Showing lines {}-{} of {}]\n\n",
@@ -158,7 +152,6 @@ impl SqlExecutionError {
             ));
         }
 
-        // Show the context window with line numbers
         for (idx, line) in lines[start_idx..end_idx].iter().enumerate() {
             let line_num = start_idx + idx + 1;
             let is_error_line = line_num == error_line;
@@ -170,7 +163,6 @@ impl SqlExecutionError {
             }
         }
 
-        // Add suffix if we're not showing to the end
         if end_idx < total_lines {
             result.push_str(&format!("\n... [{} more lines]", total_lines - end_idx));
         }
@@ -190,7 +182,6 @@ impl SqlExecutionError {
 
 impl std::fmt::Display for SqlExecutionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Default to enhanced formatting with reasonable truncation
         write!(f, "{}", self.format_error(&SourceContextStyle::File, 500))
     }
 }
@@ -259,7 +250,6 @@ impl SqlContentExecutor {
         source: &str,
         deps_info: Option<String>,
     ) -> Result<()> {
-        // Skip empty content
         let trimmed_content = content.trim();
         if trimmed_content.is_empty() {
             return Ok(());

@@ -12,7 +12,6 @@ use crate::config::types::{ObjectInclude, Objects, TrackingTable};
 pub async fn import_from_database(url: String) -> Result<Catalog> {
     tracing::debug!("Connecting to database...");
 
-    // Connect directly to the source database
     let pool = PgPool::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("Failed to connect to database: {}", e))?;
@@ -37,12 +36,10 @@ pub async fn import_from_database(url: String) -> Result<Catalog> {
         total_objects
     );
 
-    // Show schema analysis and get user selection
     let selected_schemas = prompt_schema_selection(&full_catalog)?;
 
     tracing::debug!("Filtering catalog for selected schemas...");
 
-    // Filter catalog to only include selected schemas
     let filtered_catalog = filter_catalog_by_schemas(full_catalog, &selected_schemas);
 
     let filtered_objects = filtered_catalog.object_count();

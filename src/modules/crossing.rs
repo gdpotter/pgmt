@@ -138,11 +138,11 @@ pub(crate) enum CrossingCheck {
 /// Will-run eligibility for an owning module's acquisition sections at a
 /// crossing: the base flows with every apply, a subscribed module runs, and a
 /// **brand-new** module (no plain section, so the crossing adds no objects)
-/// auto-subscribes and runs. A pre-existing unsubscribed module is NOT
+/// auto-subscribes and runs. A pre-existing unsubscribed module is not
 /// run-eligible (relabeling into it would orphan objects — the needed-modules
 /// gate catches that separately).
 ///
-/// THE one definition of run-eligibility: the crossing gate feeds it the
+/// The one definition of run-eligibility: the crossing gate feeds it the
 /// pending migration's acquisition pairs to compute the `will_run` set
 /// [`evaluate_crossing`] consumes, and the same predicate governs the
 /// classifier's `to_run` — so the gate's prediction and the executor's decision
@@ -200,7 +200,7 @@ pub(crate) fn acquisition_pairs(
 ///   sections is **source**-satisfied here — the crossing would relabel objects
 ///   the target physically holds into M. Needed and brand-new (remap sections
 ///   only) → auto-subscribe below. Needed, pre-existing (has a plain section)
-///   and NOT subscribed → **blocked**: adopt M first (`provision --modules M`,
+///   and not subscribed → **blocked**: adopt M first (`provision --modules M`,
 ///   collision-free under per-section adoption). A crossing must never
 ///   relabel objects into an unsubscribed module — that orphans them (their
 ///   future sections would skip at info level: silent drift on exactly the
@@ -213,13 +213,12 @@ pub(crate) fn acquisition_pairs(
 ///   no objects: auto-subscribe). Then drop any wholly-absorbed source (not in
 ///   [`ReAnchor::surviving_modules`]).
 ///
-/// `applied_sections` is the set of section *names* of THIS re-anchor that the
+/// `applied_sections` is the set of section *names* of this re-anchor that the
 /// target has a completed|satisfied row for. `will_run` is the set of
 /// `(module, source)` pairs carried as remap sections by the pending migration
 /// at V that **will actually run in this apply** — the caller has already
-/// filtered the migration's acquisition pairs through [`run_eligible`], so this
-/// function no longer predicts run-eligibility itself (that would be a second,
-/// drift-prone copy of the decision). `will_run` is empty when V's migration is
+/// filtered the migration's acquisition pairs through [`run_eligible`], so
+/// that decision is made in one place. `will_run` is empty when V's migration is
 /// not about to run (single-shot crossings, the final sweep): such a section is
 /// *satisfiable* only if its source is present or it was already applied.
 pub(crate) fn evaluate_crossing(
@@ -273,7 +272,7 @@ pub(crate) fn evaluate_crossing(
         // A section is *satisfiable* when its source is present, it was already
         // applied, or migration V's paired acquisition section for it will run
         // in this apply. The will-run decision is the caller's (via
-        // [`run_eligible`]) — evaluate_crossing no longer re-derives it.
+        // [`run_eligible`]).
         let satisfiable = |rs: &RemapSection| {
             satisfied_now(rs) || will_run.contains(&(rs.module.clone(), rs.source.clone()))
         };
@@ -380,7 +379,7 @@ mod tests {
     }
 
     /// (module, source) pairs the pending migration's acquisition sections
-    /// WILL run in this apply — the run-eligibility-filtered input to
+    /// will run in this apply — the run-eligibility-filtered input to
     /// [`evaluate_crossing`] (the caller filters via [`run_eligible`]).
     fn will_run(
         pairs: &[(Option<&str>, Option<&str>)],
@@ -459,7 +458,7 @@ mod tests {
     fn test_crossing_merge_some_but_not_all_acquires_via_migration() {
         // a, b → c with only a subscribed. Migration V carries the
         // acquisition sections, c is brand-new and engaged → the
-        // `remaps="b"` section WILL RUN in this apply → whole: c subscribes,
+        // `remaps="b"` section will run in this apply → whole: c subscribes,
         // absorbed a and b drop.
         let ra = re_anchor(
             1600,
@@ -510,7 +509,7 @@ mod tests {
         // Part of a → existing b: a plain `b` section (retained) + a remap
         // `b_2 remaps="a"`. The needed-modules gate: the crossing would
         // relabel a-held objects into b, but b is pre-existing (plain section)
-        // and NOT subscribed → BLOCK — relabeling into an unsubscribed module
+        // and not subscribed → block — relabeling into an unsubscribed module
         // would orphan those objects. Adopt b first.
         let ra = re_anchor(
             1700,

@@ -33,7 +33,7 @@ pub async fn cmd_migrate_provision(
         crate::db::connection::connect_to_database(target.as_str(), "target database").await?;
 
     // Serialize concurrent apply/provision runs against the same tracking table
-    // BEFORE reading the tracking table or applying anything. Shares its key with
+    // before reading the tracking table or applying anything. Shares its key with
     // `migrate apply` (both derive it from the tracking table name), so the two
     // commands exclude each other. Held on a dedicated connection for the whole
     // run; released explicitly on every exit path (and on drop otherwise).
@@ -74,7 +74,7 @@ async fn provision_inner(
         );
     }
 
-    // The stored subscription is THE establishment source; the runtime
+    // The stored subscription is the establishment source; the runtime
     // also carries the committed re-anchors so the shared apply loop can run
     // the crossing loop for any re-anchor above the derived cursor.
     let mut runtime =
@@ -314,7 +314,7 @@ async fn provision_inner(
             )
             .await?;
 
-            // Provision NEVER crosses: record the subscription from what was
+            // Provision never crosses: record the subscription from what was
             // provisioned. The baseline row just laid down seeds the derived
             // cursor to baseline.version, so every re-anchor ≤ it is moot;
             // later re-anchors among the post-baseline migrations are ordinary
@@ -396,7 +396,7 @@ async fn register_and_apply_baseline(
 ) -> Result<()> {
     let new_checksum = calculate_checksum(baseline_sql);
 
-    // Immutability at SECTION granularity (parity with the migration path):
+    // Immutability at section granularity (parity with the migration path):
     // an already-applied baseline section is pinned, but an unapplied one may
     // be fixed in the repo and re-run. Validate the current file's sections
     // against the registered rows and sync any unapplied ones.
@@ -455,7 +455,7 @@ async fn register_and_apply_baseline(
         .await?;
     }
 
-    // Pair each selected section with its index in the FULL baseline file
+    // Pair each selected section with its index in the full baseline file
     // (enumerate before filtering) so section_order stays stable per version
     // across the separate registration calls a subset provision makes. Reuse
     // the sections already parsed above — no second (or third) parse.

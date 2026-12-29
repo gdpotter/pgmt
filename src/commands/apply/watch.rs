@@ -26,7 +26,6 @@ pub async fn cmd_apply_watch_impl(
     println!("👁️  Starting pgmt in watch mode...");
     println!("💡 Press Ctrl+C to stop watching");
 
-    // Set up graceful shutdown handling
     let shutdown_signal = ShutdownSignal::new();
     shutdown_signal.wait_for_signal().await;
 
@@ -35,7 +34,6 @@ pub async fn cmd_apply_watch_impl(
     let _lock = ApplyLock::new(root_dir);
     _lock.acquire()?;
 
-    // Set up persistent database connections
     info!("Connecting to development database...");
     let dev_pool =
         crate::db::connection::connect_to_database(dev.as_str(), "development database").await?;
@@ -234,14 +232,11 @@ fn is_prompt_interrupt(error: &anyhow::Error) -> bool {
 fn get_changed_sql_file(event: &Event) -> Option<&Path> {
     // Only care about write events and creation/deletion
     match event.kind {
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
-            // Find the first .sql file in the paths
-            event
-                .paths
-                .iter()
-                .find(|path| path.extension().is_some_and(|ext| ext == "sql"))
-                .map(|p| p.as_path())
-        }
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => event
+            .paths
+            .iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "sql"))
+            .map(|p| p.as_path()),
         _ => None,
     }
 }

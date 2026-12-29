@@ -80,11 +80,11 @@ pub async fn ensure_section_tracking_table(
 ) -> Result<()> {
     let sections_table = format_sections_table_name(tracking_table);
 
-    // Detect whether this call INTRODUCES section tracking: probe for the table
+    // Detect whether this call introduces section tracking: probe for the table
     // before creating it. The advisory lock every production caller holds guards
-    // concurrency (no crossing or evolve interleaves), but NOT crash durability
+    // concurrency (no crossing or evolve interleaves), but not crash durability
     // — so the introducing path creates the table and backfills the synthetic
-    // legacy rows in ONE transaction. A crash can then never leave the table
+    // legacy rows in one transaction. A crash can then never leave the table
     // present with the backfill lost, which would brick every legacy version at
     // the apply-time "tracking row but no section rows" bail. Only the
     // introducing path backfills; once the table exists, a zero-section main row
@@ -148,7 +148,6 @@ pub async fn ensure_section_tracking_table(
         .ensure_subscription_tables()
         .await?;
 
-    // Create index for querying by status
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE INDEX IF NOT EXISTS idx_{}_status ON {}(migration_version, status)",
         sections_table.replace("\"", "").replace(".", "_"),
@@ -233,7 +232,7 @@ async fn migrate_section_table_schema(pool: &PgPool, sections_table: &str) -> Re
 /// Give every main-table row present when section tracking was introduced one
 /// synthetic `default` completed section row.
 ///
-/// A ONE-TIME upgrade action, run only by the evolve that *creates* the section
+/// A one-time upgrade action, run only by the evolve that *creates* the section
 /// table — never a standing per-row rule. Before per-section tracking, "a main
 /// row with no section rows" *meant* "fully applied by an older pgmt" — an
 /// ABSENCE carrying meaning. Materializing the implicit `default` section at the
@@ -243,7 +242,7 @@ async fn migrate_section_table_schema(pool: &PgPool, sections_table: &str) -> Re
 /// materialized.
 ///
 /// After introduction this never runs again, and it must not: every writer now
-/// registers its main row and section rows in ONE transaction, so a main row
+/// registers its main row and section rows in one transaction, so a main row
 /// with zero section rows is a LEGITIMATE state — a version-level event that
 /// processed no local work (e.g. a crossing that consumed a re-anchor whose
 /// remaps relabeled nothing this target holds). Backfilling a `default`
@@ -333,7 +332,7 @@ pub(crate) async fn insert_pending_section<'e>(
 /// demoted. The two statements share the caller's connection so the
 /// determination and the row land together (registration folds this into its
 /// own transaction; the crossing recorder runs it inside the crossing
-/// transaction). THE single definition of the insert-then-mark-satisfied
+/// transaction). The single definition of the insert-then-mark-satisfied
 /// statement pair — every satisfied-recording path routes through here.
 pub(crate) async fn insert_satisfied_section(
     conn: &mut sqlx::PgConnection,
@@ -378,7 +377,7 @@ pub struct StoredSection {
     pub module: Option<String>,
 }
 
-/// Must name EVERY field of [`StoredSection`] — `FromRow` resolves fields by
+/// Must name every field of [`StoredSection`] — `FromRow` resolves fields by
 /// column name, so an omitted one is a decode error at runtime, not a compile
 /// error.
 const STORED_SECTION_COLUMNS: &str = "section_name, status, checksum, mode, section_order, module";
@@ -456,7 +455,7 @@ impl RecordedSections {
 /// Rules (matching "unit of resume = unit of immutability"):
 /// - Rows with a NULL stored checksum are legacy/pre-upgrade — they always
 ///   pass and are ignored here (the caller keeps a file-level fallback guard).
-/// - A COMPLETED checksummed row must match the file exactly: same checksum,
+/// - A completed checksummed row must match the file exactly: same checksum,
 ///   same transaction mode, same section_order, same module tag, and its name
 ///   must still exist in the file. Any divergence is a hard error naming the
 ///   section.
@@ -594,8 +593,8 @@ pub async fn validate_and_sync_section_checksums(
 /// present — e.g. on a resumed run — are left untouched).
 ///
 /// Each entry pairs a section with its `section_order`: the section's index in
-/// the FULL parsed migration/baseline file, supplied by the caller. The order
-/// MUST be stable per migration version rather than derived from a local
+/// the full parsed migration/baseline file, supplied by the caller. The order
+/// must be stable per migration version rather than derived from a local
 /// `enumerate()` — under module subset deploy the sections of one version are
 /// registered across SEPARATE calls (base first, a module later), so a
 /// per-call index would restart at 0 and collide distinct sections on the same
@@ -627,7 +626,7 @@ pub async fn initialize_sections(
 /// Record the given sections as `satisfied`: a remap
 /// section whose source the target already holds, so nothing runs — the
 /// objects are present under the source's name and a later crossing relabels
-/// them. Insert-then-mark inside ONE transaction so the determination and the
+/// them. Insert-then-mark inside one transaction so the determination and the
 /// row are atomic (the caller holds the advisory lock). Idempotent: an existing
 /// row keeps its status (a resumed adoption never demotes a completed section).
 pub async fn record_sections_satisfied(

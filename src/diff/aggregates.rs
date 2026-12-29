@@ -47,7 +47,6 @@ pub fn diff(old: Option<&Aggregate>, new: Option<&Aggregate>) -> Vec<MigrationSt
 /// Check if two aggregates differ in their structural properties
 /// (everything except comments)
 fn aggregates_differ_structurally(old: &Aggregate, new: &Aggregate) -> bool {
-    // Compare the complete aggregate definitions - this handles all structural changes
     old.definition != new.definition
 }
 

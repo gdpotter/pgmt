@@ -62,7 +62,6 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
 
             // Check if base type or collation changed - requires drop/recreate
             if o.base_type != n.base_type || o.collation != n.collation {
-                // Drop and recreate
                 steps.push(MigrationStep::Domain(DomainOperation::Drop {
                     schema: o.schema.clone(),
                     name: o.name.clone(),
@@ -76,7 +75,6 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 return steps;
             }
 
-            // Handle NOT NULL changes
             if o.not_null != n.not_null {
                 if n.not_null {
                     steps.push(MigrationStep::Domain(DomainOperation::AlterSetNotNull {
@@ -91,7 +89,6 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 }
             }
 
-            // Handle DEFAULT changes
             match (&o.default, &n.default) {
                 (None, Some(new_default)) => {
                     steps.push(MigrationStep::Domain(DomainOperation::AlterSetDefault {
@@ -129,7 +126,6 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 .map(|c| (c.name.as_str(), c.expression.as_str()))
                 .collect();
 
-            // Drop constraints that no longer exist or have changed expression
             for constraint in &o.check_constraints {
                 let name = constraint.name.as_str();
                 let old_expr = constraint.expression.as_str();
@@ -154,7 +150,6 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 }
             }
 
-            // Add new constraints or re-add changed constraints
             for constraint in &n.check_constraints {
                 let name = constraint.name.as_str();
                 match old_constraints.get(name) {

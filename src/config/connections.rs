@@ -164,7 +164,6 @@ impl ShadowUrlArgs {
                 return Ok(ShadowDatabase::Docker(docker_config));
             }
 
-            // Check auto flag
             if let Some(false) = shadow_input.auto {
                 return Err(anyhow!(
                     "Shadow database auto mode is disabled but no URL provided. \
@@ -173,7 +172,6 @@ impl ShadowUrlArgs {
             }
         }
 
-        // Default to auto mode
         Ok(ShadowDatabase::Auto)
     }
 }

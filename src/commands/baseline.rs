@@ -162,7 +162,6 @@ pub async fn cmd_migrate_baseline(
         }
     }
 
-    // Validate baseline unless --force
     if config.migration.validate_baseline_consistency && !force {
         use crate::migration::baseline::{BaselineConfig, validate_baseline_against_catalog};
 
@@ -203,7 +202,6 @@ pub async fn cmd_migrate_baseline(
 
     display_baseline_summary(&result);
 
-    // Clean up old files unless --keep-migrations
     if !keep_migrations {
         let mut deleted_migrations = 0;
         for m in &migrations {

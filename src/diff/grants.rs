@@ -328,7 +328,7 @@ pub fn diff_grants(old_grants: &[Grant], new_grants: &[Grant]) -> Vec<MigrationS
 }
 
 /// Generate REVOKE statements for default privileges that have been explicitly revoked
-/// in the new state but were NOT already revoked in the old state.
+/// in the new state but were not already revoked in the old state.
 ///
 /// When an object has `is_default_acl = false`, it means the ACL was explicitly set.
 /// If a default privilege (like PUBLIC EXECUTE on functions) is not present in the
@@ -365,16 +365,13 @@ fn generate_revoke_for_new_explicit_acls(
             .push(grant);
     }
 
-    // For each unique object in new_grants, check if it newly has explicit ACL
     for (obj_key, new_object_grants) in &new_by_object {
-        // Check if new state has explicit ACL
         let new_has_explicit_acl = new_object_grants.iter().any(|g| !g.is_default_acl);
 
         if !new_has_explicit_acl {
             continue; // Object uses defaults in new, no REVOKEs needed
         }
 
-        // Check if old state also had explicit ACL for this object
         let old_had_explicit_acl = old_by_object
             .get(obj_key)
             .is_some_and(|old_grants| old_grants.iter().any(|g| !g.is_default_acl));

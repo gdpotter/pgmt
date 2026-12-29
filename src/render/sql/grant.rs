@@ -179,7 +179,7 @@ mod tests {
         };
 
         let sql = render_grant_statement(&grant);
-        // Should NOT contain "VIEW" keyword
+        // Should not contain "VIEW" keyword
         assert_eq!(
             sql,
             "GRANT SELECT ON \"public\".\"current_subscriptions\" TO \"postgres\";"
@@ -211,7 +211,7 @@ mod tests {
         };
 
         let sql = render_grant_statement(&grant);
-        // Should NOT contain "VIEW" keyword even with all privileges
+        // Should not contain "VIEW" keyword even with all privileges
         assert_eq!(
             sql,
             "GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON \"public\".\"current_subscriptions\" TO \"postgres\";"

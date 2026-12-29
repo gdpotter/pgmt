@@ -38,10 +38,10 @@ pub async fn cmd_migrate_apply(
     let baselines_dir = root_dir.join(&config.directories.baselines);
 
     // The crossing sweep and the module guards key off committed baselines,
-    // NOT the migrations dir — a repo whose only pending change is a re-anchor
+    // not the migrations dir — a repo whose only pending change is a re-anchor
     // baseline must still cross it. So only early-return (before connecting or
     // locking) when the migrations dir is absent AND no baseline exists; an
-    // existing-but-empty migrations dir still connects, as before.
+    // existing-but-empty migrations dir still connects.
     // `discover_migrations` / `discover_baselines` return empty for an absent
     // directory.
     let migrations = discover_migrations(&migrations_dir)?;
@@ -55,7 +55,7 @@ pub async fn cmd_migrate_apply(
         crate::db::connection::connect_to_database(target.as_str(), "target database").await?;
 
     // Serialize concurrent apply/provision runs against the same tracking table
-    // BEFORE reading the tracking table or applying anything. Held on a dedicated
+    // before reading the tracking table or applying anything. Held on a dedicated
     // connection for the whole run; released explicitly on success (and on drop
     // otherwise).
     let lock = MigrationLock::acquire(target.as_str(), &config.migration.tracking_table).await?;
@@ -81,18 +81,18 @@ async fn apply_with_module_guard(
     selection: &ModuleSelection,
 ) -> Result<()> {
     // A baseline row whose registered sections aren't all completed is a
-    // crashed/incomplete `provision`. Its version must NOT be blindly trusted as
+    // crashed/incomplete `provision`. Its version must not be blindly trusted as
     // "covers everything ≤ V" — doing so would skip migrations onto a
     // half-built schema. But the untrustworthiness is scoped to what actually
     // failed to land, so scope the refusal by module (apply never resumes a
     // baseline; provision itself resumes such baselines, so this guard lives on
     // the apply command, not the shared apply loop).
     //
-    // - An incomplete BASE section (module IS NULL) means the baseline's base
+    // - An incomplete base section (module IS NULL) means the baseline's base
     //   content is half-built: the version is untrustworthy as a base watermark,
-    //   so refuse EVERY apply. This only arises from a crashed FRESH provision
+    //   so refuse every apply. This only arises from a crashed fresh provision
     //   that failed on a base section — adoption never runs base sections.
-    // - Incomplete MODULE sections mean only those modules are half-built. The
+    // - Incomplete module sections mean only those modules are half-built. The
     //   base content of that baseline version DID land: either the base sections
     //   completed in this same provision run before the module section failed,
     //   or (adoption) the base was already caught up to the baseline version via
@@ -129,7 +129,7 @@ async fn apply_with_module_guard(
 
     let incomplete = store.incomplete_baseline_sections().await?;
     if !incomplete.is_empty() {
-        // Any incomplete BASE section → the watermark itself is untrustworthy;
+        // Any incomplete base section → the watermark itself is untrustworthy;
         // refuse all applies, naming the version to finish.
         let base_incomplete_version = incomplete
             .iter()
@@ -193,7 +193,7 @@ async fn apply_with_module_guard(
         );
     }
 
-    // The stored subscription is THE establishment source: guards, skip
+    // The stored subscription is the establishment source: guards, skip
     // notices and the crossing loop all read it through the runtime.
     let mut runtime = ModuleRuntime::load(
         pool,
@@ -208,17 +208,17 @@ async fn apply_with_module_guard(
         // lives in a committed baseline normally must be adopted via
         // `provision --modules`. BUT a brand-new module introduced by a
         // committed re-anchor whose sources this target holds whole is
-        // subscribed by THIS apply's own crossing sweep — it needs nothing
+        // subscribed by this apply's own crossing sweep — it needs nothing
         // from the baseline, because the crossing relabels objects the target
         // already holds. Forecast the sweep (read-only) and waive the refusal
         // for exactly those modules: whether a crossing subscribes a module
         // cannot depend on whether the deploy command happened to name it
         // (`--modules all` names every declared module, including one born at
         // a split this target is about to cross).
-        // A module that would BLOCK the crossing is never in this set, and
+        // A module that would block the crossing is never in this set, and
         // (a needed-modules block implies the module carries baseline content)
         // still gets the clean baseline-content refusal below when named; when
-        // NOT named, the real apply loop's membrane surfaces unpreempted.
+        // not named, the real apply loop's membrane surfaces unpreempted.
         let would_subscribe = runtime.forecast_crossings(migrations).await?;
         let still_needs: Vec<String> = runtime
             .needing_baseline_content(named.iter())
@@ -261,7 +261,7 @@ async fn apply_with_module_guard(
 }
 
 /// The main tracking table's rows, reduced to what decides whether a migration
-/// is still pending. ONE spelling of that read and of the two rules derived
+/// is still pending. One spelling of that read and of the two rules derived
 /// from it, shared by the apply loop and its dry-run preview.
 struct AppliedState {
     /// Highest recorded baseline version, if any.
@@ -333,7 +333,7 @@ fn read_and_parse_sections(migration: &ParsedMigration) -> Result<(String, Vec<M
     Ok((migration_sql, sections))
 }
 
-/// The recorded per-section state of one migration plus THE deploy verdict for
+/// The recorded per-section state of one migration plus the deploy verdict for
 /// it. An unregistered version has no section rows, so its statuses are empty
 /// and every selected section is still to run.
 fn classify_migration(
@@ -468,7 +468,7 @@ async fn preview_pending_migrations(
 /// Apply migration files to a database, skipping any already recorded in the
 /// tracking table (and validating their checksums haven't drifted).
 ///
-/// This is THE production apply path: section execution, checksum validation,
+/// This is the production apply path: section execution, checksum validation,
 /// and tracking-table recording all live here, so `migrate apply` and
 /// `migrate provision` can't diverge. The caller selects which migrations to
 /// consider (e.g. provision passes only those after the baseline it just
@@ -501,16 +501,15 @@ pub(crate) async fn apply_pending_migrations(
     let mut applied_any = false;
     let applied = AppliedState::load(pool, &config.migration.tracking_table).await?;
 
-    // Every recorded migration section row in ONE query, rather than one read
+    // Every recorded migration section row in one query, rather than one read
     // per migration file. The snapshot's precondition holds here: the loop
     // reads a version's rows within that version's own iteration and before
     // anything writes them, and no iteration writes another version's rows.
     let recorded_sections =
         RecordedSections::load_migrations(pool, &config.migration.tracking_table).await?;
 
-    // Apply unapplied migrations
     for migration in migrations {
-        // Crossing loop, phase order: consume every re-anchor STRICTLY
+        // Crossing loop, phase order: consume every re-anchor strictly
         // below this version single-shot (their versions are settled). A
         // re-anchor AT this version is two-phase — gate-checked now (before
         // V's sections; the gate's post-crossing vocabulary steers V's own
@@ -522,10 +521,9 @@ pub(crate) async fn apply_pending_migrations(
             .cross_re_anchors_through(Some(migration.version.saturating_sub(1)))
             .await?;
 
-        // Skip migrations covered by a recorded baseline.
         if applied.covered_by_baseline(migration.version) {
             // Distinguish the benign case (covered by, or at, the baseline) from
-            // a silent hazard: a migration merged late with a version STRICTLY
+            // a silent hazard: a migration merged late with a version strictly
             // below an already-recorded baseline watermark and NO tracking row.
             // Such a migration was never applied here, and never will be — it is
             // skipped on established targets and excluded from fresh-provision
@@ -566,7 +564,6 @@ pub(crate) async fn apply_pending_migrations(
             continue;
         }
 
-        // Read migration SQL first so we can validate checksum
         let (migration_sql, sections) = read_and_parse_sections(migration)?;
         let checksum = calculate_checksum(&migration_sql);
 
@@ -576,9 +573,9 @@ pub(crate) async fn apply_pending_migrations(
         // now — before V's sections — and committed only after they complete
         // (acquisition deltas live in migration V itself). The gate sees
         // which (module, source) acquisition sections this migration carries:
-        // a remap section is satisfiable when it WILL run in this apply.
+        // a remap section is satisfiable when it will run in this apply.
         //
-        // The gate runs BEFORE the immutability/checksum-sync step below: a
+        // The gate runs before the immutability/checksum-sync step below: a
         // membrane refusal must abort before `update_stored_file_checksum`
         // mutates the stored fingerprint, and both need only the parsed
         // sections — no work is lost by deciding the refusal first.
@@ -596,7 +593,7 @@ pub(crate) async fn apply_pending_migrations(
             };
         }
 
-        // Immutability is enforced at SECTION granularity (the unit of resume):
+        // Immutability is enforced at section granularity (the unit of resume):
         // an already-applied section may never change, but an unapplied one may
         // be fixed in the repo and re-run. Validate the current file's sections
         // against the registered rows; the whole-file checksum is only a
@@ -639,10 +636,10 @@ pub(crate) async fn apply_pending_migrations(
             }
         }
 
-        // Version V's own selection and warnings see the POST-crossing
+        // Version V's own selection and warnings see the post-crossing
         // vocabulary the gate computed — a split at V tags V's sections
         // with the new names. Source-held checks deliberately keep the
-        // PRE-crossing subscription: remap sources are pre-V vocabulary, and
+        // pre-crossing subscription: remap sources are pre-V vocabulary, and
         // the commit (which drops absorbed sources) only lands after V's
         // sections run.
         let vocabulary: BTreeSet<String> = pending_crossing
@@ -650,7 +647,7 @@ pub(crate) async fn apply_pending_migrations(
             .map(|p| p.rewritten().clone())
             .unwrap_or_else(|| runtime.established().clone());
 
-        // THE section classifier: one pure verdict for what runs, what is
+        // The section classifier: one pure verdict for what runs, what is
         // recorded satisfied, what is skipped (and at what notice level), and
         // whether coupling is violated. `to_run` already excludes covered
         // sections, so SectionExecutor's per-section is_covered re-query is
@@ -706,7 +703,7 @@ pub(crate) async fn apply_pending_migrations(
             // so its existence doesn't mean "done" — completeness is derived.
             // The schema migration backfills a synthetic 'default' completed
             // section for every legacy main row, so a registered version with
-            // ZERO section rows can no longer occur; if it does, tracking state
+            // zero section rows can no longer occur; if it does, tracking state
             // is corrupt and we must not guess.
             if statuses.is_empty() {
                 anyhow::bail!(
@@ -716,7 +713,7 @@ pub(crate) async fn apply_pending_migrations(
                     migration.version
                 );
             }
-            // Under module selection, "done" means every SELECTED section is
+            // Under module selection, "done" means every selected section is
             // covered (completed, or satisfied for source-held remap sections)
             // — unselected modules' sections stay unrecorded until adopted.
             let fully_applied = selected.iter().all(|(_, s)| {
@@ -740,9 +737,9 @@ pub(crate) async fn apply_pending_migrations(
                 done,
                 selected.len()
             );
-            // Register any TO-RUN sections this target hasn't seen yet
+            // Register any to-run sections this target hasn't seen yet
             // (adopting a module completes past versions' sections). Each
-            // carries its index in the FULL file so section_order stays stable
+            // carries its index in the full file so section_order stays stable
             // per version regardless of which subset this call registers.
             // Source-satisfied remap sections are recorded below instead; the
             // classifier already excluded them from `to_run`.
@@ -792,13 +789,13 @@ pub(crate) async fn apply_pending_migrations(
                 "\nApplying migration {} - {}",
                 migration.version, migration.description
             );
-            // Register the version row + the TO-RUN Pending section rows + the
-            // source-satisfied remap rows, all in ONE transaction, before
+            // Register the version row + the to-run Pending section rows + the
+            // source-satisfied remap rows, all in one transaction, before
             // anything executes. Folding `to_satisfy` into registration keeps
             // first registration crash-atomic: an acquisition migration whose
             // to-run set is empty (all sources already held) must never commit a
             // main row with zero section rows. Each section carries its index in
-            // the FULL file so section_order stays stable per version even when a
+            // the full file so section_order stays stable per version even when a
             // later call registers another subset.
             register_migration_start(
                 pool,
@@ -829,7 +826,6 @@ pub(crate) async fn apply_pending_migrations(
 
         let start = Instant::now();
 
-        // Create section executor
         let reporter = SectionReporter::new(to_run.len(), false);
         let mut executor = SectionExecutor::new(
             pool.clone(),

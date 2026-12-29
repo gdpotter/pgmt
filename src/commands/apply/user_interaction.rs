@@ -24,7 +24,6 @@ pub async fn execute_with_user_control(
 ) -> Result<PlanResult> {
     let rendered: Vec<&RenderedSql> = sections.iter().flat_map(|s| &s.statements).collect();
     loop {
-        // Show current migration overview at debug level
         if tracing::enabled!(tracing::Level::DEBUG) {
             println!("\n📋 {}", style("Migration Overview").bold().underlined());
             println!(
@@ -67,7 +66,6 @@ pub async fn execute_with_user_control(
 
         match selection {
             0 => {
-                // Apply all steps
                 info!("Applying all migration steps...");
                 let outcome = execution_helpers::apply_all_rendered_steps(
                     sections,
@@ -80,7 +78,6 @@ pub async fn execute_with_user_control(
                 return Ok(PlanResult::Finished(outcome));
             }
             1 => {
-                // Apply only safe steps
                 info!("Applying only safe operations...");
                 let outcome = execution_helpers::apply_safe_rendered_steps(
                     sections,
@@ -140,7 +137,6 @@ async fn review_destructive_steps(
     config: &Config,
 ) -> Result<ApplyOutcome> {
     let rendered: Vec<&RenderedSql> = sections.iter().flat_map(|s| &s.statements).collect();
-    // Collect destructive step indices (in rendered list) for review
     let destructive_indices: Vec<usize> = rendered
         .iter()
         .enumerate()
@@ -194,7 +190,6 @@ async fn review_destructive_steps(
         }
     }
 
-    // Now apply: all safe steps + approved destructive steps
     let mut approvals = approved_destructive.into_iter();
     let to_apply = retain_statements(sections, |s| {
         let approved = approvals.next().unwrap_or(false);

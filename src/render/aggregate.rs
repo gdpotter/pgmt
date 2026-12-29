@@ -34,7 +34,6 @@ impl SqlRenderer for AggregateOperation {
 }
 
 fn render_create_aggregate(aggregate: &Aggregate) -> RenderedSql {
-    // Use the reconstructed definition
     let sql = format!("{};", aggregate.definition);
     RenderedSql::new(sql)
 }

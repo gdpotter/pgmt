@@ -146,24 +146,20 @@ pub fn parse_migration_sections(_file_path: &Path, sql: &str) -> Result<Vec<Migr
                 current_sql.clear();
             }
 
-            // Start new section
             let mut builder = SectionBuilder::new(line_num + 1);
             builder.raw_header.push_str(line);
 
-            // Parse attributes on the same line (e.g., name="test")
             let rest = line
                 .trim_start()
                 .trim_start_matches("-- pgmt:section")
                 .trim();
             if !rest.is_empty() {
-                // Create a pseudo-line for parsing
                 let attr_line = format!("-- pgmt:{}", rest);
                 parse_section_attribute(&attr_line, &mut builder)?;
             }
 
             current_section = Some(builder);
         } else if line.trim_start().starts_with("-- pgmt:") {
-            // Parse section attribute
             if let Some(builder) = current_section.as_mut() {
                 if !builder.raw_header.is_empty() {
                     builder.raw_header.push('\n');
@@ -208,7 +204,6 @@ fn parse_section_attribute(line: &str, builder: &mut SectionBuilder) -> Result<(
     let line = line.trim_start().trim_start_matches("-- pgmt:");
     let line = line.trim();
 
-    // Parse multiple key="value" pairs from the line
     for (key, value) in parse_key_value_pairs(line)? {
         match key.as_str() {
             "name" => builder.name = Some(value),
@@ -223,7 +218,7 @@ fn parse_section_attribute(line: &str, builder: &mut SectionBuilder) -> Result<(
             "module" => builder.module = Some(value),
             "remaps" => {
                 // Provenance-cut sections: a remap section is acquired from
-                // exactly ONE prior owner, so `remaps` carries a single source.
+                // exactly one prior owner, so `remaps` carries a single source.
                 let sources: Vec<String> = value
                     .split(',')
                     .map(|s| s.trim().to_string())
@@ -261,7 +256,6 @@ fn parse_key_value_pairs(input: &str) -> Result<Vec<(String, String)>> {
     let mut chars = input.chars().peekable();
 
     while chars.peek().is_some() {
-        // Skip whitespace
         while chars.peek().is_some_and(|c| c.is_whitespace()) {
             chars.next();
         }
@@ -434,11 +428,9 @@ impl SectionBuilder {
             )
         })?;
 
-        // Apply defaults (same as legacy migrations)
         let mode = self.mode.unwrap_or(TransactionMode::Transactional);
         let timeout = self.timeout.unwrap_or(Duration::from_secs(600)); // 10 minutes
 
-        // Build retry config if any retry attributes specified
         let retry_config = if self.retry_attempts.is_some()
             || self.retry_delay.is_some()
             || self.retry_backoff.is_some()

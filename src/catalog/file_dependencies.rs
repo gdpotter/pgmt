@@ -109,7 +109,6 @@ pub fn create_dependency_augmentation(
                 continue;
             }
 
-            // Create dependencies: all objects in current file depend on all objects in required file
             for object_in_file in &objects_in_file {
                 for object_in_required_file in &objects_in_required_file {
                     augmentation

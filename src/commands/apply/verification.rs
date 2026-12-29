@@ -21,7 +21,6 @@ pub async fn verify_final_state(
         .await
         .map_err(|e| anyhow::anyhow!("Failed to load final catalog for verification: {}", e))?;
 
-    // Compare key metrics
     let current_table_count = current_filtered.tables.len();
     let expected_table_count = expected_catalog.tables.len();
 

@@ -664,7 +664,7 @@ mod tests {
         catalog
             .forward_deps
             .insert(invoices.clone(), vec![Dependency::on(users.clone())]);
-        // analytics → core: NOT declared → one warning, for all it uses of it.
+        // analytics → core: not declared → one warning, for all it uses of it.
         catalog.forward_deps.insert(
             events.clone(),
             vec![

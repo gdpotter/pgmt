@@ -61,7 +61,6 @@ pub async fn cmd_migrate_diff(
     eprintln!("Computing differences...\n");
     let ordered_steps = plan(&target_catalog, &schema_catalog)?;
 
-    // Output results
     let context = DiffContext::new("target database", "schema files");
     output_diff(
         &ordered_steps,

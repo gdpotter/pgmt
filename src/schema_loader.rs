@@ -136,7 +136,6 @@ impl SchemaLoader {
             if let Some(require_part) = trimmed.strip_prefix("-- require:") {
                 let require_content = require_part.trim();
 
-                // Handle multiple dependencies separated by commas
                 for dep in require_content.split(',') {
                     let dep = dep.trim();
                     if !dep.is_empty() {
@@ -155,7 +154,6 @@ impl SchemaLoader {
     fn normalize_dependency_path(&self, dep_path: &str) -> Result<String> {
         let mut path = dep_path.to_string();
 
-        // Add .sql extension if not present
         if !path.ends_with(".sql") {
             path.push_str(".sql");
         }
@@ -168,13 +166,11 @@ impl SchemaLoader {
 
     /// Resolve dependencies and return files in correct order
     fn resolve_dependencies(&self, files: Vec<SchemaFile>) -> Result<Vec<SchemaFile>> {
-        // Create a map of relative path -> file for quick lookup
         let file_map: HashMap<String, SchemaFile> = files
             .iter()
             .map(|f| (f.relative_path.clone(), f.clone()))
             .collect();
 
-        // Validate all dependencies exist
         for file in &files {
             for dep in &file.dependencies {
                 if !file_map.contains_key(dep) {
@@ -206,7 +202,6 @@ impl SchemaLoader {
             graph.insert(file.relative_path.clone(), Vec::new());
         }
 
-        // Build the dependency graph
         for file in &files {
             for dep in &file.dependencies {
                 graph.get_mut(dep).unwrap().push(file.relative_path.clone());
@@ -214,7 +209,6 @@ impl SchemaLoader {
             }
         }
 
-        // Start with files that have no dependencies
         let mut queue: VecDeque<String> = in_degree
             .iter()
             .filter(|(_, count)| **count == 0)
@@ -237,7 +231,6 @@ impl SchemaLoader {
             ordered.push(file_map.get(&current).unwrap().clone());
             processed.insert(current.clone());
 
-            // Process dependencies of current file
             let dependents = graph.get(&current).unwrap().clone();
             for dependent in dependents {
                 let count = in_degree.get_mut(&dependent).unwrap();
@@ -254,7 +247,6 @@ impl SchemaLoader {
             queue = queue_vec.into();
         }
 
-        // Check for circular dependencies
         if ordered.len() != files.len() {
             let unprocessed: HashSet<_> = files
                 .iter()
@@ -262,7 +254,6 @@ impl SchemaLoader {
                 .map(|f| f.relative_path.clone())
                 .collect();
 
-            // Build a map of file -> dependencies for cycle detection
             let file_dependencies: HashMap<_, _> = files
                 .iter()
                 .map(|f| (f.relative_path.clone(), f.dependencies.clone()))
@@ -280,7 +271,6 @@ impl SchemaLoader {
                 ));
             }
 
-            // Format error message with actual cycles
             let cycle_descriptions: Vec<String> = cycles
                 .iter()
                 .map(|c| Self::format_cycle(c, &file_dependencies))
@@ -308,7 +298,6 @@ impl SchemaLoader {
         unprocessed: &HashSet<String>,
         file_dependencies: &HashMap<String, Vec<String>>,
     ) -> Vec<Vec<String>> {
-        // Build a petgraph from unprocessed nodes only
         let mut pg: DiGraph<String, ()> = DiGraph::new();
         let mut node_indices: BTreeMap<String, _> = BTreeMap::new();
 
@@ -372,7 +361,6 @@ impl SchemaLoader {
         // We need to find which node in the cycle depends on the current node
         while path.len() < cycle_nodes.len() {
             let mut found = false;
-            // Find a node in the cycle that depends on the current node
             for node in &sorted_nodes {
                 if visited.contains(node) {
                     continue;
@@ -593,7 +581,7 @@ mod tests {
             "-- require: a.sql\nCREATE TABLE b (id INT);",
         );
 
-        // C depends on A but is NOT part of the cycle
+        // C depends on A but is not part of the cycle
         write_file(
             schema_dir,
             "c.sql",
@@ -609,7 +597,7 @@ mod tests {
         let error_msg = result.unwrap_err().to_string();
         assert!(error_msg.contains("a.sql"));
         assert!(error_msg.contains("b.sql"));
-        // c.sql should NOT be mentioned as it's not part of the cycle
+        // c.sql should not be mentioned as it's not part of the cycle
         assert!(!error_msg.contains("c.sql"));
     }
 
@@ -761,7 +749,7 @@ mod tests {
         assert!(error_msg.contains("a.sql"));
         assert!(error_msg.contains("b.sql"));
 
-        // These should NOT be mentioned
+        // These should not be mentioned
         assert!(!error_msg.contains("base.sql"));
         assert!(!error_msg.contains("c.sql"));
         assert!(!error_msg.contains("d.sql"));

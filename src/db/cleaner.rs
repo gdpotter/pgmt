@@ -67,7 +67,6 @@ pub async fn clean_shadow_db(pool: &PgPool, objects: &Objects) -> anyhow::Result
     // custom tracking table is configured.
     let filter = ObjectFilter::new(objects, &TrackingTable::default());
 
-    // Find all non-system schemas
     let schemas = sqlx::query(
         "SELECT schema_name
          FROM information_schema.schemata

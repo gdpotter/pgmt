@@ -88,7 +88,6 @@ impl SqlRenderer for IndexOperation {
 }
 
 fn render_create_index(index: &Index) -> RenderedSql {
-    // Use the shared rendering function to ensure consistency with schema generation
     RenderedSql::new(crate::render::sql::render_create_index(index))
 }
 

@@ -19,7 +19,7 @@ impl ConfigBuilder {
 
     /// Resolve project configuration against built-in defaults.
     ///
-    /// Database connections are NOT resolved here — they're typed values
+    /// Database connections are not resolved here — they're typed values
     /// resolved at the command boundary (see `config::connections`), so the
     /// resolved Config carries no connection strings.
     pub fn resolve(self) -> Result<Config> {

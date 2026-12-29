@@ -28,7 +28,7 @@ use std::iter::successors;
 use tracing::warn;
 
 /// Coalesce column grants, annotate the steps into one graph, and traverse it
-/// with section affinity — THE ordering, shared by every caller.
+/// with section affinity — the ordering, shared by every caller.
 ///
 /// `module_of` attributes each step to its owning module (`None` = the
 /// unmoduled base). A non-module plan passes an all-`None` closure, so affinity

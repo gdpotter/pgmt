@@ -51,7 +51,6 @@ pub fn validate_catalogs(
 
     let ordered_steps = plan(actual_catalog, expected_catalog)?;
 
-    // Check column order mismatches (respecting ColumnOrderMode)
     let column_order_mismatches = if config.migration.column_order != ColumnOrderMode::Relaxed {
         find_column_order_mismatches(actual_catalog, expected_catalog)
     } else {
@@ -155,8 +154,6 @@ fn format_validation_failure(
 
     message
 }
-
-// Removed unused validate_tracking_table_exists function
 
 /// Baseline validation result with detailed differences
 #[derive(Debug)]
@@ -273,7 +270,6 @@ pub fn validate_column_order(
 ) -> Vec<ColumnOrderViolation> {
     let mut violations = Vec::new();
 
-    // Build a lookup of old tables by (schema, name)
     let old_tables: std::collections::HashMap<(&str, &str), &crate::catalog::table::Table> =
         old_catalog
             .tables
@@ -288,11 +284,9 @@ pub fn validate_column_order(
             continue;
         };
 
-        // Build set of column names from old table
         let old_columns: HashSet<&str> =
             old_table.columns.iter().map(|c| c.name.as_str()).collect();
 
-        // Track when we first see a "new" column (not in old set)
         let mut seen_new_column: Option<&str> = None;
 
         for column in &new_table.columns {
@@ -334,7 +328,6 @@ pub fn find_column_order_mismatches(
 ) -> Vec<ColumnOrderMismatch> {
     let mut mismatches = Vec::new();
 
-    // Build a lookup of actual tables by (schema, name)
     let actual_tables: std::collections::HashMap<(&str, &str), &crate::catalog::table::Table> =
         actual_catalog
             .tables
@@ -349,7 +342,6 @@ pub fn find_column_order_mismatches(
             continue;
         };
 
-        // Get column names in order
         let expected_columns: Vec<&str> = expected_table
             .columns
             .iter()

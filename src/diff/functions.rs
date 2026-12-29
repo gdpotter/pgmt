@@ -5,7 +5,6 @@ use crate::diff::operations::{FunctionOperation, MigrationStep};
 fn same_signature(old: &Function, new: &Function) -> bool {
     // Same name and schema already checked by the diff_list function
 
-    // Check if parameter types and modes match
     if old.parameters.len() != new.parameters.len() {
         return false;
     }
@@ -17,7 +16,6 @@ fn same_signature(old: &Function, new: &Function) -> bool {
         }
     }
 
-    // Check if return type matches
     if old.return_type != new.return_type {
         return false;
     }
@@ -126,7 +124,6 @@ pub fn diff(old: Option<&Function>, new: Option<&Function>) -> Vec<MigrationStep
 
         // REPLACE existing function (CREATE OR REPLACE)
         (Some(o), Some(n)) => {
-            // Check if the signatures match
             if !same_signature(o, n) {
                 // If signatures don't match, we need to drop and recreate
                 let mut steps = Vec::new();
@@ -135,7 +132,6 @@ pub fn diff(old: Option<&Function>, new: Option<&Function>) -> Vec<MigrationStep
                 return steps;
             }
 
-            // For matching signatures, check if the implementation or attributes changed
             let o_attributes = format_attributes(o);
             let n_attributes = format_attributes(n);
 

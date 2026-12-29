@@ -10,7 +10,7 @@
 //! - `--mark-completed <version>/<section>`: a DBA manually hot-fixed the
 //!   database and a pending/failed/running section should be recorded as done
 //!   without executing it again.
-//! - `--restamp <version>[/<section>]`: a consciously edited COMPLETED section
+//! - `--restamp <version>[/<section>]`: a consciously edited completed section
 //!   needs its stored checksum re-stamped to the current file content.
 //!
 //! (A failed or stale section needs no verb: the next `apply` re-runs it.)
@@ -95,10 +95,6 @@ async fn resolve_inner(
 fn kind(is_baseline: bool) -> &'static str {
     if is_baseline { "baseline" } else { "migration" }
 }
-
-// ---------------------------------------------------------------------------
-// --mark-completed
-// ---------------------------------------------------------------------------
 
 async fn mark_completed(
     config: &Config,
@@ -187,10 +183,6 @@ async fn mark_completed(
 
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// --restamp
-// ---------------------------------------------------------------------------
 
 async fn restamp(
     config: &Config,
@@ -335,10 +327,6 @@ async fn restamp(
 
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
 
 /// Fetch a single section row's status, or `None` if the row doesn't exist.
 async fn fetch_section_status(

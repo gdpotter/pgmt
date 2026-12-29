@@ -141,7 +141,6 @@ pub fn find_baseline_for_version(
 ) -> Result<Option<ParsedBaseline>> {
     let baselines = discover_baselines(baselines_dir)?;
 
-    // Find the latest baseline that is less than the target version
     let previous_baseline = baselines
         .iter()
         .rev()
@@ -158,10 +157,8 @@ pub fn find_migration_by_version(
 ) -> Result<Option<ParsedMigration>> {
     let migrations = discover_migrations(migrations_dir)?;
 
-    // Remove 'V' prefix if present
     let version_str = version_str.strip_prefix("V").unwrap_or(version_str);
 
-    // Try exact version match first
     if let Ok(exact_version) = version_str.parse::<u64>()
         && let Some(migration) = migrations.iter().find(|m| m.version == exact_version)
     {

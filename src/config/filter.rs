@@ -31,7 +31,6 @@ impl ObjectFilter {
 
     /// Check if a schema should be included
     pub fn should_include_schema(&self, schema_name: &str) -> bool {
-        // Check exclude patterns first
         if self.matches_patterns(&self.exclude.schemas, schema_name) {
             return false;
         }
@@ -41,7 +40,6 @@ impl ObjectFilter {
             return self.matches_patterns(&self.include.schemas, schema_name);
         }
 
-        // Default: include if not excluded
         true
     }
 
@@ -52,12 +50,10 @@ impl ObjectFilter {
             return false;
         }
 
-        // First check if the schema is included
         if !self.should_include_schema(schema_name) {
             return false;
         }
 
-        // Check exclude patterns for tables
         if self.matches_patterns(&self.exclude.tables, table_name) {
             return false;
         }
@@ -67,7 +63,6 @@ impl ObjectFilter {
             return self.matches_patterns(&self.include.tables, table_name);
         }
 
-        // Default: include if not excluded
         true
     }
 
@@ -261,7 +256,7 @@ mod tests {
         // Should not include tables in excluded schemas
         assert!(!filter.should_include_table("pg_catalog", "pg_tables"));
 
-        // Should NOT include migration table in declarative management
+        // Should not include migration table in declarative management
         assert!(!filter.should_include_table("public", "pgmt_migrations"));
     }
 
@@ -324,7 +319,7 @@ mod tests {
 
         let filter = ObjectFilter::new(&objects, &tracking_table);
 
-        // Migration table should NOT be included in declarative management
+        // Migration table should not be included in declarative management
         // Even though it's the migration table, it's managed imperatively
         assert!(!filter.should_include_table("internal", "migration_history"));
         assert!(filter.is_pgmt_internal_table("internal", "migration_history"));
@@ -425,7 +420,7 @@ mod tests {
         );
         assert!(remaining_ids.iter().any(|id| id.contains("schema:public")));
 
-        // Verify excluded grants are NOT present
+        // Verify excluded grants are not present
         assert!(
             !remaining_ids
                 .iter()

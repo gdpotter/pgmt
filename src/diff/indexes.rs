@@ -9,7 +9,6 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
                 new_index.clone(),
             ))];
 
-            // Set clustering if new index should be clustered
             if new_index.is_clustered {
                 steps.push(MigrationStep::Index(IndexOperation::Cluster {
                     table_schema: new_index.table_schema.clone(),
@@ -45,7 +44,6 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
             // For indexes, most structural changes require a drop and recreate
             // Only comments, clustering, and validity can be changed without recreating
             if indexes_structurally_different(old_index, new_index) {
-                // Handle clustering state for old index if it was clustered
                 if old_index.is_clustered {
                     steps.push(MigrationStep::Index(IndexOperation::SetWithoutCluster {
                         schema: old_index.table_schema.clone(),
@@ -53,18 +51,15 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
                     }));
                 }
 
-                // Drop old index
                 steps.push(MigrationStep::Index(IndexOperation::Drop {
                     schema: old_index.schema.clone(),
                     name: old_index.name.clone(),
                 }));
 
-                // Create new index
                 steps.push(MigrationStep::Index(IndexOperation::Create(
                     new_index.clone(),
                 )));
 
-                // Set clustering if new index should be clustered
                 if new_index.is_clustered {
                     steps.push(MigrationStep::Index(IndexOperation::Cluster {
                         table_schema: new_index.table_schema.clone(),
@@ -74,7 +69,6 @@ pub fn diff(old: Option<&Index>, new: Option<&Index>) -> Vec<MigrationStep> {
                     }));
                 }
             } else {
-                // Handle clustering changes without recreating the index
                 if old_index.is_clustered && !new_index.is_clustered {
                     steps.push(MigrationStep::Index(IndexOperation::SetWithoutCluster {
                         schema: new_index.table_schema.clone(),

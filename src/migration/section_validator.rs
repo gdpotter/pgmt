@@ -4,10 +4,8 @@ use std::collections::HashSet;
 
 /// Validate all sections in a migration
 pub fn validate_sections(sections: &[MigrationSection]) -> Result<()> {
-    // Check for duplicate section names
     validate_unique_names(sections)?;
 
-    // Validate each section individually
     for section in sections {
         validate_section(section)?;
     }
@@ -34,7 +32,6 @@ fn validate_unique_names(sections: &[MigrationSection]) -> Result<()> {
 
 /// Validate individual section configuration
 fn validate_section(section: &MigrationSection) -> Result<()> {
-    // Validate timeout
     if section.timeout.as_secs() == 0 && section.timeout.subsec_millis() == 0 {
         return Err(anyhow!(
             "Section '{}' (line {}) has zero timeout (must be positive)",
@@ -43,7 +40,6 @@ fn validate_section(section: &MigrationSection) -> Result<()> {
         ));
     }
 
-    // Validate retry config
     if let Some(retry) = &section.retry_config {
         if retry.attempts == 0 {
             return Err(anyhow!(
@@ -63,7 +59,6 @@ fn validate_section(section: &MigrationSection) -> Result<()> {
         }
     }
 
-    // Validate CONCURRENTLY operations are non-transactional
     if section.sql.to_uppercase().contains("CONCURRENTLY")
         && section.mode == TransactionMode::Transactional
     {
@@ -84,7 +79,7 @@ fn validate_section(section: &MigrationSection) -> Result<()> {
     // physically commits on its own, so packing several into one section means
     // a mid-section failure can't resume precisely.
     //
-    // We do NOT parse SQL — pgmt never parses user SQL. This is a deliberately
+    // We do not parse SQL — pgmt never parses user SQL. This is a deliberately
     // crude heuristic: a case-insensitive substring count of "CONCURRENTLY".
     // Overcounting (e.g. the word inside a comment) at worst produces a
     // spurious warning, which is acceptable for a lint.

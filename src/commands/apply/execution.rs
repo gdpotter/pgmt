@@ -99,7 +99,6 @@ pub async fn execute_plan(
         }
 
         ExecutionMode::Interactive => {
-            // Check if all operations are safe
             let all_safe = rendered.iter().all(|s| s.safety == Safety::Safe);
 
             if all_safe {
@@ -208,7 +207,6 @@ pub fn print_migration_summary(rendered: &[RenderedSql]) {
             style("─".repeat(50)).dim()
         );
 
-        // Show a preview of the SQL (first line or two)
         let sql_preview = step.sql.lines().take(2).collect::<Vec<_>>().join("\n");
 
         if sql_preview.len() > 100 {

@@ -145,7 +145,6 @@ fn get_config_value(config: &Config, file_input: &ConfigInput, key: &str) -> Res
 fn set_config_value(config_file: &str, key: &str, value: &str) -> Result<()> {
     use crate::config::ConfigInput;
 
-    // Read existing config file
     let config_path = Path::new(config_file);
     if !config_path.exists() {
         return Err(anyhow!("Configuration file '{}' not found", config_file));
@@ -154,7 +153,6 @@ fn set_config_value(config_file: &str, key: &str, value: &str) -> Result<()> {
     let config_str = std::fs::read_to_string(config_path)?;
     let mut config_input: ConfigInput = serde_norway::from_str(&config_str)?;
 
-    // Parse the key and update the appropriate field
     let parts: Vec<&str> = key.split('.').collect();
 
     match parts.as_slice() {
@@ -228,7 +226,6 @@ fn set_config_value(config_file: &str, key: &str, value: &str) -> Result<()> {
         _ => return Err(anyhow!("Unknown or unsupported configuration key: {}", key)),
     }
 
-    // Write updated config back to file
     let yaml_str = serde_norway::to_string(&config_input)?;
     std::fs::write(config_path, yaml_str)?;
 
@@ -241,7 +238,6 @@ fn list_config_values(
     file_input: &ConfigInput,
     format: &OutputFormat,
 ) -> Result<()> {
-    // Create a structured representation of the config
     let config_map = serde_json::json!({
         "databases": {
             "dev": DevUrlArgs::default().lookup(file_input),
@@ -322,12 +318,10 @@ fn validate_config_file(config_file: &str) -> Result<()> {
         return Err(anyhow!("Configuration file '{}' not found", config_file));
     }
 
-    // Try to parse as YAML
     let config_str = std::fs::read_to_string(config_path)?;
     let config_input: ConfigInput =
         serde_norway::from_str(&config_str).map_err(|e| anyhow!("Invalid YAML syntax: {}", e))?;
 
-    // Try to resolve with defaults to ensure all fields are valid
     let _resolved = ConfigBuilder::new()
         .with_file(config_input)
         .resolve()

@@ -48,7 +48,7 @@ async fn load_managed_catalog(shadow_pool: &PgPool, config: &Config) -> Result<C
 ///
 /// Baselines use the same `-- pgmt:section` header syntax as migrations; a
 /// header-less baseline parses as one "default" transactional section, which
-/// preserves the historical all-or-nothing apply for existing baselines.
+/// applies all or nothing.
 fn parse_baseline_sections(baseline_sql: &str, source: &str) -> Result<Vec<MigrationSection>> {
     let sections = parse_migration_sections(Path::new(source), baseline_sql)
         .with_context(|| format!("Failed to parse baseline sections ({})", source))?;
@@ -121,7 +121,6 @@ async fn prepare_shadow_for_replay(
     config: &Config,
 ) -> Result<()> {
     cleaner::clean_shadow_db(shadow_pool, &config.objects).await?;
-    // Apply roles before any history (handles non-existent files gracefully)
     crate::schema_ops::apply_roles_file(shadow_pool, roles_file).await?;
     Ok(())
 }
@@ -216,19 +215,19 @@ pub async fn replay_history_for_checkpoint(
 /// Execute a baseline's pre-parsed sections against a real target database
 /// (used by `migrate provision`).
 ///
-/// Unlike [`load_baseline_into_shadow`], this does NOT clean the database or
+/// Unlike [`load_baseline_into_shadow`], this does not clean the database or
 /// apply the roles file: the target is a real, long-lived database whose roles
 /// are managed externally — the same contract as `migrate apply`'s grants.
 ///
 /// The baseline executes section-by-section through the same machinery as
 /// migrations, with section rows recorded under `is_baseline = TRUE`. A
 /// header-less baseline is a single transactional "default" section — the
-/// whole file applies atomically, exactly as before sections existed. A
+/// whole file applies atomically. A
 /// multi-section baseline gets per-section atomicity with resume: a re-run
 /// skips sections already recorded Completed.
 ///
 /// **Precondition:** the caller has already parsed + selected the sections
-/// (each paired with its stable index in the FULL baseline file), ensured the
+/// (each paired with its stable index in the full baseline file), ensured the
 /// tracking tables exist, and registered the Pending section rows (via
 /// [`crate::migration_tracking::register_baseline_start`]). This runs execution
 /// only — it neither ensures the section table nor re-initializes rows, which
@@ -265,7 +264,7 @@ pub async fn apply_baseline_to_target(
 
 /// Replay migration files onto a shadow database, in order.
 ///
-/// This is THE replay path — every reconstruction (migrate new/update starting
+/// This is the replay path — every reconstruction (migrate new/update starting
 /// state, migrate validate expected state) goes through here. It is
 /// section-aware: a migration is parsed into its sections and executed with
 /// each section's transaction mode, so non-transactional sections (e.g.

@@ -82,7 +82,6 @@ impl SqlErrorContext {
             msg.push_str(&format!("\n  Context: {}", ctx));
         }
 
-        // Show relevant lines from the SQL content
         if let Some(line) = self.line_number {
             msg.push_str(&format!("\n\n{}", format_line_context(sql_content, line)));
         }

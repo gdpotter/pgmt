@@ -32,13 +32,11 @@ pub async fn import_from_directory(
         crate::schema_ops::apply_roles_file(&pool, roles_path).await?;
     }
 
-    // Configure SQL executor for import scenario (quiet mode for init)
     let executor_config = SqlExecutorConfig {
         initialize_session: true,
         verbose: false,
     };
 
-    // Execute each file - errors bubble up with line numbers already formatted
     for file in &sql_files {
         execute_sql_file(&pool, file, &executor_config).await?;
     }

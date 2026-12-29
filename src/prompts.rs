@@ -171,7 +171,6 @@ pub async fn prompt_shadow_mode_with_explanation(
     nonstandard_extensions: &[String],
     existing: Option<&crate::config::types::ShadowDatabaseInput>,
 ) -> Result<ShadowDatabaseInput> {
-    // Check Docker availability first
     let (docker_available, debug_info) = crate::docker::DockerManager::is_available_verbose().await;
 
     println!("🛡️  Shadow database (for testing migrations safely)");
@@ -280,7 +279,6 @@ pub fn prompt_directory_with_validation(prompt: &str, default: Option<&str>) -> 
         ));
     }
 
-    // Create directory if it doesn't exist
     if !path.exists() {
         std::fs::create_dir_all(&path)?;
         println!("✅ Created directory: {}", path.display());
@@ -305,7 +303,6 @@ async fn test_database_connection(url: &str) -> Result<()> {
 async fn test_database_connection_with_version(url: &str) -> Result<(String, Vec<String>)> {
     let pool = PgPool::connect(url).await?;
 
-    // Get server version
     let row: (String,) = sqlx::query_as("SHOW server_version")
         .fetch_one(&pool)
         .await?;

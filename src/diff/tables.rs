@@ -14,7 +14,6 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
                 constraints: Vec::new(),
             })];
 
-            // Add RLS settings if enabled
             if n.rls_enabled {
                 steps.push(MigrationStep::Table(TableOperation::Alter {
                     schema: n.schema.clone(),
@@ -42,7 +41,6 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
         (Some(o), Some(n)) => {
             let mut actions = diff_list(&o.columns, &n.columns, |c| c.name.clone(), columns::diff);
 
-            // Check RLS settings changes
             if o.rls_enabled != n.rls_enabled {
                 if n.rls_enabled {
                     actions.push(ColumnAction::EnableRls);

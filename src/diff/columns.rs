@@ -65,7 +65,6 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 });
             }
 
-            // Check for changes in IDENTITY
             match (&o.identity, &n.identity) {
                 (None, Some(identity)) => {
                     changes.push(ColumnAction::AddIdentity {
@@ -96,7 +95,6 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 (None, None) => {}
             }
 
-            // Check for changes in DEFAULT
             match (&o.default, &n.default) {
                 (None, Some(d)) => {
                     changes.push(ColumnAction::SetDefault {

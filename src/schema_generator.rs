@@ -136,7 +136,6 @@ impl SchemaGenerator {
             let file_key = self.file_for_step(&step);
             let object_id = step.id();
 
-            // Track which file contains this object
             object_to_file.insert(object_id, file_key.clone());
             steps_by_file.entry(file_key).or_default().push(step);
         }
@@ -215,7 +214,6 @@ impl SchemaGenerator {
         // Calculate dependencies for this file
         let dependencies = self.calculate_file_dependencies(&steps, object_to_file);
 
-        // Convert steps to SQL statements
         let mut sql_statements = Vec::new();
         for step in steps {
             let rendered_sqls = step.to_sql();
@@ -248,7 +246,6 @@ impl SchemaGenerator {
         for step in steps {
             let step_deps = self.get_step_dependencies(step);
             for dep in step_deps {
-                // Use the mapping to find where the dependency object is written
                 if let Some(file_path) = object_to_file.get(&dep)
                     && *file_path != current_file_path
                 {
@@ -273,7 +270,6 @@ impl SchemaGenerator {
         for (_, file_content) in files {
             let mut content = String::new();
 
-            // Write each dependency on its own line for readability
             if !file_content.dependencies.is_empty() {
                 for dep in &file_content.dependencies {
                     content.push_str(&format!("-- require: {}\n", dep));
@@ -291,7 +287,6 @@ impl SchemaGenerator {
 
             // Only write file if it has content
             if !content.trim().is_empty() {
-                // Ensure parent directory exists
                 if let Some(parent) = file_content.path.parent() {
                     fs::create_dir_all(parent)?;
                 }

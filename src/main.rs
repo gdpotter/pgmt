@@ -563,7 +563,7 @@ async fn run_main(cli: Cli) -> Result<ExitCode> {
                         // Precedence: explicit --target-url flag > PGMT_TARGET_URL
                         // > yaml target > dev fallback. A resolvable target means
                         // "report on the deployment"; otherwise report on dev
-                        // exactly as before (and surface dev's own not-configured
+                        // (and surface dev's own not-configured
                         // error if neither is set). Both URLs come only through
                         // their args structs' resolvers.
                         let (label, url): (&str, String) = if target.lookup(&file_config).is_some()

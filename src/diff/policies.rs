@@ -69,7 +69,7 @@ pub fn diff(old: Option<&Policy>, new: Option<&Policy>) -> Vec<MigrationStep> {
 }
 
 /// Check if policies differ in fields that can be altered
-/// (roles, using_expr, with_check_expr - but NOT command or permissive)
+/// (roles, using_expr, with_check_expr - but not command or permissive)
 fn policies_differ_in_alterable_fields(old: &Policy, new: &Policy) -> bool {
     old.roles != new.roles
         || old.using_expr != new.using_expr

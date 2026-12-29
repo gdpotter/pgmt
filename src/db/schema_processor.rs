@@ -71,9 +71,8 @@ impl SchemaProcessor {
     /// 3. Applies each file incrementally while tracking created objects
     /// 4. Builds file-to-object mappings
     /// 5. Creates dependency augmentation from file relationships
-    /// 6. Returns an augmented catalog with complete dependency information
+    /// 6. Returns the catalog and the augmentation
     pub async fn process_schema_directory(&self, schema_dir: &Path) -> Result<ProcessedSchema> {
-        // Step 1: Clean database if requested
         if self.config.clean_before_apply {
             debug!("🧹 Cleaning database before applying schema...");
             cleaner::clean_shadow_db(&self.pool, &self.config.objects)
@@ -81,7 +80,6 @@ impl SchemaProcessor {
                 .context("Failed to clean database before applying schema")?;
         }
 
-        // Step 2: Load and order schema files
         info!("📁 Loading schema files from: {}", schema_dir.display());
         let loader = SchemaLoader::new(SchemaLoaderConfig::new(schema_dir.to_path_buf()));
         let schema_files = loader.load_ordered_schema_files()?;
@@ -91,12 +89,11 @@ impl SchemaProcessor {
             schema_files.len()
         );
 
-        // Step 3: Create executor for applying files
         let executor = SchemaFileExecutor::new(self.pool.clone());
 
-        // Step 4: Apply the files, recording an OID boundary after each.
+        // Apply the files, recording an OID boundary after each.
         //
-        // Attribution is derived from those boundaries and ONE snapshot at the
+        // Attribution is derived from those boundaries and one snapshot at the
         // end: a file's objects are the ones whose OID falls in the half-open
         // range its boundary closes. Snapshotting after every file instead
         // would re-read the whole catalog N times over a catalog that is itself
@@ -120,7 +117,6 @@ impl SchemaProcessor {
                 file.relative_path
             );
 
-            // Execute the schema file (SchemaFileExecutor provides detailed error messages)
             executor.execute_schema_file(file).await?;
 
             let mark = identity::current_oid_mark(&self.pool)
@@ -156,7 +152,6 @@ impl SchemaProcessor {
             file_mapping.object_files.len()
         );
 
-        // Step 5: Load full catalog once at the end for diff operations
         info!("Loading full catalog for diff operations");
         // Physical-world load: every consumer (apply, watch, debug) scopes
         // this catalog with the objects filter before diffing or reporting.
@@ -164,19 +159,16 @@ impl SchemaProcessor {
             .await
             .context("Failed to load final catalog")?;
 
-        // Step 6: Create file-based dependency augmentation
         info!("Creating file-based dependency augmentation");
         let augmentation = create_dependency_augmentation(&file_mapping, &schema_files)
             .context("Failed to create dependency augmentation from file mappings")?;
 
-        // Step 7: Extract file-to-file dependencies before schema_files goes out of scope
         let file_dependencies: BTreeMap<String, Vec<String>> = schema_files
             .iter()
             .filter(|f| !f.dependencies.is_empty())
             .map(|f| (f.relative_path.clone(), f.dependencies.clone()))
             .collect();
 
-        // Step 8: Return catalog and augmentation separately
         info!(
             "✅ Schema processing complete: {} files processed",
             schema_files.len()

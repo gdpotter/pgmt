@@ -7,12 +7,10 @@ use tracing::log::LevelFilter;
 
 /// Mask password in database URL for display
 pub fn mask_url_password(url: &str) -> String {
-    // Handle case where URL doesn't contain ://
     if !url.contains("://") {
         return url.to_string();
     }
 
-    // Split on :// to get protocol and rest
     let parts: Vec<&str> = url.splitn(2, "://").collect();
     if parts.len() != 2 {
         return url.to_string();
@@ -148,7 +146,6 @@ pub async fn connect_with_retry_config_quiet(
 
     let mut last_error = None;
 
-    // Parse connection options and disable slow statement logging
     let connect_options = PgConnectOptions::from_str(url)
         .map_err(|e| anyhow::anyhow!("Invalid database URL: {}", e))?
         .log_slow_statements(LevelFilter::Off, Duration::from_secs(0));
@@ -203,7 +200,6 @@ pub async fn initialize_database_session(pool: &PgPool) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("Failed to set search_path: {}", e))?;
 
-    // Set standard_conforming_strings to ensure consistent string handling
     sqlx::query("SET standard_conforming_strings = on")
         .execute(pool)
         .await

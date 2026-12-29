@@ -14,12 +14,12 @@
 //! - `{name}_modules` — the module subscription: which modules this target
 //!   has established.
 //!
-//! The re-anchor consumption cursor is NOT a stored value: it is derived as
+//! The re-anchor consumption cursor is not a stored value: it is derived as
 //! the highest baseline version in the main table (provision-applied and
 //! crossing-consumed rows alike). Distinct from the applied-baseline coverage
 //! watermark, which is computed from section rows.
 //!
-//! The store owns a pool handle and every table identity, formatted ONCE from
+//! The store owns a pool handle and every table identity, formatted once from
 //! the [`TrackingTable`] config at construction. Consumers never hand-format
 //! a tracking-table name or re-encode a status predicate.
 //!
@@ -96,7 +96,7 @@ impl TrackingStore {
         &self.sections
     }
 
-    /// THE covered-status predicate: a section whose objects are present here,
+    /// The covered-status predicate: a section whose objects are present here,
     /// whether it executed (`completed`) or was covered by an established
     /// source (`satisfied`). `col` is the (optionally alias-qualified) status
     /// column, e.g. `"status"` or `"s.status"`.
@@ -109,7 +109,7 @@ impl TrackingStore {
     /// provision leaves one behind. Established means any of:
     /// - a covered *migration* section (apply ran here), or
     /// - a baseline whose registered sections are ALL covered (a provision
-    ///   finished — a half-applied baseline must NOT count, or a failed
+    ///   finished — a half-applied baseline must not count, or a failed
     ///   provision could never resume through the fresh path).
     ///
     /// "Covered" is `completed` OR `satisfied`: a baseline adopted through a
@@ -175,7 +175,7 @@ impl TrackingStore {
     /// This is content coverage, so it is strictly section-based: a baseline
     /// counts only if it has at least one section row and all of them are
     /// covered. A zero-section baseline row (a consumed re-anchor that relabeled
-    /// nothing this target holds) applied no content and must NOT count here —
+    /// nothing this target holds) applied no content and must not count here —
     /// otherwise its zero non-covered sections would vacuously satisfy the
     /// "all covered" test and inflate the coverage floor. The consumed-through
     /// cursor is the separate concept that treats that row as load-bearing
@@ -242,7 +242,7 @@ impl TrackingStore {
         Ok(names.into_iter().collect())
     }
 
-    /// The `(version, section_name)` set of every COMPLETED migration (non-
+    /// The `(version, section_name)` set of every completed migration (non-
     /// baseline) section — the "already done" record adoption diffs against.
     pub async fn completed_migration_sections(
         &self,
@@ -324,7 +324,7 @@ impl TrackingStore {
             .collect()
     }
 
-    /// The individual non-covered baseline SECTION rows — a crashed or
+    /// The individual non-covered baseline section rows — a crashed or
     /// otherwise incomplete provision, resolved to `(version, section_name,
     /// module)` so the caller can scope its response by module.
     pub async fn incomplete_baseline_sections(&self) -> Result<Vec<(u64, String, Option<String>)>> {
@@ -348,7 +348,7 @@ impl TrackingStore {
     // "Which modules does this target have?" is target state — the same
     // species of fact as "which migrations ran" — so establishment is stored
     // in the `_modules` table beside the tracking table, never derived. The
-    // re-anchor consumption cursor is NOT stored: it is derived from the
+    // re-anchor consumption cursor is not stored: it is derived from the
     // baseline main rows ([`Self::consumed_through_cursor`]). Read methods run
     // on the pool; writers take an `impl PgExecutor` so a caller can run them
     // inside its own crossing/provision transaction.
@@ -405,7 +405,7 @@ impl TrackingStore {
     /// the record; no marker column distinguishes it, and its zero (or
     /// `satisfied`) section rows carry the trace of what the crossing relabeled.
     /// On a row a provision or adoption already wrote, the upsert is a no-op that
-    /// preserves the existing row. Either way the stored checksum MUST equal
+    /// preserves the existing row. Either way the stored checksum must equal
     /// `checksum` — per-artifact immutability extends to crossings, so an edited
     /// re-anchor is detectable against every target that consumed it. Runs on
     /// the caller's executor (the crossing transaction); a mismatch bails and

@@ -69,7 +69,6 @@ pub fn format_tracking_table_name(tracking_table: &TrackingTable) -> Result<Stri
         ));
     }
 
-    // Use double quotes to properly escape SQL identifiers
     Ok(format!(
         r#""{}"."{}""#,
         tracking_table.schema, tracking_table.name
@@ -260,7 +259,7 @@ async fn migrate_tracking_table_schema(
 }
 
 /// Register a migration/baseline as started: insert its main tracking row and
-/// its Pending section rows in ONE transaction, before any section executes.
+/// its Pending section rows in one transaction, before any section executes.
 ///
 /// Writing the row at start (rather than on completion) is what lets a failed
 /// run resume: the version row exists, and "fully applied" is *derived* — every
@@ -275,7 +274,7 @@ async fn migrate_tracking_table_schema(
 /// touches the same version), so it ignores the conflict; a migration inserts
 /// exactly once.
 ///
-/// Each section is paired with its `section_order` — its index in the FULL
+/// Each section is paired with its `section_order` — its index in the full
 /// file — rather than a local `enumerate()`, so orders stay stable per version
 /// across the separate registration calls a module subset deploy makes (see
 /// [`section_tracking::initialize_sections`]).
@@ -284,7 +283,7 @@ struct RegisterStart<'a> {
     description: &'a str,
     checksum: &'a str,
     sections: &'a [(i32, crate::migration::section_parser::MigrationSection)],
-    /// Source-satisfied remap sections to record `satisfied` in the SAME
+    /// Source-satisfied remap sections to record `satisfied` in the same
     /// transaction as the main row + pending sections. Folding them in here is
     /// what keeps first registration crash-atomic: an acquisition migration
     /// (empty `sections`, non-empty `satisfied`) must never commit a main row
@@ -397,7 +396,7 @@ pub async fn register_baseline_start(
 }
 
 /// Register a migration as started: the main row (inserted exactly once), its
-/// Pending section rows, and any source-satisfied remap sections — all in ONE
+/// Pending section rows, and any source-satisfied remap sections — all in one
 /// transaction. `satisfied` is folded in here so first registration is
 /// crash-atomic even for an acquisition migration whose `sections` (to-run set)
 /// is empty. See [`register_start`].

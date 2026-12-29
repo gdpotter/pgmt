@@ -53,19 +53,15 @@ pub async fn cmd_debug_dependencies(
 ) -> Result<()> {
     debug!("Loading schema files into shadow database for dependency analysis");
 
-    // Connect to shadow database
     let shadow_url = shadow.get_connection_string().await?;
     let shadow_pool = connect_with_retry(&shadow_url).await?;
 
-    // Clean the database first
     debug!("Cleaning shadow database");
     cleaner::clean_shadow_db(&shadow_pool, &config.objects).await?;
 
-    // Apply roles file before schema (if it exists)
     let roles_file = root_dir.join(&config.directories.roles);
     apply_roles_file(&shadow_pool, &roles_file).await?;
 
-    // Process schema with file dependency tracking (skip cleaning since we already did it)
     let processor = SchemaProcessor::new(
         shadow_pool,
         SchemaProcessorConfig {
@@ -82,13 +78,11 @@ pub async fn cmd_debug_dependencies(
     let filter = crate::config::filter::ObjectFilter::from_config(config);
     processed.catalog = filter.filter_catalog(processed.catalog);
 
-    // Build the dependency report
     let mut objects = Vec::new();
 
     // Get intrinsic dependencies from catalog.forward_deps
     // Get augmented dependencies from augmentation.additional_dependencies
     for (object_id, intrinsic_deps) in &processed.catalog.forward_deps {
-        // Apply object filter if specified
         if let Some(filter) = object_filter
             && !object_matches_filter(object_id, filter)
         {
@@ -138,7 +132,6 @@ pub async fn cmd_debug_dependencies(
             continue; // Already included above
         }
 
-        // Apply object filter if specified
         if let Some(filter) = object_filter
             && !object_matches_filter(object_id, filter)
         {
@@ -170,7 +163,6 @@ pub async fn cmd_debug_dependencies(
         file_dependencies: processed.file_dependencies,
     };
 
-    // Output in requested format
     match format {
         OutputFormat::Json => {
             let json = serde_json::to_string_pretty(&report)?;

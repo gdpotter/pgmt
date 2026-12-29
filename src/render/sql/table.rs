@@ -62,7 +62,6 @@ pub fn render_create_table(
             col_def.push_str(&format!(" {}", identity_clause(identity)));
         }
 
-        // Default value
         if let Some(ref default) = column.default {
             col_def.push_str(&format!(" DEFAULT {}", default));
         }
