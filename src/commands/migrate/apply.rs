@@ -64,113 +64,11 @@ async fn apply_with_module_guard(
     dry_run: bool,
     selection: &ModuleSelection,
 ) -> Result<()> {
-    // A baseline row whose registered sections aren't all completed is a
-    // crashed/incomplete `provision`. Its version must not be blindly trusted as
-    // "covers everything ≤ V" — doing so would skip migrations onto a
-    // half-built schema. But the untrustworthiness is scoped to what actually
-    // failed to land, so scope the refusal by module (apply never resumes a
-    // baseline; provision itself resumes such baselines, so this guard lives on
-    // the apply command, not the shared apply loop).
-    //
-    // - An incomplete base section (module IS NULL) means the baseline's base
-    //   content is half-built: the version is untrustworthy as a base watermark,
-    //   so refuse every apply. This only arises from a crashed fresh provision
-    //   that failed on a base section — adoption never runs base sections.
-    // - Incomplete module sections mean only those modules are half-built. The
-    //   base content of that baseline version DID land: either the base sections
-    //   completed in this same provision run before the module section failed,
-    //   or (adoption) the base was already caught up to the baseline version via
-    //   migrations before adoption began — adoption is gated on exactly that
-    //   (`established_pending_through`) and inserts the baseline main row
-    //   idempotently (ON CONFLICT DO NOTHING), so a crashed adoption never moves
-    //   the watermark past content the base already has. So a base-only (or
-    //   any-unaffected-module) apply is safe to proceed; only refuse when the
-    //   selection actually names one of the half-built modules.
     let store = TrackingStore::new(pool, &config.migration.tracking_table)?;
-
-    // First-contact guard: in a repo that ships committed baselines, a fresh
-    // target must be provisioned, not applied to. A bare `apply` against a
-    // target pgmt has never written to (empty tracking → no baseline row) would
-    // otherwise run migrations against a schema whose baseline was never laid
-    // down, failing with raw `relation does not exist` errors. Scoped to a
-    // genuinely-empty target so it can't fire on a mid-flight one, and skipped
-    // entirely when the repo ships no baselines — that is the legitimate
-    // apply-from-empty flow (fresh replay), which must keep working.
-    if has_committed_baseline && store.main_table_is_empty().await? {
-        anyhow::bail!(
-            "this target has no baseline established; provision it first:\n  \
-             pgmt migrate provision\n\
-             `migrate apply` maintains an already-provisioned database — it does not lay \
-             down baseline content, so applying migrations here would fail against a schema \
-             the baseline was never applied to."
-        );
+    if has_committed_baseline {
+        refuse_unprovisioned_target(&store).await?;
     }
-
-    let incomplete = store.incomplete_baseline_sections().await?;
-    if !incomplete.is_empty() {
-        // Any incomplete base section → the watermark itself is untrustworthy;
-        // refuse all applies, naming the version to finish.
-        let base_incomplete_version = incomplete
-            .iter()
-            .filter(|(_, _, module)| module.is_none())
-            .map(|(version, _, _)| *version)
-            .max();
-        if let Some(version) = base_incomplete_version {
-            anyhow::bail!(
-                "baseline {version} is only partially applied — a `migrate provision` did not \
-                 finish. Complete it with `pgmt migrate provision` before applying migrations."
-            );
-        }
-
-        // All incomplete sections belong to specific modules. Collect the
-        // affected modules and the baseline version they belong to.
-        let affected_version = incomplete
-            .iter()
-            .map(|(version, _, _)| *version)
-            .max()
-            .expect("incomplete is non-empty and all rows carry a module");
-        let affected_modules: BTreeSet<String> = incomplete
-            .iter()
-            .filter_map(|(_, _, module)| module.clone())
-            .collect();
-        let selection_hits: BTreeSet<&String> = affected_modules
-            .iter()
-            .filter(|m| selection.selects(Some(m)))
-            .collect();
-
-        let module_list = affected_modules
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let module_args = affected_modules
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(",");
-
-        if !selection_hits.is_empty() {
-            // The selection names a half-built module: applying its migrations
-            // onto an unfinished baseline would build on a partial schema.
-            anyhow::bail!(
-                "module(s) {module_list} have partially applied baseline content (baseline \
-                 {affected_version}) — a `migrate provision --modules {module_args}` did not \
-                 finish. Complete it with `pgmt migrate provision --modules {module_args}` before \
-                 applying its migrations."
-            );
-        }
-
-        // The half-built modules are unaffected by this selection (e.g. a
-        // base-only deploy while billing's adoption is half-done). The base
-        // watermark is honest (see above), so proceed — but warn loudly so the
-        // stuck adoption doesn't go unnoticed.
-        eprintln!(
-            "Warning: module(s) {module_list} have partially applied baseline content (baseline \
-             {affected_version}) from an unfinished `migrate provision --modules {module_args}`. \
-             This apply does not touch them and proceeds; complete their adoption with \
-             `pgmt migrate provision --modules {module_args}`."
-        );
-    }
+    refuse_half_applied_baseline(&store, selection).await?;
 
     // The stored subscription is the establishment source: guards, skip
     // notices and the crossing loop all read it through the runtime.
@@ -180,49 +78,8 @@ async fn apply_with_module_guard(
         &root_dir.join(&config.directories.baselines),
     )
     .await?;
-
     if let Some(named) = selection.named() {
-        // The adoption guard, crossing-aware. `apply` only ever replays
-        // sections, so a never-established module whose pre-baseline state
-        // lives in a committed baseline normally must be adopted via
-        // `provision --modules`. BUT a brand-new module introduced by a
-        // committed re-anchor whose sources this target holds whole is
-        // subscribed by this apply's own crossing sweep — it needs nothing
-        // from the baseline, because the crossing relabels objects the target
-        // already holds. Forecast the sweep (read-only) and waive the refusal
-        // for exactly those modules: whether a crossing subscribes a module
-        // cannot depend on whether the deploy command happened to name it
-        // (`--modules all` names every declared module, including one born at
-        // a split this target is about to cross).
-        // A module that would block the crossing is never in this set, and
-        // (a needed-modules block implies the module carries baseline content)
-        // still gets the clean baseline-content refusal below when named; when
-        // not named, the real apply loop's membrane surfaces unpreempted.
-        let would_subscribe = runtime.forecast_crossings(migrations).await?;
-        let still_needs: Vec<String> = runtime
-            .needing_baseline_content(named.iter())
-            .into_iter()
-            .filter(|m| !would_subscribe.contains(m))
-            .collect();
-        if !still_needs.is_empty() {
-            anyhow::bail!(
-                "adopting module(s) {} here requires baseline content — their pre-baseline \
-                 state lives in the committed baseline, not the migrations.\n\
-                 Adopt via: pgmt migrate provision --modules {}",
-                still_needs.join(", "),
-                still_needs.join(",")
-            );
-        }
-        // Explicitly requesting a module IS its adoption — but a module the
-        // crossing sweep will subscribe is subscribed by the crossing loop
-        // itself (with crossing provenance and the "Crossed re-anchor"
-        // message), so subscribe only the pure-replay adoptions here.
-        let to_adopt: BTreeSet<String> = named
-            .iter()
-            .filter(|m| !would_subscribe.contains(*m))
-            .cloned()
-            .collect();
-        runtime.record_adopted(&to_adopt).await?;
+        adopt_named_modules(&mut runtime, migrations, named).await?;
     }
 
     let applied_any =
@@ -232,4 +89,109 @@ async fn apply_with_module_guard(
         println!("Nothing to apply — up to date.");
     }
     Ok(())
+}
+
+/// Refuse a target pgmt has never written to, in a project with baselines.
+///
+/// The migrations build on a baseline that was never laid down there, and would
+/// fail with a bare `relation does not exist`. A project without baselines
+/// applies its migrations from empty, which is fine.
+async fn refuse_unprovisioned_target(store: &TrackingStore) -> Result<()> {
+    if store.main_table_is_empty().await? {
+        anyhow::bail!(
+            "this target has no baseline established; provision it first:\n  \
+             pgmt migrate provision\n\
+             `migrate apply` maintains an already-provisioned database — it does not lay \
+             down baseline content, so applying migrations here would fail against a schema \
+             the baseline was never applied to."
+        );
+    }
+    Ok(())
+}
+
+/// Refuse to build on a baseline that a `migrate provision` didn't finish.
+///
+/// A baseline's row says it covers every migration up to its version, which is
+/// not so for the sections that never ran:
+///
+/// - Without one of its base sections, the version can't be trusted at all, so
+///   every apply is refused.
+/// - Without a module's sections, only that module is half-built. The base is
+///   sound: its sections ran earlier in the same provision, or the target was
+///   already caught up to the baseline, which adopting a module requires. An
+///   apply that doesn't name the module goes ahead, with a warning.
+///
+/// Only `provision` resumes a baseline, so this check is not part of applying
+/// migrations, which the two commands share.
+async fn refuse_half_applied_baseline(
+    store: &TrackingStore,
+    selection: &ModuleSelection,
+) -> Result<()> {
+    let incomplete = store.incomplete_baseline_sections().await?;
+    let base_version = incomplete
+        .iter()
+        .filter(|(_, _, module)| module.is_none())
+        .map(|(version, _, _)| *version)
+        .max();
+    if let Some(version) = base_version {
+        anyhow::bail!(
+            "baseline {version} is only partially applied — a `migrate provision` did not \
+             finish. Complete it with `pgmt migrate provision` before applying migrations."
+        );
+    }
+
+    let Some(version) = incomplete.iter().map(|(version, _, _)| *version).max() else {
+        return Ok(());
+    };
+    let modules: BTreeSet<&str> = incomplete
+        .iter()
+        .filter_map(|(_, _, module)| module.as_deref())
+        .collect();
+    let named = modules.iter().any(|m| selection.selects(Some(m)));
+    let modules = Vec::from_iter(modules);
+    let (list, args) = (modules.join(", "), modules.join(","));
+    if named {
+        anyhow::bail!(
+            "module(s) {list} have partially applied baseline content (baseline \
+             {version}) — a `migrate provision --modules {args}` did not \
+             finish. Complete it with `pgmt migrate provision --modules {args}` before \
+             applying its migrations."
+        );
+    }
+    eprintln!(
+        "Warning: module(s) {list} have partially applied baseline content (baseline \
+         {version}) from an unfinished `migrate provision --modules {args}`. \
+         This apply does not touch them and proceeds; complete their adoption with \
+         `pgmt migrate provision --modules {args}`."
+    );
+    Ok(())
+}
+
+/// Subscribe the target to the modules this apply names, which is how a module
+/// is adopted, or refuse one that needs content from a baseline.
+///
+/// `apply` only replays migrations, so a module whose earlier state is in a
+/// baseline has to be adopted with `provision`. The exception is one that a
+/// re-anchor will subscribe during this run, because the target already holds
+/// all its objects under another module's name. That works without naming the
+/// module, so naming it must not be refused, and the crossing records it.
+async fn adopt_named_modules(
+    runtime: &mut ModuleRuntime,
+    migrations: &[ParsedMigration],
+    named: &BTreeSet<String>,
+) -> Result<()> {
+    let by_crossing = runtime.forecast_crossings(migrations).await?;
+    let to_adopt: BTreeSet<String> = named.difference(&by_crossing).cloned().collect();
+
+    let need_baseline = runtime.needing_baseline_content(&to_adopt);
+    if !need_baseline.is_empty() {
+        anyhow::bail!(
+            "adopting module(s) {} here requires baseline content — their pre-baseline \
+             state lives in the committed baseline, not the migrations.\n\
+             Adopt via: pgmt migrate provision --modules {}",
+            need_baseline.join(", "),
+            need_baseline.join(",")
+        );
+    }
+    runtime.record_adopted(&to_adopt).await
 }
