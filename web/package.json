@@ -17,36 +17,28 @@
   },
   "dependencies": {
     "@astrojs/check": "^0.9.12",
-    "@astrojs/markdown-remark": "^7.3.4",
-    "@astrojs/sitemap": "^3.7.4",
-    "@astrojs/starlight": "^0.42.7",
-    "astro": "^7.4.2",
+    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/sitemap": "^3.7.8",
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.5",
     "rehype-mermaid": "^3.0.0",
-    "shiki": "^4.5.0",
+    "shiki": "^4.8.3",
     "typescript": "^6.0.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@pandacss/dev": "^2.4.0",
-    "@pandacss/preset-base": "^2.4.0",
-    "@pandacss/preset-panda": "^2.4.0",
-    "@pandacss/types": "^2.4.0",
-    "@typescript-eslint/eslint-plugin": "^8.72.1",
-    "@typescript-eslint/parser": "^8.72.1",
-    "eslint": "^10.13.0",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-plugin-astro": "^3.2.1",
-    "globals": "^17.13.0",
-    "playwright": "^1.64.1",
-    "prettier": "^3.9.10",
+    "@pandacss/dev": "^2.8.0",
+    "@pandacss/preset-base": "^2.8.0",
+    "@pandacss/preset-panda": "^2.8.0",
+    "@pandacss/types": "^2.8.0",
+    "@typescript-eslint/eslint-plugin": "^8.79.0",
+    "@typescript-eslint/parser": "^8.79.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-astro": "^3.2.3",
+    "globals": "^17.15.1",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
     "prettier-plugin-astro": "^1.1.2"
-  },
-  "pnpm": {
-    "overrides": {
-      "lodash": "^4.17.23",
-      "browserslist": "^4.28.7",
-      "postcss": "^8.5.23",
-      "postcss-selector-parser": "^7.1.6"
-    }
   }
 }
