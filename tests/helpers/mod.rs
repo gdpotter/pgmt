@@ -3,6 +3,7 @@ pub mod constraints;
 pub mod dependencies;
 pub mod docker;
 pub mod every_kind;
+pub mod every_reference;
 pub mod harness;
 pub mod in_use;
 pub mod migration;

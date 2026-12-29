@@ -1,4 +1,5 @@
-use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// Simple test instance that connects to an external PostgreSQL database
@@ -29,6 +30,11 @@ impl TestDatabase {
         }
     }
 
+    /// Connection URL of the database that others are created from.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     /// Acquire a connection from the pool for direct fetch function calls
     pub async fn conn(&self) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
         self.pool.acquire().await.unwrap()
@@ -41,6 +47,34 @@ impl TestDatabase {
             .execute(sqlx::AssertSqlSafe(sql.to_string()))
             .await
             .unwrap_or_else(|e| panic!("Failed to execute SQL: {}\nError: {}", sql, e));
+    }
+
+    /// Another database with everything in this one, for [`Self::discard_copy`]
+    /// to drop. Nothing can be connected to this one meanwhile, so its pool has to
+    /// be closed. `admin` is a connection to any other database.
+    pub async fn copy(&self, admin: &mut PgConnection) -> TestDatabase {
+        let db_name = format!("test_{}", Uuid::new_v4().simple());
+        let sql = format!("CREATE DATABASE {db_name} TEMPLATE {}", self.db_name);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(admin)
+            .await
+            .unwrap_or_else(|e| panic!("Failed to copy {}: {e}", self.db_name));
+
+        let mut copy = TestDatabase {
+            pool: self.pool.clone(),
+            db_name,
+            base_url: self.base_url.clone(),
+        };
+        // Connecting is the slowest part of using a copy.
+        let one_connection = PgPoolOptions::new().max_connections(1);
+        copy.pool = one_connection.connect(&copy.url()).await.unwrap();
+        copy
+    }
+
+    pub async fn discard_copy(self, admin: &mut PgConnection) {
+        self.pool.close().await;
+        let sql = format!("DROP DATABASE {} WITH (FORCE)", self.db_name);
+        let _ = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(admin).await;
     }
 
     /// Cleanup the test database - best effort async cleanup

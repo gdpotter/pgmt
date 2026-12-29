@@ -36,7 +36,7 @@ pub fn assert_converged(applied: &Catalog, desired: &Catalog) -> Result<()> {
 ///
 /// `assert_converged` can't notice a setting that pgmt doesn't look at, since it
 /// asks pgmt's own diff.
-async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
+pub async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         r"SELECT regexp_replace(definition, '::[a-z ]+(\[\])?|[()]', '', 'g')
             FROM (
