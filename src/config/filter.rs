@@ -157,7 +157,9 @@ impl ObjectFilter {
 
         // A grant goes with the object it is on.
         grants.retain(|grant| match &grant.target.object {
-            DbObjectId::Table { schema, name } | DbObjectId::View { schema, name } => {
+            DbObjectId::Table { schema, name }
+            | DbObjectId::View { schema, name }
+            | DbObjectId::MaterializedView { schema, name } => {
                 self.should_include_table(schema, name)
             }
             _ => self.should_include_schema(&grant.target.schema()),

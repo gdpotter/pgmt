@@ -47,9 +47,8 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
         "CREATE TABLE events (id int, at date NOT NULL) PARTITION BY RANGE (at)",
         "CREATE TABLE events_2026 PARTITION OF events
            FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
-        "CREATE MATERIALIZED VIEW daily AS SELECT at, count(*) FROM events GROUP BY at",
-        "CREATE UNIQUE INDEX daily_at ON daily (at)",
-        "CREATE VIEW recent AS SELECT at FROM daily",
+        "CREATE UNIQUE INDEX events_id ON events (id, at)",
+        "CREATE VIEW recent AS SELECT at FROM events",
         "CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'",
         "CREATE EVENT TRIGGER audit ON ddl_command_end EXECUTE FUNCTION on_ddl()",
         "CREATE STATISTICS plain_stats ON id, n FROM plain",
@@ -75,13 +74,12 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
             "event trigger audit",
             "foreign table public.far",
             "foreign-data wrapper wrapper",
-            "materialized view public.daily (needed by view public.recent, index public.daily_at)",
             "operator family public.int_ops USING btree (needed by index public.plain_n)",
             "publication feed",
             "rule keep on public.plain",
             "server remote",
             "statistics object public.plain_stats",
-            "table public.events (needed by table public.events_2026)",
+            "table public.events (needed by table public.events_2026, view public.recent, index public.events_id)",
             "text search configuration public.words (needed by table public.doc)",
         ]
     );
@@ -92,7 +90,7 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
 async fn test_a_quoted_schema_can_be_excluded() -> Result<()> {
     with_test_db(async |db| {
         db.execute("CREATE SCHEMA \"MixedCase\"").await;
-        db.execute("CREATE MATERIALIZED VIEW \"MixedCase\".daily AS SELECT 1 AS a")
+        db.execute("CREATE TABLE \"MixedCase\".daily (a int) PARTITION BY RANGE (a)")
             .await;
         let mut objects = Objects::default();
         objects.exclude.schemas.push("MixedCase".to_string());

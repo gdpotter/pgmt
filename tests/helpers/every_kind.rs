@@ -22,6 +22,7 @@ pub const SCHEMA: &[&str] = &[
     )"#,
     "CREATE INDEX users_state_idx ON app.users (state)",
     "CREATE VIEW app.active_users AS SELECT id, email FROM app.users WHERE state = 'active'",
+    "CREATE MATERIALIZED VIEW app.states AS SELECT state, count(*) AS users FROM app.users GROUP BY state",
     r#"CREATE FUNCTION app.touch() RETURNS trigger AS $$
        BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql"#,
     "CREATE PROCEDURE app.noop() AS $$ BEGIN END $$ LANGUAGE plpgsql",
@@ -66,7 +67,11 @@ pub fn assert_present(catalog: &Catalog) {
     for (kind, absent) in [
         ("schemas", schemas.is_empty()),
         ("tables", tables.is_empty()),
-        ("views", views.is_empty()),
+        ("views", !views.iter().any(|v| !v.is_materialized())),
+        (
+            "materialized views",
+            !views.iter().any(|v| v.is_materialized()),
+        ),
         ("types", types.is_empty()),
         ("domains", domains.is_empty()),
         ("collations", collations.is_empty()),

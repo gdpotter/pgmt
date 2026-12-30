@@ -106,6 +106,7 @@ fn what_steps_aside(target: &AttrTarget) -> Option<AttrTarget> {
     }
     let can_go = match &target.object {
         DbObjectId::View { .. }
+        | DbObjectId::MaterializedView { .. }
         | DbObjectId::Type { .. }
         | DbObjectId::Domain { .. }
         | DbObjectId::Collation { .. }

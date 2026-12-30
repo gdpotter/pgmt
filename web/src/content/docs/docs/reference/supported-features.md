@@ -20,7 +20,7 @@ Requires PostgreSQL 13 or later.
 | Schemas                | ✅     |                                                                                                                                                                                            |
 | Tables                 | ✅     | Columns, defaults, identity columns and their sequence options, type changes, RLS settings, `UNLOGGED`, storage parameters                                                                 |
 | Views                  | ✅     | Including `security_barrier` / `security_invoker` and `WITH CHECK OPTION`                                                                                                                  |
-| Materialized views     | ❌     | Planned                                                                                                                                                                                    |
+| Materialized views     | ✅     | Indexes, storage parameters, `WITH NO DATA`; a changed query recreates the view and what uses it. See [below](#materialized-views)                                                         |
 | Partitioned tables     | ❌     | Planned                                                                                                                                                                                    |
 | Enum types             | ✅     | Adding values only — PostgreSQL can't reorder or remove enum values                                                                                                                        |
 | Composite types        | 🚧     | Adding and dropping attributes. Changing an attribute's type or the order recreates the type, which PostgreSQL refuses while a table column uses it                                        |
@@ -57,6 +57,34 @@ decides, pgmt follows the order your schema files create things in. So write a
 function after what its body uses, and if that is in another file, add a
 [`-- require:` header](/docs/concepts/dependency-tracking).
 
+## Materialized Views
+
+PostgreSQL can't replace the query of a materialized view. So a new query, or a
+new type for a column it reads, drops the view and creates it again, with its
+indexes, privileges, and comments.
+
+Creating it runs its query, and the migration waits for that while it holds its
+locks. If the query is slow, edit the generated migration to create the view empty
+and fill it in a section of its own:
+
+```sql
+-- pgmt:section name="recreate_daily_totals"
+DROP MATERIALIZED VIEW daily_totals;
+CREATE MATERIALIZED VIEW daily_totals AS SELECT ... WITH NO DATA;
+
+-- pgmt:section name="fill_daily_totals" timeout="1h"
+REFRESH MATERIALIZED VIEW daily_totals;
+```
+
+Nothing can read the view until it is filled. If you forget to, `pgmt migrate
+validate` fails, and `pgmt migrate diff` shows the `REFRESH` that is missing. To
+leave filling it to something else, write `WITH NO DATA` in the schema file too.
+pgmt then accepts the view with or without data, but a migration that recreates
+it leaves it empty, so refresh it after that.
+
+Refreshing it after that is up to you: PostgreSQL doesn't record when a
+materialized view was last refreshed, so pgmt can't tell whether it is out of date.
+
 ## Objects pgmt Doesn't Support
 
 If your schema files create an object pgmt doesn't support, pgmt names it:
@@ -65,7 +93,7 @@ If your schema files create an object pgmt doesn't support, pgmt names it:
   or a publication. Everything else is applied, and you create that object
   yourself.
 - It **stops** when an object pgmt manages needs it, such as a partition of a
-  partitioned table, or a view on a materialized view.
+  partitioned table, or a view on a foreign table.
 
 To manage these yourself, exclude their tables or schemas, and those of the
 objects that need them, under

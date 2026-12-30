@@ -195,6 +195,10 @@ mod tests {
                 r#"VIEW "a b"."n""#,
             ),
             (
+                in_schema(|schema, name| DbObjectId::MaterializedView { schema, name }),
+                r#"MATERIALIZED VIEW "a b"."n""#,
+            ),
+            (
                 in_schema(|schema, name| DbObjectId::Type { schema, name }),
                 r#"TYPE "a b"."n""#,
             ),

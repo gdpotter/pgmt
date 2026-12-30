@@ -1036,9 +1036,9 @@ async fn test_recreated_function_reapplies_grant_and_public_revoke() -> Result<(
     Ok(())
 }
 
-/// Relation kinds the catalog does not model — partitioned tables and
-/// materialized views — carry no grants either, and a target that holds
-/// privileges on one is left alone rather than being revoked from.
+/// A relation kind the catalog does not model, a partitioned table, carries no
+/// grants either, and a target that holds privileges on one is left alone rather
+/// than being revoked from.
 ///
 /// Grants are resolved through the same OID index the objects are, so an object
 /// the catalog omits has no identity for a grant to attach to. Both sides of a
@@ -1054,12 +1054,6 @@ async fn test_grants_on_unmodelled_relation_kinds_produce_no_steps() {
             .await;
         db.execute("GRANT INSERT (id) ON unmodelled.events TO test_app_user")
             .await;
-        db.execute("CREATE TABLE unmodelled.source (id INT)").await;
-        db.execute("CREATE MATERIALIZED VIEW unmodelled.rollup AS SELECT id FROM unmodelled.source")
-            .await;
-        db.execute("GRANT SELECT ON unmodelled.rollup TO test_app_user")
-            .await;
-
         let catalog = Catalog::load_unfiltered(db.pool()).await.unwrap();
 
         let unmodelled_grants: Vec<_> = catalog
@@ -1067,10 +1061,10 @@ async fn test_grants_on_unmodelled_relation_kinds_produce_no_steps() {
             .iter()
             .filter(|g| {
                 matches!(&g.target.object,
-                    pgmt::catalog::id::DbObjectId::Table { schema, name }
-                        | pgmt::catalog::id::DbObjectId::View { schema, name }
-                        | pgmt::catalog::id::DbObjectId::Type { schema, name }
-                    if schema == "unmodelled" && name != "source")
+                    pgmt::catalog::id::DbObjectId::Table { schema, .. }
+                        | pgmt::catalog::id::DbObjectId::View { schema, .. }
+                        | pgmt::catalog::id::DbObjectId::Type { schema, .. }
+                    if schema == "unmodelled")
             })
             .collect();
         assert!(

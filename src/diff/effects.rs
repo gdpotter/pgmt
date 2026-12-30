@@ -144,6 +144,11 @@ impl Effects {
                     ..Self::default()
                 }
             }
+            MigrationStep::MaterializedView(op) if op.runs_query() => {
+                let mut effects = Self::of_object(step, old, new, new_ids);
+                effects.requires.extend(reached_by_query(&step.id(), new));
+                effects
+            }
             // The objects of the extension lose their old names.
             MigrationStep::Extension(ExtensionOperation::SetSchema { .. }) => Self {
                 replaces: BTreeSet::from([AttrTarget::object(step.id())]),
@@ -431,6 +436,24 @@ fn recorded_dependencies(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTar
     dependencies.map(|d| d.on.clone()).collect()
 }
 
+/// Everything that running the query of `id` uses, also through the views and
+/// functions in it. Creating something that isn't run only needs what it names,
+/// but one of these in its old form would give the wrong rows. Reading a table
+/// runs nothing of the table's.
+fn reached_by_query(id: &DbObjectId, catalog: &Catalog) -> BTreeSet<AttrTarget> {
+    let mut reached = BTreeSet::new();
+    let mut to_visit = vec![id.clone()];
+    while let Some(id) = to_visit.pop() {
+        for target in recorded_dependencies(&id, catalog) {
+            if !matches!(target.object, DbObjectId::Table { .. }) && !reached.contains(&target) {
+                to_visit.push(target.object.clone());
+            }
+            reached.insert(target);
+        }
+    }
+    reached
+}
+
 /// What one part of an object uses, or what the object uses as a whole. The last
 /// includes what a `-- require:` header says, so any change that adds something
 /// to the object may be what needs it.
@@ -448,7 +471,10 @@ fn exists(target: &AttrTarget, catalog: &Catalog, ids: &HashSet<DbObjectId>) -> 
         (DbObjectId::Table { schema, name }, Some(column)) => catalog
             .find_table(schema, name)
             .is_some_and(|t| t.columns.iter().any(|c| c.name == column)),
-        (DbObjectId::View { schema, name }, Some(column)) => catalog
+        (
+            DbObjectId::View { schema, name } | DbObjectId::MaterializedView { schema, name },
+            Some(column),
+        ) => catalog
             .find_view(schema, name)
             .is_some_and(|v| v.columns.iter().any(|c| c.name == column)),
         (object, _) => Catalog::id_present_in(ids, object),

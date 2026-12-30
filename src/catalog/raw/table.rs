@@ -15,7 +15,7 @@ use tracing::info;
 
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
-use super::index::storage_parameters;
+use super::index::with_toast_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
@@ -228,14 +228,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         table.rls_forced = row.rls_forced;
         table.settings = TableSettings {
             unlogged: row.persistence == "u",
-            storage_parameters: storage_parameters(&row.reloptions)
-                .into_iter()
-                .chain(
-                    storage_parameters(&row.toast_reloptions)
-                        .into_iter()
-                        .map(|(name, value)| (format!("toast.{name}"), value)),
-                )
-                .collect(),
+            storage_parameters: with_toast_parameters(&row.reloptions, &row.toast_reloptions),
         };
 
         kept.insert(row.oid.0, converted.objects.len());

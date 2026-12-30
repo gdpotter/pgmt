@@ -1,67 +1,132 @@
-use crate::catalog::view::View;
-use crate::diff::operations::{MigrationStep, ViewOperation, ViewOption};
+use super::tables::diff_storage_parameters;
+use crate::catalog::view::{Materialized, View, ViewKind, ViewOptions};
+use crate::diff::operations::{
+    MaterializedViewOperation, MigrationStep, ViewOperation, ViewOption,
+};
 
 /// Diff a single view's structure. Comments (on the view and its columns) are
 /// handled centrally by [`crate::diff::comments`], not here.
 pub fn diff(old: Option<&View>, new: Option<&View>) -> Vec<MigrationStep> {
     match (old, new) {
-        // CREATE new view
-        (None, Some(n)) => vec![MigrationStep::View(ViewOperation::Create {
-            schema: n.schema.clone(),
-            name: n.name.clone(),
-            definition: n.definition.clone(),
-            options: n.options,
-        })],
-        // DROP removed view
-        (Some(o), None) => vec![MigrationStep::View(ViewOperation::Drop {
-            schema: o.schema.clone(),
-            name: o.name.clone(),
-        })],
-        (Some(o), Some(n)) => {
-            // Compare column structure. A column set/type change forces a
-            // DROP+CREATE; comments are diffed separately, so a comment-only
-            // change never lands here.
-            let structural_columns_changed = o.columns.len() != n.columns.len()
-                || o.columns
-                    .iter()
-                    .zip(n.columns.iter())
-                    .any(|(a, b)| a.name != b.name || a.type_ != b.type_);
-
-            if structural_columns_changed {
-                vec![
-                    MigrationStep::View(ViewOperation::Drop {
-                        schema: o.schema.clone(),
-                        name: o.name.clone(),
-                    }),
-                    MigrationStep::View(ViewOperation::Create {
-                        schema: n.schema.clone(),
-                        name: n.name.clone(),
-                        definition: n.definition.clone(),
-                        options: n.options,
-                    }),
-                ]
-            } else if o.definition != n.definition {
-                vec![MigrationStep::View(ViewOperation::Replace {
-                    schema: n.schema.clone(),
-                    name: n.name.clone(),
-                    definition: n.definition.clone(),
-                    options: n.options,
-                })]
-            } else {
-                ViewOption::all(&o.options)
-                    .into_iter()
-                    .zip(ViewOption::all(&n.options))
-                    .filter(|(old, new)| old != new)
-                    .map(|(_, option)| {
-                        MigrationStep::View(ViewOperation::SetOption {
-                            schema: n.schema.clone(),
-                            name: n.name.clone(),
-                            option,
-                        })
-                    })
-                    .collect()
+        (None, Some(n)) => vec![create_step(n)],
+        (Some(o), None) => vec![drop_step(o)],
+        (Some(o), Some(n)) => match (&o.kind, &n.kind) {
+            // A comment on a column is diffed separately, so a change to only
+            // that never lands here.
+            _ if columns_changed(o, n) => vec![drop_step(o), create_step(n)],
+            (ViewKind::Plain(old), ViewKind::Plain(new)) => diff_plain(o, n, old, new),
+            (ViewKind::Materialized(old), ViewKind::Materialized(new))
+                if o.definition == n.definition =>
+            {
+                diff_materialized(n, old, new)
             }
-        }
+            _ => vec![drop_step(o), create_step(n)],
+        },
         (None, None) => Vec::new(),
     }
+}
+
+fn create_step(view: &View) -> MigrationStep {
+    let (schema, name) = (view.schema.clone(), view.name.clone());
+    let definition = view.definition.clone();
+    match &view.kind {
+        ViewKind::Plain(options) => MigrationStep::View(ViewOperation::Create {
+            schema,
+            name,
+            definition,
+            options: *options,
+        }),
+        ViewKind::Materialized(materialized) => {
+            MigrationStep::MaterializedView(MaterializedViewOperation::Create {
+                schema,
+                name,
+                definition,
+                storage_parameters: materialized.storage_parameters.clone(),
+                populated: materialized.populated,
+            })
+        }
+    }
+}
+
+fn drop_step(view: &View) -> MigrationStep {
+    let (schema, name) = (view.schema.clone(), view.name.clone());
+    match view.kind {
+        ViewKind::Plain(_) => MigrationStep::View(ViewOperation::Drop { schema, name }),
+        ViewKind::Materialized(_) => {
+            MigrationStep::MaterializedView(MaterializedViewOperation::Drop { schema, name })
+        }
+    }
+}
+
+fn columns_changed(old: &View, new: &View) -> bool {
+    old.columns.len() != new.columns.len()
+        || old
+            .columns
+            .iter()
+            .zip(&new.columns)
+            .any(|(a, b)| a.name != b.name || a.type_ != b.type_)
+}
+
+fn diff_plain(
+    old_view: &View,
+    view: &View,
+    old: &ViewOptions,
+    new: &ViewOptions,
+) -> Vec<MigrationStep> {
+    if old_view.definition != view.definition {
+        return vec![MigrationStep::View(ViewOperation::Replace {
+            schema: view.schema.clone(),
+            name: view.name.clone(),
+            definition: view.definition.clone(),
+            options: *new,
+        })];
+    }
+    ViewOption::all(old)
+        .into_iter()
+        .zip(ViewOption::all(new))
+        .filter(|(old, new)| old != new)
+        .map(|(_, option)| {
+            MigrationStep::View(ViewOperation::SetOption {
+                schema: view.schema.clone(),
+                name: view.name.clone(),
+                option,
+            })
+        })
+        .collect()
+}
+
+fn diff_materialized(view: &View, old: &Materialized, new: &Materialized) -> Vec<MigrationStep> {
+    let Materialized {
+        storage_parameters,
+        populated,
+    } = new;
+    let (schema, name) = (&view.schema, &view.name);
+    let mut operations = Vec::new();
+    let (removed, changed) = diff_storage_parameters(&old.storage_parameters, storage_parameters);
+    if !removed.is_empty() {
+        operations.push(MaterializedViewOperation::ResetStorageParameters {
+            schema: schema.clone(),
+            name: name.clone(),
+            parameters: removed,
+        });
+    }
+    if !changed.is_empty() {
+        operations.push(MaterializedViewOperation::SetStorageParameters {
+            schema: schema.clone(),
+            name: name.clone(),
+            parameters: changed,
+        });
+    }
+    // One declared `WITH NO DATA` can have been refreshed since, and there is no
+    // reason to undo that.
+    if *populated && !old.populated {
+        operations.push(MaterializedViewOperation::Refresh {
+            schema: schema.clone(),
+            name: name.clone(),
+        });
+    }
+    operations
+        .into_iter()
+        .map(MigrationStep::MaterializedView)
+        .collect()
 }

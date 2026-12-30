@@ -5,11 +5,18 @@ use anyhow::Result;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::raw::view as raw_view;
 use pgmt::catalog::target::AttrTarget;
-use pgmt::catalog::view::View;
+use pgmt::catalog::view::{View, ViewKind, ViewOptions};
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<View>> {
     load_converted(conn, raw_view::load).await
+}
+
+fn plain_options(view: &View) -> &ViewOptions {
+    match &view.kind {
+        ViewKind::Plain(options) => options,
+        ViewKind::Materialized(_) => panic!("{} is materialized", view.name),
+    }
 }
 
 #[tokio::test]
@@ -614,8 +621,8 @@ async fn test_fetch_view_with_security_invoker() {
 
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "secure_users");
-        assert!(view.options.security_invoker);
-        assert!(!view.options.security_barrier);
+        assert!(plain_options(view).security_invoker);
+        assert!(!plain_options(view).security_barrier);
     })
     .await;
 }
@@ -645,8 +652,8 @@ async fn test_fetch_view_with_security_barrier() {
 
         assert_eq!(view.schema, "public");
         assert_eq!(view.name, "user_data");
-        assert!(!view.options.security_invoker);
-        assert!(view.options.security_barrier);
+        assert!(!plain_options(view).security_invoker);
+        assert!(plain_options(view).security_barrier);
     })
     .await;
 }
@@ -821,41 +828,50 @@ async fn test_fetch_view_with_table_composite_type_dependency() {
     .await;
 }
 
-/// Materialized views are not modeled by pgmt: neither the view fetcher nor the
-/// lightweight identity snapshot may report one. Regression: the snapshot
-/// reported relkind 'm' under the View identity, so a materialized view was
-/// attributed to a schema file while the catalog it is diffed against never
-/// contained it.
 #[tokio::test]
-async fn test_materialized_views_absent_from_catalog_and_identity_snapshot() {
+async fn test_fetch_materialized_view() {
     with_test_db(async |db| {
-        db.execute("CREATE TABLE orders (id SERIAL PRIMARY KEY, total NUMERIC)")
-            .await;
-        db.execute(
-            "CREATE MATERIALIZED VIEW order_totals AS SELECT sum(total) AS total FROM orders",
-        )
-        .await;
+        for statement in [
+            "CREATE TABLE orders (id SERIAL PRIMARY KEY, total NUMERIC, note TEXT)",
+            "CREATE MATERIALIZED VIEW totals
+               WITH (fillfactor = 70, toast.autovacuum_enabled = false)
+               AS SELECT sum(total) AS total, max(note) AS note FROM orders",
+            "CREATE MATERIALIZED VIEW empty AS SELECT total FROM totals WITH NO DATA",
+            "COMMENT ON MATERIALIZED VIEW totals IS 'all of it'",
+        ] {
+            db.execute(statement).await;
+        }
 
         let views = fetch(&mut *db.conn().await).await.unwrap();
-        assert!(
-            !views.iter().any(|v| v.name == "order_totals"),
-            "view fetcher should not report materialized views"
-        );
+        let id = |name: &str| DbObjectId::MaterializedView {
+            schema: "public".to_string(),
+            name: name.to_string(),
+        };
+        let [empty, totals] = views.as_slice() else {
+            panic!("expected two views: {views:?}");
+        };
+        assert_eq!((empty.id(), totals.id()), (id("empty"), id("totals")));
+        assert_eq!(totals.comment.as_deref(), Some("all of it"));
+        let columns: Vec<&str> = totals.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(columns, ["total", "note"]);
 
-        let identity = pgmt::catalog::identity::CatalogIdentity::load(db.pool())
-            .await
-            .unwrap();
-        assert!(
-            !identity.objects.contains(&DbObjectId::View {
-                schema: "public".to_string(),
-                name: "order_totals".to_string(),
-            }),
-            "identity snapshot should not report materialized views"
+        let ViewKind::Materialized(of_totals) = &totals.kind else {
+            panic!("not materialized: {totals:?}");
+        };
+        assert!(of_totals.populated);
+        let parameters: Vec<_> = of_totals.storage_parameters.iter().collect();
+        assert_eq!(
+            format!("{parameters:?}"),
+            r#"[("fillfactor", "70"), ("toast.autovacuum_enabled", "false")]"#
         );
+        let ViewKind::Materialized(of_empty) = &empty.kind else {
+            panic!("not materialized: {empty:?}");
+        };
+        assert!(!of_empty.populated);
+        assert!(empty.depends_on.iter().any(|d| d.on == id("totals").into()));
     })
     .await;
 }
-
 #[tokio::test]
 async fn test_fetch_view_with_collation_dependency() {
     with_test_db(async |db| {

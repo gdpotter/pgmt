@@ -1419,3 +1419,55 @@ async fn test_fetch_substrate_schemas() -> Result<()> {
     })
     .await
 }
+
+/// What is on a view is written to the view's file, as a table's is to the
+/// table's, and the files work when they are applied.
+#[tokio::test]
+async fn test_generated_view_files_have_what_is_on_the_view() -> Result<()> {
+    with_test_db(async |db| {
+        for statement in [
+            "CREATE TABLE orders (id int PRIMARY KEY, total int)",
+            "CREATE MATERIALIZED VIEW totals AS SELECT id, total FROM orders",
+            "CREATE UNIQUE INDEX totals_id ON totals (id)",
+            "GRANT SELECT ON totals TO test_app_user",
+            "CREATE VIEW writable AS SELECT id FROM orders",
+            "CREATE FUNCTION add_order() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+            "CREATE TRIGGER add INSTEAD OF INSERT ON writable FOR EACH ROW EXECUTE FUNCTION add_order()",
+        ] {
+            db.execute(statement).await;
+        }
+        let catalog = pgmt::catalog::Catalog::load_unfiltered(db.pool()).await?;
+        let temp_dir = TempDir::new()?;
+        let schema_path = temp_dir.path().join("schema");
+        pgmt::schema_generator::SchemaGenerator::new(
+            catalog,
+            schema_path.clone(),
+            pgmt::schema_generator::SchemaGeneratorConfig {
+                include_comments: true,
+                include_grants: true,
+                include_triggers: true,
+                include_extensions: true,
+            },
+        )
+        .generate_files()?;
+
+        let read = |file: &str| std::fs::read_to_string(schema_path.join(file));
+        let totals = read("views/totals.sql")?;
+        for part in [
+            "-- require: tables/orders.sql",
+            "CREATE MATERIALIZED VIEW",
+            "CREATE UNIQUE INDEX",
+            "GRANT SELECT",
+        ] {
+            assert!(totals.contains(part), "no {part} in:\n{totals}");
+        }
+        let writable = read("views/writable.sql")?;
+        assert!(writable.contains("CREATE TRIGGER"), "{writable}");
+        let tables: Vec<_> = std::fs::read_dir(schema_path.join("tables"))?
+            .map(|entry| entry.map(|e| e.file_name().into_string().unwrap()))
+            .collect::<std::io::Result<_>>()?;
+        assert_eq!(tables, ["orders.sql"]);
+        Ok(())
+    })
+    .await
+}

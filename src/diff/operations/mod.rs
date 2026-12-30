@@ -32,6 +32,7 @@ pub use extension::*;
 pub use function::*;
 pub use grant::*;
 pub use index::*;
+pub use materialized_view::*;
 pub use operator::*;
 pub use policy::*;
 pub use schema::*;
@@ -51,6 +52,7 @@ pub mod extension;
 pub mod function;
 pub mod grant;
 pub mod index;
+pub mod materialized_view;
 pub mod operator;
 pub mod policy;
 pub mod schema;
@@ -66,6 +68,7 @@ pub enum MigrationStep {
     Schema(SchemaOperation),
     Table(TableOperation),
     View(ViewOperation),
+    MaterializedView(MaterializedViewOperation),
     Type(TypeOperation),
     Domain(DomainOperation),
     Collation(CollationOperation),
@@ -93,6 +96,7 @@ macro_rules! for_operation {
             MigrationStep::Schema($op) => $result,
             MigrationStep::Table($op) => $result,
             MigrationStep::View($op) => $result,
+            MigrationStep::MaterializedView($op) => $result,
             MigrationStep::Type($op) => $result,
             MigrationStep::Domain($op) => $result,
             MigrationStep::Collation($op) => $result,

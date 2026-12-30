@@ -82,3 +82,43 @@ async fn test_migrate_validate_quiet_shows_no_progress() -> Result<()> {
     })
     .await
 }
+
+/// A migration can create a materialized view empty, as long as it fills it
+/// afterwards or the schema files say that it is empty.
+#[tokio::test]
+async fn test_migrate_validate_misses_the_data_of_a_materialized_view() -> Result<()> {
+    with_cli_helper(async |helper| {
+        write_project(helper)?;
+        let view = "CREATE MATERIALIZED VIEW ids AS SELECT id FROM users";
+        let empty = format!("{view} WITH NO DATA;");
+        helper.write_schema_file("ids.sql", &format!("-- require: users.sql\n{view};"))?;
+        helper.write_migration_file("3000_ids.sql", &empty)?;
+        let validate = || {
+            let mut command = helper.command();
+            command.args(["migrate", "validate", "--format", "json"]);
+            command.assert()
+        };
+
+        let conflict = validate().failure();
+        let result: Value = serde_json::from_slice(&conflict.get_output().stdout)?;
+        assert_eq!(result["conflicts"][0]["object_type"], "materialized view");
+        assert_eq!(result["conflicts"][0]["object_name"], "ids");
+        assert_eq!(
+            result["conflicts"][0]["conflict_type"],
+            "modified_definition"
+        );
+
+        let filled = format!(
+            "-- pgmt:section name=\"create\"\n{empty}\n\n\
+             -- pgmt:section name=\"fill\"\nREFRESH MATERIALIZED VIEW ids;"
+        );
+        helper.write_migration_file("3000_ids.sql", &filled)?;
+        validate().success();
+
+        helper.write_migration_file("3000_ids.sql", &empty)?;
+        helper.write_schema_file("ids.sql", &format!("-- require: users.sql\n{empty}"))?;
+        validate().success();
+        Ok(())
+    })
+    .await
+}

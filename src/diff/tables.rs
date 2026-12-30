@@ -84,22 +84,25 @@ fn diff_settings(old: &TableSettings, new: &TableSettings) -> Vec<ColumnAction> 
     if old.unlogged != *unlogged {
         actions.push(ColumnAction::SetUnlogged(*unlogged));
     }
-    let removed: Vec<String> = old
-        .storage_parameters
-        .keys()
-        .filter(|name| !storage_parameters.contains_key(*name))
-        .cloned()
-        .collect();
+    let (removed, changed) = diff_storage_parameters(&old.storage_parameters, storage_parameters);
     if !removed.is_empty() {
         actions.push(ColumnAction::ResetStorageParameters(removed));
     }
-    let changed: BTreeMap<String, String> = storage_parameters
-        .iter()
-        .filter(|(name, value)| old.storage_parameters.get(*name) != Some(*value))
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
     if !changed.is_empty() {
         actions.push(ColumnAction::SetStorageParameters(changed));
     }
     actions
+}
+
+/// The parameters to reset, and those to set.
+pub(super) fn diff_storage_parameters(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    let removed = old.keys().filter(|name| !new.contains_key(*name));
+    let changed = new
+        .iter()
+        .filter(|(name, value)| old.get(*name) != Some(*value))
+        .map(|(name, value)| (name.clone(), value.clone()));
+    (removed.cloned().collect(), changed.collect())
 }

@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Materialized views. pgmt creates, changes, and drops them with their indexes, storage parameters, privileges, and comments. A changed query recreates the view, which runs the query during the migration; to do that in a section of its own, edit the migration to create the view `WITH NO DATA` and add a `REFRESH`. `pgmt migrate validate` fails if the `REFRESH` is missing, unless the schema file says `WITH NO DATA` too. **If you create materialized views outside your schema files, add them there or exclude them under `objects.exclude`**, or the next migration will drop them. See [Materialized Views](https://pgmt.dev/docs/reference/supported-features#materialized-views).
+
 ### Changed
 
-- pgmt now tells you when your schema files create something it doesn't support, such as a materialized view, an event trigger, or a publication. These were left out silently. It warns if nothing else needs the object, and stops if an object it manages does: a partition, for example, used to be created as an ordinary table without its partitioned table. To manage such objects yourself, exclude their tables or schemas under `objects.exclude`. `pgmt init` lists what it can't import.
+- pgmt now tells you when your schema files create something it doesn't support, such as a partitioned table, an event trigger, or a publication. These were left out silently. It warns if nothing else needs the object, and stops if an object it manages does: a partition, for example, used to be created as an ordinary table without its partitioned table. To manage such objects yourself, exclude their tables or schemas under `objects.exclude`. `pgmt init` lists what it can't import.
 - pgmt now warns when your schema files set something it doesn't support on an object it does, such as `REPLICA IDENTITY`, `INHERITS`, or a column's `STORAGE`. It created the object without the setting, and `pgmt diff` reported no difference. This needs Postgres 14 or later in the shadow database.
 - `pgmt migrate apply --dry-run` and `pgmt migrate provision --dry-run` now fail when the real command would refuse to run, with the same error. They used to report success even if an applied migration had been edited since, so a CI job that runs one can start failing. They also no longer create or upgrade pgmt's tracking tables in the target, and `provision --dry-run` lists the sections it would run. SQL that fails when it runs is still only found by the real command.
 - Generated migrations follow the order of your schema files wherever no dependency decides, so a new migration can list its statements in another order than before.

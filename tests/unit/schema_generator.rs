@@ -2,7 +2,7 @@ use pgmt::catalog::Catalog;
 use pgmt::catalog::dependency::Dependency;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::catalog::table::{Column, Table};
-use pgmt::catalog::view::View;
+use pgmt::catalog::view::{View, ViewKind, ViewOptions};
 use pgmt::schema_generator::{SchemaGenerator, SchemaGeneratorConfig};
 use std::collections::BTreeMap;
 use std::fs;
@@ -95,7 +95,7 @@ fn test_file_organization_by_object_type() {
         definition: "SELECT * FROM products WHERE active = true".to_string(),
         columns: vec![], // Empty for test
         comment: None,
-        options: Default::default(),
+        kind: ViewKind::Plain(ViewOptions::default()),
         depends_on: vec![Dependency::on(DbObjectId::Table {
             schema: "public".to_string(),
             name: "products".to_string(),

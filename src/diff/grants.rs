@@ -402,6 +402,7 @@ pub fn default_public_privileges(object: &DbObjectId) -> Option<&'static [&'stat
         DbObjectId::Schema { .. }
         | DbObjectId::Table { .. }
         | DbObjectId::View { .. }
+        | DbObjectId::MaterializedView { .. }
         | DbObjectId::Sequence { .. } => Some(&[]),
         DbObjectId::Collation { .. }
         | DbObjectId::Index { .. }

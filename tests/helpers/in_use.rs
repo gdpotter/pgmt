@@ -224,7 +224,7 @@ fn relation_of(object: &DbObjectId, catalog: &Catalog) -> Option<DbObjectId> {
 fn relation(schema: &str, name: &str, catalog: &Catalog) -> DbObjectId {
     let (schema, name) = (schema.to_string(), name.to_string());
     match catalog.find_view(&schema, &name) {
-        Some(_) => DbObjectId::View { schema, name },
+        Some(view) => view.id(),
         None => DbObjectId::Table { schema, name },
     }
 }

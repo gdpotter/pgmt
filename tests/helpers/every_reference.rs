@@ -21,6 +21,7 @@ fn referents(s: &str) -> Vec<String> {
         format!("CREATE SEQUENCE {s}.seq"),
         format!("CREATE TABLE {s}.src (a integer, b integer)"),
         format!("CREATE VIEW {s}.src_view AS SELECT a, b FROM {s}.src"),
+        format!("CREATE MATERIALIZED VIEW {s}.src_mat AS SELECT a, b FROM {s}.src"),
         format!("CREATE TABLE {s}.t (id integer, other integer)"),
     ]
 }
@@ -37,7 +38,7 @@ fn expression(s: &str, volatile: bool, subquery: bool) -> String {
     }
     if subquery {
         e.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM {s}.src WHERE src.a > 0) AND EXISTS (SELECT 1 FROM {s}.src_view WHERE src_view.b > 0)"
+            " AND EXISTS (SELECT 1 FROM {s}.src WHERE src.a > 0) AND EXISTS (SELECT 1 FROM {s}.src_view WHERE src_view.b > 0) AND EXISTS (SELECT 1 FROM {s}.src_mat WHERE src_mat.b > 0)"
         ));
     }
     e.push(')');
@@ -107,6 +108,14 @@ pub fn parts(pg_version: u32) -> Vec<Vec<String>> {
             "CREATE VIEW in_view.v AS SELECT id FROM in_view.t WHERE other > 0 AND {e}"
         )]
     });
+    place("in_materialized", true, true, &|e| {
+        vec![
+            format!(
+                "CREATE MATERIALIZED VIEW in_materialized.v AS SELECT id, other FROM in_materialized.t WHERE other > 0 AND {e}"
+            ),
+            "CREATE UNIQUE INDEX v_id ON in_materialized.v (id) WHERE other > 0".into(),
+        ]
+    });
     place("in_domain_default", true, false, &|e| {
         vec![format!(
             "CREATE DOMAIN in_domain_default.d AS boolean DEFAULT {e}"
@@ -139,6 +148,7 @@ pub fn parts(pg_version: u32) -> Vec<Vec<String>> {
         "as_operand",
         "as_state",
         "as_view_column",
+        "as_materialized_column",
     ] {
         let mut sql = Vec::from([
             format!("CREATE SCHEMA {s}"),
@@ -149,8 +159,11 @@ pub fn parts(pg_version: u32) -> Vec<Vec<String>> {
             format!("CREATE TYPE {s}.rng AS RANGE (SUBTYPE = integer)"),
             format!("CREATE TABLE {s}.row_t (a integer)"),
             format!("CREATE VIEW {s}.row_v AS SELECT 1 AS a"),
+            format!("CREATE MATERIALIZED VIEW {s}.row_m AS SELECT 1 AS a"),
         ]);
-        let types = ["en", "en_arr[]", "dom", "comp", "rng", "row_t", "row_v"];
+        let types = [
+            "en", "en_arr[]", "dom", "comp", "rng", "row_t", "row_v", "row_m",
+        ];
         let mut all: Vec<String> = types.iter().map(|t| format!("{s}.{t}")).collect();
         all.push("public.citext".into());
         for (i, ty) in all.iter().enumerate() {
@@ -160,6 +173,7 @@ pub fn parts(pg_version: u32) -> Vec<Vec<String>> {
                 "as_return" => format!("CREATE FUNCTION {s}.f{i}() RETURNS {ty} LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'"),
                 "as_attribute" => format!("CREATE TYPE {s}.c{i} AS (x {ty})"),
                 "as_view_column" => format!("CREATE VIEW {s}.v{i} AS SELECT NULL::{ty} AS x"),
+                "as_materialized_column" => format!("CREATE MATERIALIZED VIEW {s}.v{i} AS SELECT NULL::{ty} AS x"),
                 "as_operand" => format!("CREATE FUNCTION {s}.f{i}(x {ty}, y {ty}) RETURNS boolean LANGUAGE sql AS 'SELECT true'"),
                 _ => format!("CREATE FUNCTION {s}.f{i}(s {ty}, y integer) RETURNS {ty} LANGUAGE plpgsql AS 'BEGIN RETURN s; END'"),
             });

@@ -42,7 +42,7 @@ const LEFT_OUT_EVERYWHERE: &[(&str, &[LeftOut])] = &[
             ("relowner", OWNER),
             (
                 "relfilenode relpages reltuples relallvisible relallfrozen relfrozenxid \
-                 relminmxid relrewrite relispopulated",
+                 relminmxid relrewrite",
                 STATE,
             ),
             (
@@ -105,7 +105,10 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relnamespace relkind relacl relrowsecurity relforcerowsecurity \
                  relpersistence reloptions",
         printed: "",
-        left_out: &[("reltablespace relam relreplident", UNSUPPORTED)],
+        left_out: &[
+            ("reltablespace relam relreplident", UNSUPPORTED),
+            ("relispopulated", NOT_HERE),
+        ],
     },
     Rows {
         catalog: "pg_class",
@@ -113,9 +116,23 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relnamespace relkind relacl reloptions",
         printed: "",
         left_out: &[(
-            "relpersistence reltablespace relam relreplident relrowsecurity relforcerowsecurity",
+            "relpersistence reltablespace relam relreplident relrowsecurity relforcerowsecurity \
+             relispopulated",
             NOT_HERE,
         )],
+    },
+    Rows {
+        catalog: "pg_class",
+        of: "materialized views",
+        loaded: "oid relname relnamespace relkind relacl reloptions relispopulated",
+        printed: "",
+        left_out: &[
+            ("reltablespace relam relreplident", UNSUPPORTED),
+            (
+                "relpersistence relrowsecurity relforcerowsecurity",
+                NOT_HERE,
+            ),
+        ],
     },
     Rows {
         catalog: "pg_class",
@@ -125,7 +142,8 @@ const ROWS: &[Rows] = &[
         left_out: &[
             ("relpersistence", UNSUPPORTED),
             (
-                "reloptions reltablespace relam relreplident relrowsecurity relforcerowsecurity",
+                "reloptions reltablespace relam relreplident relrowsecurity relforcerowsecurity \
+             relispopulated",
                 NOT_HERE,
             ),
         ],
@@ -138,7 +156,8 @@ const ROWS: &[Rows] = &[
         left_out: &[
             ("relkind relpersistence", DERIVED),
             (
-                "relacl relreplident relrowsecurity relforcerowsecurity",
+                "relacl relreplident relrowsecurity relforcerowsecurity \
+             relispopulated",
                 NOT_HERE,
             ),
         ],
@@ -152,7 +171,8 @@ const ROWS: &[Rows] = &[
             ("reloptions reltablespace", UNSUPPORTED),
             ("relnamespace relkind relpersistence", DERIVED),
             (
-                "relacl relreplident relrowsecurity relforcerowsecurity",
+                "relacl relreplident relrowsecurity relforcerowsecurity \
+             relispopulated",
                 NOT_HERE,
             ),
         ],
@@ -180,6 +200,20 @@ const ROWS: &[Rows] = &[
                  attoptions",
                 NOT_HERE,
             ),
+        ],
+    },
+    Rows {
+        catalog: "pg_attribute",
+        of: "materialized view columns",
+        loaded: "attrelid attnum attname atttypid atttypmod attndims attacl attisdropped",
+        printed: "",
+        left_out: &[
+            ("attcollation", DERIVED),
+            (
+                "attstorage attcompression attstattarget attoptions",
+                UNSUPPORTED,
+            ),
+            ("attnotnull attidentity attgenerated", NOT_HERE),
         ],
     },
     Rows {

@@ -26,6 +26,7 @@ pub mod functions;
 pub mod grants;
 pub mod in_use;
 pub mod indexes;
+pub mod materialized_views;
 pub mod namespace_ordering;
 pub mod operators;
 pub mod policies;

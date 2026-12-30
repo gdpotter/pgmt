@@ -7,10 +7,11 @@ _Last updated: December 2026_
 
 ## Current State
 
-pgmt supports most PostgreSQL schema objects: tables, views, functions, aggregates, operators, casts, triggers, indexes, constraints, custom types, domains, collations, sequences, extensions, RLS policies, comments, and grants. See [Supported Features](/docs/reference/supported-features) for the complete list.
+pgmt supports most PostgreSQL schema objects: tables, views, materialized views, functions, aggregates, operators, casts, triggers, indexes, constraints, custom types, domains, collations, sequences, extensions, RLS policies, comments, and grants. See [Supported Features](/docs/reference/supported-features) for the complete list.
 
 ### Recently Shipped
 
+- **Materialized views** (0.6.9): with their indexes, privileges, and comments.
 - **Unsupported objects are named** (0.6.9): pgmt warns about an object it can't manage, and stops if something it manages needs it.
 - **Dry runs that match the deploy** (0.6.9): `pgmt migrate apply --dry-run` fails when the real run would refuse.
 - **More complete definitions** (0.6.8): range types, `UNLOGGED` tables, storage parameters, and more options of constraints, sequences, identity columns, and triggers.
@@ -27,7 +28,7 @@ See the [changelog](https://github.com/gdpotter/pgmt/blob/main/CHANGELOG.md) for
 
 These are areas being explored based on community feedback:
 
-- **Additional PostgreSQL objects** - Materialized views, partitioned tables
+- **Additional PostgreSQL objects** - Partitioned tables
 - **Object ownership** - Tracking `ALTER ... OWNER TO` alongside grants
 - **Developer experience** - Continued work on error messages and large-schema performance
 - **Distribution** - Native platform packages (Homebrew, APT, etc.)

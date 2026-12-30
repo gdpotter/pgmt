@@ -8,6 +8,7 @@ pub mod extension;
 pub mod function;
 pub mod grant;
 pub mod index;
+pub mod materialized_view;
 pub mod operator;
 pub mod policy;
 pub mod schema;

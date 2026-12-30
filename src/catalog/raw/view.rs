@@ -14,13 +14,14 @@ use tracing::info;
 
 use super::dedup_preserving_order;
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::index::with_toast_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, ResolvedType, SharedCatalog};
 use crate::catalog::id::DbObjectId;
-use crate::catalog::view::{CheckOption, View, ViewColumn, ViewOptions};
+use crate::catalog::view::{CheckOption, Materialized, View, ViewColumn, ViewKind, ViewOptions};
 use crate::render::quote_ident;
 
-/// One `pg_class` row of `relkind = 'v'`, before names are resolved and OIDs are
+/// One `pg_class` row of `relkind` 'v' or 'm', before names are resolved and OIDs are
 /// discarded.
 #[derive(Debug, Clone)]
 pub struct RawView {
@@ -31,7 +32,11 @@ pub struct RawView {
     /// Absent for a view in a system schema, which the converter excludes:
     /// rendering the whole of `information_schema` costs more than the load.
     pub definition: Option<String>,
+    pub is_materialized: bool,
+    pub is_populated: bool,
     pub reloptions: Option<Vec<String>>,
+    /// Those of its TOAST table, which only a materialized view can have.
+    pub toast_reloptions: Option<Vec<String>>,
 }
 
 /// One `pg_attribute` row of a view.
@@ -67,7 +72,8 @@ pub struct ConvertedView {
     pub column_attnums: Vec<i32>,
 }
 
-/// Fetch every view and view column in the database, unresolved and unfiltered.
+/// Fetch every view, materialized or not, and view column in the database,
+/// unresolved and unfiltered.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawViews> {
     info!("Fetching views...");
     let views = fetch_views(&mut *conn).await?;
@@ -142,10 +148,14 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
             .name(row.namespace)
             .with_context(|| format!("view {} has no namespace entry", row.name))?;
 
+        let kind = match row.is_materialized {
+            true => "materialized view",
+            false => "view",
+        };
         if is_system_schema(schema) {
             converted.excluded.push(Excluded::new(
                 row.oid,
-                "view",
+                kind,
                 schema,
                 &row.name,
                 ExclusionReason::SystemSchema,
@@ -155,7 +165,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
         if let Some(extension) = shared.extensions.owner(Class::PgClass, row.oid) {
             converted.excluded.push(Excluded::new(
                 row.oid,
-                "view",
+                kind,
                 schema,
                 &row.name,
                 ExclusionReason::ExtensionOwned {
@@ -170,8 +180,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
         // rendered as an empty `CREATE VIEW`.
         let definition = row.definition.clone().ok_or_else(|| {
             anyhow!(
-                "view {}.{} was fetched without a definition",
-                schema,
+                "{kind} {schema}.{} was fetched without a definition",
                 row.name
             )
         })?;
@@ -185,8 +194,7 @@ pub fn convert(raw: &RawViews, shared: &SharedCatalog) -> Result<Converted<Conve
                 definition,
                 columns: Vec::new(),
                 comment: None,
-                options: view_options(row.reloptions.as_deref().unwrap_or_default())
-                    .with_context(|| format!("view {}.{}", schema, row.name))?,
+                kind: view_kind(row).with_context(|| format!("{kind} {schema}.{}", row.name))?,
                 depends_on: Vec::new(),
             },
             column_attnums: Vec::new(),
@@ -277,6 +285,17 @@ fn build_column_type(
     )
 }
 
+fn view_kind(row: &RawView) -> Result<ViewKind> {
+    if row.is_materialized {
+        return Ok(ViewKind::Materialized(Materialized {
+            storage_parameters: with_toast_parameters(&row.reloptions, &row.toast_reloptions),
+            populated: row.is_populated,
+        }));
+    }
+    let options = view_options(row.reloptions.as_deref().unwrap_or_default())?;
+    Ok(ViewKind::Plain(options))
+}
+
 /// The options of a view, from its `reloptions`.
 fn view_options(reloptions: &[String]) -> Result<ViewOptions> {
     let mut options = ViewOptions::default();
@@ -318,10 +337,14 @@ async fn fetch_views(conn: &mut PgConnection) -> Result<Vec<RawView>> {
                  AND n.nspname NOT LIKE 'pg_toast_temp_%'
                 THEN pg_catalog.pg_get_viewdef(c.oid, true)
             END AS "definition?",
-            c.reloptions AS "reloptions?"
+            c.relkind = 'm' AS "is_materialized!",
+            c.relispopulated AS "is_populated!",
+            c.reloptions AS "reloptions?",
+            toast.reloptions AS "toast_reloptions?"
         FROM pg_class c
         JOIN pg_namespace n ON c.relnamespace = n.oid
-        WHERE c.relkind = 'v'
+        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid
+        WHERE c.relkind IN ('v', 'm')
         ORDER BY c.oid
         "#
     )
@@ -335,7 +358,10 @@ async fn fetch_views(conn: &mut PgConnection) -> Result<Vec<RawView>> {
             namespace: row.namespace,
             name: row.name,
             definition: row.definition,
+            is_materialized: row.is_materialized,
+            is_populated: row.is_populated,
             reloptions: row.reloptions,
+            toast_reloptions: row.toast_reloptions,
         })
         .collect())
 }
@@ -351,7 +377,7 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawViewColumn>> {
             pg_catalog.format_type(a.atttypid, a.atttypmod) AS "formatted_type!",
             COALESCE(a.attndims, 0)::int AS "attndims!: i32"
         FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'v'
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('v', 'm')
         WHERE a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY a.attrelid, a.attnum

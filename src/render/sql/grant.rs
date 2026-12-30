@@ -129,7 +129,9 @@ pub fn render_grant_object_clause(object: &DbObjectId) -> String {
     let reference = object_reference(object);
     match object {
         // A relation is written without a keyword.
-        DbObjectId::Table { .. } | DbObjectId::View { .. } => reference,
+        DbObjectId::Table { .. }
+        | DbObjectId::View { .. }
+        | DbObjectId::MaterializedView { .. } => reference,
         // PostgreSQL has no `GRANT ... ON AGGREGATE`.
         DbObjectId::Aggregate { .. } => format!("FUNCTION {reference}"),
         _ => format!("{} {reference}", object.kind().to_uppercase()),

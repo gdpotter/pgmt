@@ -69,6 +69,7 @@ rel AS (
         CASE
             WHEN c.relkind IN ('r', 'p') THEN format('table %s.%s', n.nspname, c.relname)
             WHEN c.relkind = 'v' THEN format('view %s.%s', n.nspname, c.relname)
+            WHEN c.relkind = 'm' THEN format('materialized view %s.%s', n.nspname, c.relname)
             WHEN c.relkind = 'c' THEN format('type %s.%s', n.nspname, c.relname)
             WHEN c.relkind = 'S' THEN COALESCE(
                 (SELECT format('table %s.%s', tn.nspname, t.relname)
@@ -170,8 +171,8 @@ member AS (
 SELECT DISTINCT
     COALESCE(src.id, 'unresolved ' || pg_describe_object(d.classid, d.objid, 0)),
     COALESCE(m.id, tgt.id, 'unresolved ' || pg_describe_object(d.refclassid, d.refobjid, 0)),
-    CASE WHEN m.id IS NULL AND d.refobjsubid > 0 AND tgt.id ~ '^(table|view) ' THEN (
-        SELECT format('column %s.%s', substr(tgt.id, strpos(tgt.id, ' ') + 1), a.attname)
+    CASE WHEN m.id IS NULL AND d.refobjsubid > 0 AND tgt.id ~ '^(table|(materialized )?view) ' THEN (
+        SELECT format('column %s.%s', substring(tgt.id FROM '(?:table|view) (.*)'), a.attname)
           FROM pg_attribute a
          WHERE a.attrelid = d.refobjid AND a.attnum = d.refobjsubid) END,
     -- Before PostgreSQL 15 what a generation expression names is recorded as

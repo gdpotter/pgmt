@@ -12,7 +12,9 @@ pub use crate::catalog::raw::exclusion::is_system_schema;
 /// - Extension types → `DbObjectId::Extension`
 /// - Domains (typtype='d') → `DbObjectId::Domain`
 /// - Composite types from tables (typtype='c', relkind='r'/'p') → `DbObjectId::Table`
-/// - Composite types from views (typtype='c', relkind='v'/'m') → `DbObjectId::View`
+/// - Composite types from views (typtype='c', relkind='v') → `DbObjectId::View`
+/// - Composite types from materialized views (typtype='c', relkind='m') →
+///   `DbObjectId::MaterializedView`
 /// - Explicit composite types (typtype='c', no relkind) → `DbObjectId::Type`
 /// - Enums, ranges, and other types → `DbObjectId::Type`
 ///
@@ -58,7 +60,8 @@ pub fn resolve_type_dependency(
 pub fn relation_id(relkind: &str, schema: String, name: String) -> Option<DbObjectId> {
     Some(match relkind {
         "r" | "p" => DbObjectId::Table { schema, name },
-        "v" | "m" => DbObjectId::View { schema, name },
+        "v" => DbObjectId::View { schema, name },
+        "m" => DbObjectId::MaterializedView { schema, name },
         "S" => DbObjectId::Sequence { schema, name },
         "c" => DbObjectId::Type { schema, name },
         _ => return None,
@@ -175,7 +178,7 @@ mod tests {
         );
         assert_eq!(
             result,
-            Some(DbObjectId::View {
+            Some(DbObjectId::MaterializedView {
                 schema: "app".to_string(),
                 name: "cached_stats".to_string()
             })

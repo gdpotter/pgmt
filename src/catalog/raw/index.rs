@@ -297,6 +297,19 @@ pub(super) fn storage_parameters(reloptions: &Option<Vec<String>>) -> Vec<(Strin
         .collect()
 }
 
+/// The parameters of a relation, with those of its TOAST table as `toast.name`.
+pub(super) fn with_toast_parameters(
+    reloptions: &Option<Vec<String>>,
+    toast_reloptions: &Option<Vec<String>>,
+) -> BTreeMap<String, String> {
+    let toast = storage_parameters(toast_reloptions).into_iter();
+    let toast = toast.map(|(name, value)| (format!("toast.{name}"), value));
+    storage_parameters(reloptions)
+        .into_iter()
+        .chain(toast)
+        .collect()
+}
+
 async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
     // The `backing_constraint` subquery names the primary-key, unique or
     // exclusion constraint an index implements, which is what the converter

@@ -47,7 +47,6 @@ const EDGE_CASES: &[&str] = &[
         slot text,
         EXCLUDE USING btree (slot WITH =)
     )"#,
-    // Materialized views are modeled by neither side; both must ignore it.
     "CREATE MATERIALIZED VIEW app.order_totals AS SELECT user_id, sum(total) AS total FROM app.orders GROUP BY user_id",
     "GRANT SELECT ON app.users TO test_read_only",
 ];

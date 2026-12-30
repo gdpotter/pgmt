@@ -165,6 +165,7 @@ impl SchemaGenerator {
 
     /// The schema file an object is written to. What lives on a table is written
     /// with it: its indexes, constraints, triggers, policies and owned sequences.
+    /// So is what lives on a view.
     fn file_for_object(&self, id: &DbObjectId) -> String {
         let (schema, path) = match id {
             DbObjectId::Schema { .. } => return "schemas.sql".to_string(),
@@ -175,7 +176,9 @@ impl SchemaGenerator {
             DbObjectId::Domain { schema, name } => (schema, format!("domains/{name}")),
             DbObjectId::Collation { schema, name } => (schema, format!("collations/{name}")),
             DbObjectId::Table { schema, name } => (schema, format!("tables/{name}")),
-            DbObjectId::View { schema, name } => (schema, format!("views/{name}")),
+            DbObjectId::View { schema, name } | DbObjectId::MaterializedView { schema, name } => {
+                (schema, format!("views/{name}"))
+            }
             DbObjectId::Function { schema, name, .. }
             | DbObjectId::Procedure { schema, name, .. } => (schema, format!("functions/{name}")),
             DbObjectId::Aggregate { schema, name, .. } => (schema, format!("aggregates/{name}")),
@@ -184,7 +187,9 @@ impl SchemaGenerator {
             DbObjectId::Operator { schema, .. } => (schema, "operators".to_string()),
             DbObjectId::Constraint { schema, table, .. }
             | DbObjectId::Trigger { schema, table, .. }
-            | DbObjectId::Policy { schema, table, .. } => (schema, format!("tables/{table}")),
+            | DbObjectId::Policy { schema, table, .. } => {
+                return self.file_for_relation(schema, table);
+            }
             DbObjectId::Sequence { schema, name } => {
                 match self.find_owning_table_for_sequence(schema, name) {
                     Some(table) => return self.file_for_object(&table),
@@ -192,7 +197,9 @@ impl SchemaGenerator {
                 }
             }
             DbObjectId::Index { schema, name } => match self.catalog.find_index(schema, name) {
-                Some(index) => (&index.table_schema, format!("tables/{}", index.table_name)),
+                Some(index) => {
+                    return self.file_for_relation(&index.table_schema, &index.table_name);
+                }
                 None => (schema, "tables/unknown".to_string()),
             },
             DbObjectId::Grant { .. } | DbObjectId::Comment { .. } => {
@@ -200,6 +207,18 @@ impl SchemaGenerator {
             }
         };
         format!("{}{path}.sql", self.schema_path_prefix(schema))
+    }
+
+    /// The schema file of the table or view that something is on.
+    fn file_for_relation(&self, schema: &str, name: &str) -> String {
+        let id = match self.catalog.find_view(schema, name) {
+            Some(view) => view.id(),
+            None => DbObjectId::Table {
+                schema: schema.to_string(),
+                name: name.to_string(),
+            },
+        };
+        self.file_for_object(&id)
     }
 
     /// Create file content for a group of migration steps

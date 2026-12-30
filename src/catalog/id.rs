@@ -23,6 +23,11 @@ pub enum DbObjectId {
         name: String,
     },
 
+    MaterializedView {
+        schema: String,
+        name: String,
+    },
+
     Type {
         schema: String,
         name: String,
@@ -166,6 +171,7 @@ impl DbObjectId {
             }
             Self::Table { schema, name }
             | Self::View { schema, name }
+            | Self::MaterializedView { schema, name }
             | Self::Type { schema, name }
             | Self::Domain { schema, name }
             | Self::Collation { schema, name }
@@ -265,6 +271,7 @@ impl DbObjectId {
             DbObjectId::Schema { .. } => "schema",
             DbObjectId::Table { .. } => "table",
             DbObjectId::View { .. } => "view",
+            DbObjectId::MaterializedView { .. } => "materialized view",
             DbObjectId::Type { .. } => "type",
             DbObjectId::Domain { .. } => "domain",
             DbObjectId::Collation { .. } => "collation",

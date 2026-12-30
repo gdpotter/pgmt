@@ -53,6 +53,7 @@ pub fn namespace_slots(id: &DbObjectId, catalog: &Catalog) -> Vec<NamespaceSlot>
     match id {
         DbObjectId::Table { schema, name }
         | DbObjectId::View { schema, name }
+        | DbObjectId::MaterializedView { schema, name }
         | DbObjectId::Sequence { schema, name }
         | DbObjectId::Index { schema, name } => vec![NamespaceSlot::Relation {
             schema: schema.clone(),

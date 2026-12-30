@@ -14,16 +14,13 @@
 //! (`tests/catalog/identity_consistency.rs`). A branch whose selection drifts
 //! from its converter's is a drift in that test.
 //!
-//! Three asymmetries are deliberate and not drift:
+//! Two asymmetries are deliberate and not drift:
 //!
 //! - **Grants** have no branch. They are state attached to an object, not
 //!   objects with identities of their own.
 //! - **`public`** is never reported. Every database has it from initdb onward,
 //!   so no schema file creates it, and attributing it to one would make the
 //!   first file that touches the database appear to own it.
-//! - **Materialized views** are reported by neither the snapshot nor the
-//!   catalog. An identity no fetcher can yield would be attributed to a file and
-//!   then never found in the catalog it is diffed against.
 
 use super::exclusion::sql;
 use crate::catalog::id::DbObjectId;
@@ -276,6 +273,20 @@ fn branches() -> Vec<Branch> {
         .schema("n.nspname")
         .name("c.relname")
         .filter("c.relkind = 'v'")
+        .filter(sql::not_a_system_namespace("n.nspname"))
+        .filter(sql::not_extension_owned("pg_class", "c.oid")),
+        Branch::new(
+            |at| DbObjectId::MaterializedView {
+                schema: at.schema,
+                name: at.name,
+            },
+            "pg_class c\n     JOIN pg_namespace n ON c.relnamespace = n.oid",
+            "pg_class",
+            "c.oid",
+        )
+        .schema("n.nspname")
+        .name("c.relname")
+        .filter("c.relkind = 'm'")
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::not_extension_owned("pg_class", "c.oid")),
         // raw::sequence
