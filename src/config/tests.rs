@@ -43,6 +43,7 @@ fn test_config_input_merge() {
             roles_file: Some("roles.sql".to_string()),
         }),
         objects: Some(ObjectsInput {
+            allow_extra_partitions: None,
             include: None,
             exclude: Some(ObjectExcludeInput {
                 schemas: Some(vec!["temp_*".to_string()]),
@@ -110,6 +111,7 @@ fn test_config_builder_resolve() {
         }),
         directories: None, // Use defaults
         objects: Some(ObjectsInput {
+            allow_extra_partitions: None,
             include: None,
             exclude: Some(ObjectExcludeInput {
                 schemas: Some(vec!["pg_*".to_string()]),
@@ -165,6 +167,7 @@ async fn test_shadow_database_url_mode() {
 #[test]
 fn test_object_filter_schema_filtering() {
     let objects = Objects {
+        allow_extra_partitions: vec![],
         include: ObjectInclude {
             schemas: vec!["public".to_string(), "app".to_string()],
             tables: vec![],
@@ -193,6 +196,7 @@ fn test_object_filter_schema_filtering() {
 #[test]
 fn test_object_filter_table_filtering() {
     let objects = Objects {
+        allow_extra_partitions: vec![],
         include: ObjectInclude {
             schemas: vec!["public".to_string()],
             tables: vec!["users".to_string(), "posts".to_string()],
@@ -223,6 +227,7 @@ fn test_object_filter_table_filtering() {
 #[test]
 fn test_empty_include_patterns_means_include_all() {
     let objects = Objects {
+        allow_extra_partitions: vec![],
         include: ObjectInclude {
             schemas: vec![], // Empty means include all
             tables: vec![],

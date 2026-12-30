@@ -53,9 +53,10 @@ pub const BUILT_IN_EXTENSIONS: [&str; 1] = ["plpgsql"];
 /// match several is recorded under the first that matches: [`SystemSchema`] —
 /// nothing PostgreSQL owns is looked at further — then [`ExtensionOwned`], then
 /// whatever kind-specific reason the converter has ([`ConstraintBackingIndex`],
-/// [`InternalTrigger`], [`IdentityOwnedSequence`], [`BuiltInExtension`]). The
-/// order is what makes a reason stable to assert on: an extension's primary-key
-/// index is `ExtensionOwned`, never `ConstraintBackingIndex`.
+/// [`InternalTrigger`], [`IdentityOwnedSequence`], [`BuiltInExtension`],
+/// [`FromParent`], [`PartOfForeignKey`]). The order is what makes a reason
+/// stable to assert on: an extension's primary-key index is `ExtensionOwned`,
+/// never `ConstraintBackingIndex`.
 ///
 /// [`SystemSchema`]: ExclusionReason::SystemSchema
 /// [`ExtensionOwned`]: ExclusionReason::ExtensionOwned
@@ -63,6 +64,8 @@ pub const BUILT_IN_EXTENSIONS: [&str; 1] = ["plpgsql"];
 /// [`InternalTrigger`]: ExclusionReason::InternalTrigger
 /// [`IdentityOwnedSequence`]: ExclusionReason::IdentityOwnedSequence
 /// [`BuiltInExtension`]: ExclusionReason::BuiltInExtension
+/// [`FromParent`]: ExclusionReason::FromParent
+/// [`PartOfForeignKey`]: ExclusionReason::PartOfForeignKey
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExclusionReason {
     /// The object lives in a schema PostgreSQL owns (`pg_catalog`,
@@ -99,6 +102,13 @@ pub enum ExclusionReason {
     /// multirange type and the cast between the two. `CREATE TYPE` and
     /// `DROP TYPE` take care of them.
     PartOfType,
+    /// The constraint, index or trigger is on a partition because the
+    /// partitioned table has it, and is created, changed and dropped with that
+    /// one. Constraints and indexes are kept in [`Converted::from_parent`].
+    FromParent,
+    /// A foreign key that references a partitioned table has one of these for
+    /// each partition of it.
+    PartOfForeignKey,
 }
 
 impl ExclusionReason {
@@ -112,6 +122,8 @@ impl ExclusionReason {
             ExclusionReason::BuiltInExtension => "BuiltInExtension",
             ExclusionReason::IdentityOwnedSequence { .. } => "IdentityOwnedSequence",
             ExclusionReason::PartOfType => "PartOfType",
+            ExclusionReason::FromParent => "FromParent",
+            ExclusionReason::PartOfForeignKey => "PartOfForeignKey",
         }
     }
 }
@@ -169,6 +181,9 @@ impl Excluded {
 pub struct Converted<T> {
     pub objects: Vec<T>,
     pub excluded: Vec<Excluded>,
+    /// The rows excluded as [`ExclusionReason::FromParent`], for the partitions
+    /// they are on.
+    pub from_parent: Vec<T>,
     /// The addresses of the objects this kind's load indexed, which is where any
     /// OID-addressed state beyond comments is resolved from. A bare `convert`
     /// leaves it empty: the index exists only once identities do, which is a
@@ -181,6 +196,7 @@ impl<T> Converted<T> {
         Self {
             objects: Vec::new(),
             excluded: Vec::new(),
+            from_parent: Vec::new(),
             index: OidIndex::new(),
         }
     }
@@ -188,10 +204,11 @@ impl<T> Converted<T> {
     /// Replace the converted objects, keeping the exclusions and the index — for
     /// a `load` that maps its converter's output (dropping the OIDs it carried)
     /// without losing the accounting.
-    pub fn map<U>(self, f: impl FnMut(T) -> U) -> Converted<U> {
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Converted<U> {
         Converted {
-            objects: self.objects.into_iter().map(f).collect(),
+            objects: self.objects.into_iter().map(&mut f).collect(),
             excluded: self.excluded,
+            from_parent: self.from_parent.into_iter().map(f).collect(),
             index: self.index,
         }
     }
@@ -357,6 +374,25 @@ pub mod sql {
              AND dep.classid = '{class}'::regclass\n      \
              AND dep.refclassid = 'pg_type'::regclass\n      \
              AND dep.deptype = 'i'\n)"
+        )
+    }
+
+    /// The constraint on a partition isn't one its parent has.
+    ///
+    /// Mirrors [`super::ExclusionReason::FromParent`] for constraints.
+    pub fn not_a_constraint_from_parent(constraint: &str, relation: &str) -> String {
+        format!("NOT ({relation}.relispartition AND {constraint}.coninhcount > 0)")
+    }
+
+    /// The foreign key isn't the part of another one, on the same table, that is
+    /// for one partition of the referenced table.
+    ///
+    /// Mirrors [`super::ExclusionReason::PartOfForeignKey`].
+    pub fn not_part_of_a_foreign_key(constraint: &str) -> String {
+        format!(
+            "NOT EXISTS (\n    SELECT 1 FROM pg_constraint whole\n    \
+             WHERE whole.oid = {constraint}.conparentid\n      \
+             AND whole.conrelid = {constraint}.conrelid\n)"
         )
     }
 

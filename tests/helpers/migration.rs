@@ -5,9 +5,10 @@ use pgmt::catalog::Catalog;
 use pgmt::catalog::settings::Settings;
 use pgmt::db::plan_executor::{execute_sections, render_sections};
 use pgmt::diff::operations::{MigrationStep, SqlRenderer};
-use pgmt::diff::plan;
+use pgmt::diff::{PlannedStep, plan};
 use pgmt::modules::sectionize_unmoduled;
 use pgmt::schema_ops::settle;
+use std::collections::BTreeSet;
 
 /// Assert that a database the plan was applied to needs no further migration:
 /// planning from its catalog to the desired one yields no steps. pgmt emits
@@ -224,9 +225,16 @@ impl MigrationTestHelper {
         );
         let wanted = Settings::load(target_db.pool()).await?;
         let applied = Settings::load(initial_db.pool()).await?;
-        assert_eq!(wanted.lost_in(&applied), [], "the migration left this out");
+        // It only means something for a CHECK, which the catalogs compare. A key
+        // that a table got as a partition differs in it once detached.
+        let lost = |from: &Settings, to: &Settings| -> Vec<_> {
+            let mut lost = from.lost_in(to);
+            lost.retain(|lost| lost.setting != "pg_constraint.connoinherit");
+            lost
+        };
+        assert_eq!(lost(&wanted, &applied), [], "the migration left this out");
         assert_eq!(
-            applied.lost_in(&wanted),
+            lost(&applied, &wanted),
             [],
             "the migration left this behind"
         );
@@ -309,4 +317,20 @@ impl MigrationTestHelper {
 
         result
     }
+}
+
+/// The steps in the order furthest from the planned one that their dependencies
+/// allow. It works unless one is missing, which the planned order can hide by
+/// being right anyway.
+pub fn reordered(planned: &[PlannedStep]) -> Vec<&MigrationStep> {
+    let mut left: BTreeSet<usize> = (0..planned.len()).collect();
+    let mut steps = Vec::new();
+    while let Some(next) = left.iter().rev().copied().find(|&i| {
+        let mut dependencies = planned[i].deps.iter();
+        dependencies.all(|dependency| !left.contains(dependency))
+    }) {
+        left.remove(&next);
+        steps.push(&planned[next].step);
+    }
+    steps
 }

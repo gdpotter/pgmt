@@ -99,8 +99,8 @@ See [Repairing Tracking State](/docs/guides/production-operations#repairing-trac
 ## Unsupported Objects
 
 **"pgmt doesn't support some objects that others need":** your schema files
-create something pgmt can't manage yet, such as a partitioned table, and
-another object needs it. Exclude both under `objects.exclude` and manage them
+create something pgmt can't manage yet, such as a foreign table, and another
+object needs it. Exclude both under `objects.exclude` and manage them
 yourself. If nothing needs the object, pgmt only warns. See
 [Objects pgmt Doesn't Support](/docs/reference/supported-features#objects-pgmt-doesnt-support).
 

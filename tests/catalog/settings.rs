@@ -47,7 +47,7 @@ async fn test_lost_settings_are_named_with_what_has_them() -> Result<()> {
         "ALTER TABLE doc ALTER COLUMN body SET STATISTICS 500",
         "ALTER TABLE doc ALTER COLUMN body SET (n_distinct = 5)",
         "CREATE AGGREGATE biggest(int) (SFUNC = int4larger, STYPE = int, SORTOP = >)",
-        "CREATE TABLE unsupported (id int) PARTITION BY RANGE (id)",
+        "CREATE STATISTICS unsupported ON id, body FROM doc",
     ]);
     let mut kept = schema.to_vec();
     kept.extend([

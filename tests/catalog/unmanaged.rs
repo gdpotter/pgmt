@@ -48,7 +48,10 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
         "CREATE TABLE events_2026 PARTITION OF events
            FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
         "CREATE UNIQUE INDEX events_id ON events (id, at)",
-        "CREATE VIEW recent AS SELECT at FROM events",
+        "ALTER TABLE events ADD CHECK (id > 0), ADD PRIMARY KEY (id, at)",
+        "CREATE TABLE refs (id int, at date, FOREIGN KEY (id, at) REFERENCES events)",
+        "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+        "CREATE TRIGGER t BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION f()",
         "CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'",
         "CREATE EVENT TRIGGER audit ON ddl_command_end EXECUTE FUNCTION on_ddl()",
         "CREATE STATISTICS plain_stats ON id, n FROM plain",
@@ -63,6 +66,7 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
         "CREATE FOREIGN DATA WRAPPER wrapper",
         "CREATE SERVER remote FOREIGN DATA WRAPPER wrapper",
         "CREATE FOREIGN TABLE far (id int) SERVER remote",
+        "CREATE VIEW near AS SELECT id FROM far",
         "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC",
     ])
     .await?;
@@ -72,14 +76,13 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
             "default acl for role postgres on tables",
             "default value for public.plain_view.n",
             "event trigger audit",
-            "foreign table public.far",
+            "foreign table public.far (needed by view public.near)",
             "foreign-data wrapper wrapper",
             "operator family public.int_ops USING btree (needed by index public.plain_n)",
             "publication feed",
             "rule keep on public.plain",
             "server remote",
             "statistics object public.plain_stats",
-            "table public.events (needed by table public.events_2026, view public.recent, index public.events_id)",
             "text search configuration public.words (needed by table public.doc)",
         ]
     );
@@ -90,7 +93,9 @@ async fn test_unsupported_objects_are_named_with_what_needs_them() -> Result<()>
 async fn test_a_quoted_schema_can_be_excluded() -> Result<()> {
     with_test_db(async |db| {
         db.execute("CREATE SCHEMA \"MixedCase\"").await;
-        db.execute("CREATE TABLE \"MixedCase\".daily (a int) PARTITION BY RANGE (a)")
+        db.execute("CREATE TABLE \"MixedCase\".daily (a int, b int)")
+            .await;
+        db.execute("CREATE STATISTICS \"MixedCase\".both ON a, b FROM \"MixedCase\".daily")
             .await;
         let mut objects = Objects::default();
         objects.exclude.schemas.push("MixedCase".to_string());

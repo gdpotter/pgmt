@@ -95,6 +95,8 @@ const AWKWARD_NAMES: &[&str] = &[
         "User.Id" integer CONSTRAINT "F.k" REFERENCES "My.App"."Us.ers" ("I.d") ON DELETE CASCADE,
         CONSTRAINT "Ex.cl" EXCLUDE USING btree ("User.Id" WITH =)
     )"#,
+    r#"CREATE TABLE "My.App"."Vis.its" ("Da.y" date PRIMARY KEY, "No.te" text) PARTITION BY RANGE ("Da.y")"#,
+    r#"CREATE TABLE "My.App"."Vis.its 2026" PARTITION OF "My.App"."Vis.its" FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"#,
     r#"CREATE INDEX "I.dx" ON "My.App"."Us.ers" ("Sta.te" DESC, lower("user")) INCLUDE ("I.d") WHERE "I.d" > 5"#,
     r#"CREATE VIEW "My.App"."Vi.ew" AS SELECT "I.d", "user" AS "order" FROM "My.App"."Us.ers""#,
     r#"CREATE MATERIALIZED VIEW "My.App"."Mat.view" AS SELECT "I.d", "user" AS "order" FROM "My.App"."Us.ers""#,

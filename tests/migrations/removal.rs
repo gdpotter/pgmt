@@ -5,23 +5,27 @@
 
 use crate::helpers::every_reference;
 use crate::helpers::harness::{TestDatabase, with_test_db};
-use crate::helpers::migration::definitions;
+use crate::helpers::migration::{definitions, reordered};
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream};
 use pgmt::catalog::Catalog;
 use pgmt::catalog::target::AttrTarget;
 use pgmt::db::plan_executor::{execute_sections, render_sections};
-use pgmt::diff::operations::{MigrationStep, OperationKind, SqlRenderer};
-use pgmt::diff::{PlannedStep, plan, plan_annotated};
+use pgmt::diff::operations::{OperationKind, SqlRenderer};
+use pgmt::diff::{plan, plan_annotated};
 use pgmt::modules::sectionize_unmoduled;
 use sqlx::{Connection, PgConnection};
 use std::collections::BTreeSet;
 
-/// Every object, column of a table and attribute of a composite type.
+/// Every object, column of a table and attribute of a composite type. PostgreSQL
+/// doesn't drop a column of a partition or in a partition key.
 fn removable(catalog: &Catalog) -> Vec<AttrTarget> {
     let objects = catalog.objects().into_iter().map(|o| o.id().into());
-    let columns = catalog.tables.iter().flat_map(|table| {
-        let columns = table.columns.iter();
+    let tables = catalog.tables.iter();
+    let tables = tables.filter(|table| table.settings.partition_of.is_none());
+    let columns = tables.flat_map(|table| {
+        let key = table.settings.partition_key.as_deref().unwrap_or_default();
+        let columns = table.columns.iter().filter(|c| !key.contains(&c.name));
         columns.map(|column| AttrTarget::column(table.id(), &column.name))
     });
     let attributes = catalog.types.iter().flat_map(|ty| {
@@ -42,22 +46,6 @@ fn drop_cascade(target: &AttrTarget, catalog: &Catalog) -> Result<String> {
     let rendered = step.context("nothing drops it")?.to_sql();
     let drop = rendered[0].sql.trim_end_matches(';');
     Ok(format!("{drop} CASCADE"))
-}
-
-/// The steps in the order furthest from the planned one that their dependencies
-/// allow. It works unless one is missing, which the planned order can hide by
-/// being right anyway.
-fn reordered(planned: &[PlannedStep]) -> Vec<&MigrationStep> {
-    let mut left: BTreeSet<usize> = (0..planned.len()).collect();
-    let mut steps = Vec::new();
-    while let Some(next) = left.iter().rev().copied().find(|&i| {
-        let mut dependencies = planned[i].deps.iter();
-        dependencies.all(|dependency| !left.contains(dependency))
-    }) {
-        left.remove(&next);
-        steps.push(&planned[next].step);
-    }
-    steps
 }
 
 /// Migrate a copy of `db`, which `old` is the catalog of, to what a cascading

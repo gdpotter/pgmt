@@ -84,6 +84,15 @@ pub struct Index {
 }
 
 impl Index {
+    /// The table it is on. One on a materialized view isn't on a table, and
+    /// nothing has this identity.
+    pub fn table(&self) -> DbObjectId {
+        DbObjectId::Table {
+            schema: self.table_schema.clone(),
+            name: self.table_name.clone(),
+        }
+    }
+
     pub fn id(&self) -> DbObjectId {
         DbObjectId::Index {
             schema: self.schema.clone(),

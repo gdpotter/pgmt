@@ -30,6 +30,7 @@ mod config_integration_tests {
             }),
             directories: None,
             objects: Some(ObjectsInput {
+                allow_extra_partitions: None,
                 include: None,
                 exclude: Some(ObjectExcludeInput {
                     schemas: Some(vec!["temp_*".to_string()]),
@@ -171,6 +172,7 @@ mod config_integration_tests {
             }),
             directories: None,
             objects: Some(ObjectsInput {
+                allow_extra_partitions: None,
                 include: None,
                 exclude: Some(ObjectExcludeInput {
                     schemas: Some(vec!["pg_*".to_string(), "information_schema".to_string()]),
@@ -249,6 +251,7 @@ mod config_integration_tests {
             }),
             directories: None, // Should use all defaults
             objects: Some(ObjectsInput {
+                allow_extra_partitions: None,
                 include: None,
                 exclude: Some(ObjectExcludeInput {
                     schemas: Some(vec!["custom_*".to_string()]),

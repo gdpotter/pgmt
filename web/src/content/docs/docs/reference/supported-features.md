@@ -21,7 +21,7 @@ Requires PostgreSQL 13 or later.
 | Tables                 | ✅     | Columns, defaults, identity columns and their sequence options, type changes, RLS settings, `UNLOGGED`, storage parameters                                                                 |
 | Views                  | ✅     | Including `security_barrier` / `security_invoker` and `WITH CHECK OPTION`                                                                                                                  |
 | Materialized views     | ✅     | Indexes, storage parameters, `WITH NO DATA`; a changed query recreates the view and what uses it. See [below](#materialized-views)                                                         |
-| Partitioned tables     | ❌     | Planned                                                                                                                                                                                    |
+| Partitioned tables     | ✅     | `RANGE`, `LIST`, and `HASH`, with partitions of partitions; new bounds keep the rows. How a table is partitioned can't be changed. See [below](#partitioned-tables)                        |
 | Enum types             | ✅     | Adding values only — PostgreSQL can't reorder or remove enum values                                                                                                                        |
 | Composite types        | 🚧     | Adding and dropping attributes. Changing an attribute's type or the order recreates the type, which PostgreSQL refuses while a table column uses it                                        |
 | Domains                | 🚧     | Create/drop; some `ALTER DOMAIN` constraint operations missing                                                                                                                             |
@@ -85,6 +85,45 @@ it leaves it empty, so refresh it after that.
 Refreshing it after that is up to you: PostgreSQL doesn't record when a
 materialized view was last refreshed, so pgmt can't tell whether it is out of date.
 
+## Partitioned Tables
+
+Write a partition in your schema files like any other table, with `CREATE TABLE
+... PARTITION OF`. It can have indexes, constraints, triggers, and defaults of
+its own. What it gets from the partitioned table is changed there, and pgmt
+leaves that to PostgreSQL.
+
+- **New bounds** detach the partition and attach it again, which keeps its rows.
+  PostgreSQL checks them against the new bounds, and the migration fails if one
+  doesn't fit. A table can also become a partition, or stop being one.
+- **A new partition key**, or partitioning an existing table, stops with an
+  error. PostgreSQL can't change that, and recreating the table would lose its
+  rows, so you copy them in a migration that you write.
+- **Removing a partition** from your schema files drops it with its rows. The
+  migration marks that as destructive.
+- **Indexes** on a partitioned table are created on all of its partitions while
+  writes to them wait. PostgreSQL can't do that `CONCURRENTLY`. To avoid the
+  wait, edit the migration to create the index `ON ONLY` the partitioned table,
+  create one on each partition with `CONCURRENTLY`, and attach those to the
+  first with `ALTER INDEX`. Each `CONCURRENTLY` needs a
+  [non-transactional section](/docs/guides/multi-section-migrations).
+
+### Partitions That Something Else Creates
+
+pgmt manages every partition by default, so `pgmt migrate diff` reports one that
+isn't in your schema files. If a job creates them in production, as `pg_partman`
+does, list the partitioned tables:
+
+```yaml
+objects:
+  allow_extra_partitions: ['events', 'metrics_*'] # or ['*']
+```
+
+pgmt then leaves alone the partitions of these tables that a database has and
+your schema files don't. Partitions in your schema files are still created and
+changed. Taking one out of them still adds a `DROP TABLE` to the next migration,
+but `pgmt apply` no longer drops it from your dev database, where it can't tell
+that partition from one the job created.
+
 ## Objects pgmt Doesn't Support
 
 If your schema files create an object pgmt doesn't support, pgmt names it:
@@ -92,8 +131,8 @@ If your schema files create an object pgmt doesn't support, pgmt names it:
 - It **warns** when nothing else depends on the object, such as an event trigger
   or a publication. Everything else is applied, and you create that object
   yourself.
-- It **stops** when an object pgmt manages needs it, such as a partition of a
-  partitioned table, or a view on a foreign table.
+- It **stops** when an object pgmt manages needs it, such as a view on a
+  foreign table.
 
 To manage these yourself, exclude their tables or schemas, and those of the
 objects that need them, under

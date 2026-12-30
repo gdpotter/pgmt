@@ -639,6 +639,7 @@ async fn test_grants_filtered_by_excluded_schema() {
         // Create filter that excludes the schema
         let filter = ObjectFilter::new(
             &Objects {
+                allow_extra_partitions: vec![],
                 include: ObjectInclude {
                     schemas: vec![],
                     tables: vec![],
@@ -1036,7 +1037,7 @@ async fn test_recreated_function_reapplies_grant_and_public_revoke() -> Result<(
     Ok(())
 }
 
-/// A relation kind the catalog does not model, a partitioned table, carries no
+/// A relation kind the catalog does not model, a foreign table, carries no
 /// grants either, and a target that holds privileges on one is left alone rather
 /// than being revoked from.
 ///
@@ -1048,7 +1049,10 @@ async fn test_recreated_function_reapplies_grant_and_public_revoke() -> Result<(
 async fn test_grants_on_unmodelled_relation_kinds_produce_no_steps() {
     with_test_db(async |db| {
         db.execute("CREATE SCHEMA unmodelled").await;
-        db.execute("CREATE TABLE unmodelled.events (id INT, at DATE) PARTITION BY RANGE (at)")
+        db.execute("CREATE FOREIGN DATA WRAPPER wrapper").await;
+        db.execute("CREATE SERVER remote FOREIGN DATA WRAPPER wrapper")
+            .await;
+        db.execute("CREATE FOREIGN TABLE unmodelled.events (id INT, at DATE) SERVER remote")
             .await;
         db.execute("GRANT SELECT ON unmodelled.events TO test_app_user")
             .await;

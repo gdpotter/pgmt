@@ -313,6 +313,33 @@ pub async fn desired_and_target(
 }
 
 /// [`desired_and_target`] with a live database as the target.
+pub async fn desired_and_live(
+    config: &Config,
+    root_dir: &Path,
+    shadow: &crate::config::ShadowDatabase,
+    load_live: impl Future<Output = Result<Catalog>>,
+) -> Result<Comparison> {
+    let (desired, live) =
+        tokio::try_join!(build_desired_state(config, root_dir, shadow), load_live)?;
+    let target = settle_live(config, root_dir, shadow, live, &desired).await?;
+    Ok(Comparison { desired, target })
+}
+
+/// [`settle_target`] for a live database, which can have partitions that the
+/// schema files don't if the config allows it.
+pub async fn settle_live(
+    config: &Config,
+    root_dir: &Path,
+    shadow: &crate::config::ShadowDatabase,
+    live: Catalog,
+    desired: &DesiredState,
+) -> Result<Catalog> {
+    let filter = ObjectFilter::from_config(config);
+    let live = filter.without_extra_partitions(live, &desired.catalog);
+    settle_target(config, root_dir, shadow, live, desired).await
+}
+
+/// [`desired_and_live`] with the database at a URL.
 pub async fn desired_and_database(
     config: &Config,
     root_dir: &Path,
@@ -321,7 +348,7 @@ pub async fn desired_and_database(
     label: &str,
 ) -> Result<Comparison> {
     let filter = crate::config::ObjectFilter::from_config(config);
-    desired_and_target(config, root_dir, shadow, async {
+    desired_and_live(config, root_dir, shadow, async {
         let pool = crate::db::connection::connect_to_database(url, label).await?;
         Catalog::load_managed(&pool, &filter).await
     })

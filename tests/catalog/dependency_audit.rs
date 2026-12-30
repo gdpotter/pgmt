@@ -57,7 +57,8 @@ const NOT_NEEDED: &[Known] = &[
 /// audit.
 ///
 /// Left out are the parts PostgreSQL adds by itself: TOAST tables, a foreign
-/// key's internal triggers, and the members of an operator family.
+/// key's internal triggers, the members of an operator family, and what a
+/// partition has because its parent does.
 const PG_DEPEND_EDGES: &str = r#"
 WITH ns AS (
     SELECT oid, nspname FROM pg_namespace
@@ -155,6 +156,16 @@ raw_id (classid, objid, id) AS (
     UNION ALL SELECT 'pg_policy'::regclass, p.oid, format('policy %s.%s.%s', n.nspname, r.relname, p.polname)
         FROM pg_policy p JOIN pg_class r ON r.oid = p.polrelid JOIN ns n ON n.oid = r.relnamespace
 ),
+-- What a partition has from its parent, and what a foreign key has for each
+-- partition of the table it references.
+from_parent (classid, objid) AS (
+    SELECT 'pg_class'::regclass::oid, oid FROM pg_class
+     WHERE relkind IN ('i', 'I') AND relispartition
+    UNION ALL SELECT 'pg_constraint'::regclass, oid FROM pg_constraint
+     WHERE conrelid <> 0 AND (conparentid <> 0
+            OR coninhcount > 0 AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = conrelid AND c.relispartition))
+    UNION ALL SELECT 'pg_trigger'::regclass, oid FROM pg_trigger WHERE tgparentid <> 0
+),
 marked_member AS (
     SELECT d.classid, d.objid, format('extension %s', e.extname) AS id
       FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
@@ -193,6 +204,7 @@ WHERE d.objid >= 16384 AND d.deptype <> 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_type t
                    WHERE d.classid = 'pg_type'::regclass AND t.oid = d.objid
                      AND t.typnamespace = 'pg_toast'::regnamespace)
+  AND NOT EXISTS (SELECT 1 FROM from_parent f WHERE f.classid = d.classid AND f.objid = d.objid)
   AND NOT EXISTS (SELECT 1 FROM member sm WHERE sm.classid = d.classid AND sm.objid = d.objid)
 "#;
 

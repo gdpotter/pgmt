@@ -58,6 +58,7 @@ async fn test_baseline_validation_ignores_excluded_substrate() -> Result<()> {
 
         let config = Config {
             objects: Objects {
+                allow_extra_partitions: vec![],
                 include: ObjectInclude::default(),
                 exclude: ObjectExclude {
                     schemas: vec!["topology".to_string()],

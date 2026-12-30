@@ -50,6 +50,7 @@ pub mod modules_crossing;
 pub mod modules_deploy;
 pub mod modules_generation;
 pub mod nontransactional_sections;
+pub mod partitions;
 pub mod roles_file;
 pub mod section_checksums;
 pub mod section_retries;

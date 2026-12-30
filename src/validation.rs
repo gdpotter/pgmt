@@ -241,6 +241,10 @@ pub fn validate_column_order(
             .collect();
 
     for new_table in &new_catalog.tables {
+        // A partition gets its columns from its parent.
+        if new_table.settings.partition_of.is_some() {
+            continue;
+        }
         // Skip new tables (they don't have existing columns to validate against)
         let Some(old_table) = old_tables.get(&(new_table.schema.as_str(), new_table.name.as_str()))
         else {
@@ -299,6 +303,9 @@ pub fn find_column_order_mismatches(
             .collect();
 
     for expected_table in &expected_catalog.tables {
+        if expected_table.settings.partition_of.is_some() {
+            continue;
+        }
         let Some(actual_table) =
             actual_tables.get(&(expected_table.schema.as_str(), expected_table.name.as_str()))
         else {

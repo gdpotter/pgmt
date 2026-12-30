@@ -252,7 +252,15 @@ pub fn resolve_objects_input(obj_input: Option<&ObjectsInput>, defaults: &Object
         })
         .unwrap_or_else(|| defaults.exclude.clone());
 
-    Objects { include, exclude }
+    let allow_extra_partitions = obj_input
+        .and_then(|o| o.allow_extra_partitions.clone())
+        .unwrap_or_else(|| defaults.allow_extra_partitions.clone());
+
+    Objects {
+        include,
+        exclude,
+        allow_extra_partitions,
+    }
 }
 
 /// Module names must fit the grammar `[a-z][a-z0-9_]*`. This keeps names

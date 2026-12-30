@@ -21,6 +21,8 @@ pub const SCHEMA: &[&str] = &[
         CONSTRAINT users_nickname_unique UNIQUE (nickname)
     )"#,
     "CREATE INDEX users_state_idx ON app.users (state)",
+    "CREATE TABLE app.visits (day date PRIMARY KEY, note text) PARTITION BY RANGE (day)",
+    "CREATE TABLE app.visits_2026 PARTITION OF app.visits FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
     "CREATE VIEW app.active_users AS SELECT id, email FROM app.users WHERE state = 'active'",
     "CREATE MATERIALIZED VIEW app.states AS SELECT state, count(*) AS users FROM app.users GROUP BY state",
     r#"CREATE FUNCTION app.touch() RETURNS trigger AS $$
@@ -67,6 +69,10 @@ pub fn assert_present(catalog: &Catalog) {
     for (kind, absent) in [
         ("schemas", schemas.is_empty()),
         ("tables", tables.is_empty()),
+        (
+            "partitions",
+            !tables.iter().any(|t| t.settings.partition_of.is_some()),
+        ),
         ("views", !views.iter().any(|v| !v.is_materialized())),
         (
             "materialized views",

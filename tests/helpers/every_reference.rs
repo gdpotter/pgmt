@@ -116,6 +116,35 @@ pub fn parts(pg_version: u32) -> Vec<Vec<String>> {
             "CREATE UNIQUE INDEX v_id ON in_materialized.v (id) WHERE other > 0".into(),
         ]
     });
+    place("in_partition_key", false, false, &|e| {
+        vec![
+            format!(
+                "CREATE TABLE in_partition_key.p (id integer) PARTITION BY LIST ((id > 0 OR {e}))"
+            ),
+            "CREATE TABLE in_partition_key.p_1 PARTITION OF in_partition_key.p FOR VALUES IN (true)"
+                .into(),
+        ]
+    });
+    place("in_partition", true, false, &|e| {
+        vec![
+            format!(
+                "CREATE TABLE in_partition.p (id integer PRIMARY KEY, other integer,
+                    x boolean DEFAULT {e}, CONSTRAINT chk CHECK (other > 0)) PARTITION BY LIST (id)"
+            ),
+            "CREATE INDEX p_other ON in_partition.p (other)".into(),
+            "CREATE TABLE in_partition.p_1 PARTITION OF in_partition.p FOR VALUES IN (1)".into(),
+            format!("ALTER TABLE in_partition.p_1 ADD CONSTRAINT own CHECK {e}"),
+            "CREATE INDEX p_1_x ON in_partition.p_1 (x)".into(),
+            "CREATE TABLE in_partition.r (
+                whole integer REFERENCES in_partition.p,
+                one integer REFERENCES in_partition.p_1)"
+                .into(),
+            "CREATE VIEW in_partition.grouped AS SELECT id, other FROM in_partition.p_1 GROUP BY id"
+                .into(),
+            "CREATE FUNCTION in_partition.fire() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'".into(),
+            "CREATE TRIGGER trg BEFORE INSERT ON in_partition.p FOR EACH ROW EXECUTE FUNCTION in_partition.fire()".into(),
+        ]
+    });
     place("in_domain_default", true, false, &|e| {
         vec![format!(
             "CREATE DOMAIN in_domain_default.d AS boolean DEFAULT {e}"

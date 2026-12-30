@@ -257,7 +257,7 @@ fn branches() -> Vec<Branch> {
         )
         .schema("n.nspname")
         .name("c.relname")
-        .filter("c.relkind = 'r'")
+        .filter("c.relkind IN ('r', 'p')")
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::not_extension_owned("pg_class", "c.oid")),
         // raw::view
@@ -330,7 +330,8 @@ fn branches() -> Vec<Branch> {
         .filter(sql::not_a_system_namespace("tn.nspname"))
         .filter(sql::not_extension_owned("pg_class", "i.oid"))
         .filter(sql::parent_relation_not_extension_owned("t.oid"))
-        .filter(sql::not_a_constraint_backing_index("i.oid")),
+        .filter(sql::not_a_constraint_backing_index("i.oid"))
+        .filter("NOT i.relispartition"),
         // raw::function, whose converter calls everything that is not a
         // procedure a function — a window function included.
         Branch::new(
@@ -455,8 +456,10 @@ fn branches() -> Vec<Branch> {
         .schema("n.nspname")
         .name("co.conname")
         .table("cl.relname")
-        .filter("cl.relkind = 'r'")
+        .filter("cl.relkind IN ('r', 'p')")
         .filter("co.contype IN ('p', 'u', 'f', 'c', 'x')")
+        .filter(sql::not_a_constraint_from_parent("co", "cl"))
+        .filter(sql::not_part_of_a_foreign_key("co"))
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::parent_relation_not_extension_owned("cl.oid")),
         // raw::trigger
@@ -475,8 +478,9 @@ fn branches() -> Vec<Branch> {
         .schema("n.nspname")
         .name("tg.tgname")
         .table("c.relname")
-        .filter("c.relkind IN ('r', 'v', 'm')")
+        .filter("c.relkind IN ('r', 'p', 'v', 'm')")
         .filter("NOT tg.tgisinternal")
+        .filter("tg.tgparentid = 0")
         .filter(sql::not_a_system_namespace("n.nspname"))
         .filter(sql::parent_relation_not_extension_owned("c.oid")),
         // raw::policy

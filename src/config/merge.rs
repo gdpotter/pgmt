@@ -114,6 +114,7 @@ impl ObjectsInput {
         ObjectsInput {
             include: other.include.or(self.include),
             exclude: other.exclude.or(self.exclude),
+            allow_extra_partitions: other.allow_extra_partitions.or(self.allow_extra_partitions),
         }
     }
 }

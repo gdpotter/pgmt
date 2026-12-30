@@ -32,9 +32,15 @@ const EDGE_CASES: &[&str] = &[
     // A partitioned table and its partition: their row types are the relations'
     // own, so neither side may report them as composite types.
     r#"CREATE TABLE app.events (
-        id integer,
-        occurred_on date NOT NULL
+        id integer CHECK (id > 0),
+        occurred_on date NOT NULL,
+        PRIMARY KEY (id, occurred_on)
     ) PARTITION BY RANGE (occurred_on)"#,
+    "CREATE INDEX events_day ON app.events (occurred_on)",
+    "CREATE TABLE app.event_notes (id integer, day date,
+        FOREIGN KEY (id, day) REFERENCES app.events)",
+    "CREATE FUNCTION app.on_event() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+    "CREATE TRIGGER on_event BEFORE INSERT ON app.events FOR EACH ROW EXECUTE FUNCTION app.on_event()",
     "CREATE TABLE app.events_2024 PARTITION OF app.events \
      FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
     // Both sequence shapes: an identity column's sequence is internal to the

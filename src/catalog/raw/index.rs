@@ -9,7 +9,7 @@
 use anyhow::{Context, Result, anyhow};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::info;
 
 use super::dedup_preserving_order;
@@ -47,6 +47,8 @@ pub struct RawIndex {
     /// Name of the primary-key, unique or exclusion constraint this index
     /// implements, if any.
     pub backing_constraint: Option<String>,
+    /// It is on a partition because its parent has it.
+    pub is_from_parent: bool,
 }
 
 /// One key or INCLUDE column of an index, as `pg_get_indexdef` renders it.
@@ -108,12 +110,19 @@ pub async fn load_with_exclusions(
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known. An
     // index's comment is addressed under `pg_class`, like any relation's.
+    // What a partition has from its parent is part of the partition.
     let index = OidIndex::from_pairs(
         Class::PgClass,
         converted
             .objects
             .iter()
-            .map(|(oid, entry)| (*oid, entry.id())),
+            .map(|(oid, entry)| (*oid, entry.id()))
+            .chain(
+                converted
+                    .from_parent
+                    .iter()
+                    .map(|(oid, entry)| (*oid, entry.table())),
+            ),
     )?;
     let comments = index.object_comments(&shared.descriptions, Class::PgClass);
     for (_, entry) in &mut converted.objects {
@@ -137,6 +146,7 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
     // The indexes that survive filtering, by OID, so every column row
     // can be routed to its index (or dropped with it).
     let mut kept: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut from_parent: BTreeSet<u32> = BTreeSet::new();
     let mut converted: Converted<(Oid, Index)> = Converted::new();
 
     for row in &raw.indexes {
@@ -189,6 +199,17 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
                 },
             ));
             continue;
+        }
+
+        if row.is_from_parent {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "index",
+                schema,
+                &row.name,
+                ExclusionReason::FromParent,
+            ));
+            from_parent.insert(row.oid.0);
         }
 
         kept.insert(row.oid.0, converted.objects.len());
@@ -253,6 +274,10 @@ pub fn convert(raw: &RawIndexes, shared: &SharedCatalog) -> Result<Converted<(Oi
     converted
         .objects
         .sort_by(|(_, a), (_, b)| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
+    (converted.from_parent, converted.objects) = converted
+        .objects
+        .into_iter()
+        .partition(|(oid, _)| from_parent.contains(&oid.0));
 
     Ok(converted)
 }
@@ -337,7 +362,8 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
             pg_catalog.pg_get_expr(idx.indpred, idx.indrelid) AS "predicate?",
             ts.spcname AS "tablespace?",
             i.reloptions AS "reloptions?",
-            bc.conname AS "backing_constraint?"
+            bc.conname AS "backing_constraint?",
+            i.relispartition AS "is_from_parent!"
         FROM pg_index idx
         JOIN pg_class i ON idx.indexrelid = i.oid
         JOIN pg_class t ON idx.indrelid = t.oid
@@ -374,6 +400,7 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
             tablespace: row.tablespace,
             reloptions: row.reloptions,
             backing_constraint: row.backing_constraint,
+            is_from_parent: row.is_from_parent,
         })
         .collect())
 }

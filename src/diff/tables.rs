@@ -1,7 +1,39 @@
+use crate::catalog::Catalog;
 use crate::catalog::table::{Table, TableSettings};
+use crate::diff::diff_list;
 use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
-use crate::diff::{columns, diff_list};
+use crate::diff::partitions::{Followed, diff_columns};
 use std::collections::BTreeMap;
+
+/// Diff every table. What happens to a partition with its parent is left out.
+pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
+    let followed = Followed::new(old, new);
+    diff_list(&old.tables, &new.tables, Table::id, |old, new| {
+        let before = new.and_then(|new| followed.columns_before(new));
+        match (old, new, before) {
+            (Some(old), Some(new), Some(columns)) => {
+                let old = Table {
+                    columns,
+                    ..old.clone()
+                };
+                diff(Some(&old), Some(new))
+            }
+            (None, Some(new), Some(columns)) => {
+                let mut steps = diff(None, Some(new));
+                let actions = diff_columns(&columns, &new.columns);
+                if !actions.is_empty() {
+                    steps.push(MigrationStep::Table(TableOperation::Alter {
+                        schema: new.schema.clone(),
+                        name: new.name.clone(),
+                        actions,
+                    }));
+                }
+                steps
+            }
+            _ => diff(old, new),
+        }
+    })
+}
 
 pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
     match (old, new) {
@@ -39,7 +71,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
             })]
         }
         (Some(o), Some(n)) => {
-            let mut actions = diff_list(&o.columns, &n.columns, |c| c.name.clone(), columns::diff);
+            let mut actions = diff_columns(&o.columns, &n.columns);
 
             if o.rls_enabled != n.rls_enabled {
                 if n.rls_enabled {
@@ -79,6 +111,10 @@ fn diff_settings(old: &TableSettings, new: &TableSettings) -> Vec<ColumnAction> 
     let TableSettings {
         unlogged,
         storage_parameters,
+        // A plan that changes it is refused.
+        partition_key: _,
+        // Its steps go around the rest of the plan.
+        partition_of: _,
     } = new;
     let mut actions = Vec::new();
     if old.unlogged != *unlogged {

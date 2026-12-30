@@ -12,7 +12,7 @@ use crate::db::connection::connect_to_database;
 use crate::db::plan_executor::{RenderedSection, execute_sections, render_sections};
 use crate::diff::plan;
 use crate::modules::sectionize_unmoduled;
-use crate::schema_ops::{DesiredState, desired_and_target, settle_target};
+use crate::schema_ops::{DesiredState, desired_and_live, settle_live};
 use anyhow::{Context, Result};
 use choose::{Choice, choose};
 use preview::{count, print_plan};
@@ -105,7 +105,7 @@ impl<'a> Apply<'a> {
             // The dev catalog does not depend on the shadow work, so it loads
             // while the schema files are applied.
             info!("Processing schema to shadow database and analyzing the dev database...");
-            let comparison = desired_and_target(
+            let comparison = desired_and_live(
                 self.config,
                 self.root_dir,
                 self.shadow,
@@ -161,7 +161,7 @@ impl<'a> Apply<'a> {
     /// files. Name whatever still differs.
     async fn warn_about_remaining(&self, desired: &DesiredState) -> Result<()> {
         let dev = self.load_dev_catalog().await?;
-        let dev = settle_target(self.config, self.root_dir, self.shadow, dev, desired).await?;
+        let dev = settle_live(self.config, self.root_dir, self.shadow, dev, desired).await?;
         for step in plan(&dev, &desired.catalog)? {
             warn!("Still differs after applying: {}", step.summary());
         }

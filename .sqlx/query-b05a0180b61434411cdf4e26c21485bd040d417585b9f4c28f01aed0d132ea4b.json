@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.tgname AS \"name!\",\n            c.oid AS \"table_oid!\",\n            c.relnamespace AS \"table_namespace!\",\n            c.relname AS \"table_name!\",\n            t.tgisinternal AS \"is_internal!\",\n            ft.relnamespace AS \"from_table_namespace?\",\n            ft.relname AS \"from_table_name?\",\n            p.pronamespace AS \"function_namespace!\",\n            p.proname AS \"function_name!\",\n            pg_catalog.pg_get_function_identity_arguments(p.oid) AS \"function_args!\",\n            pg_catalog.pg_get_triggerdef(t.oid) AS \"definition!\",\n            t.tgenabled::text AS \"tgenabled!\"\n        FROM pg_trigger t\n        JOIN pg_class c ON t.tgrelid = c.oid\n        JOIN pg_proc p ON t.tgfoid = p.oid\n        LEFT JOIN pg_class ft ON ft.oid = t.tgconstrrelid\n        WHERE c.relkind IN ('r', 'v', 'm')\n        ORDER BY t.oid\n        ",
+  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.tgname AS \"name!\",\n            c.oid AS \"table_oid!\",\n            c.relnamespace AS \"table_namespace!\",\n            c.relname AS \"table_name!\",\n            t.tgisinternal AS \"is_internal!\",\n            ft.relnamespace AS \"from_table_namespace?\",\n            ft.relname AS \"from_table_name?\",\n            p.pronamespace AS \"function_namespace!\",\n            p.proname AS \"function_name!\",\n            pg_catalog.pg_get_function_identity_arguments(p.oid) AS \"function_args!\",\n            pg_catalog.pg_get_triggerdef(t.oid) AS \"definition!\",\n            t.tgenabled::text AS \"tgenabled!\",\n            t.tgparentid <> 0 AS \"is_from_parent!\"\n        FROM pg_trigger t\n        JOIN pg_class c ON t.tgrelid = c.oid\n        JOIN pg_proc p ON t.tgfoid = p.oid\n        LEFT JOIN pg_class ft ON ft.oid = t.tgconstrrelid\n        WHERE c.relkind IN ('r', 'p', 'v', 'm')\n        ORDER BY t.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -130,6 +130,12 @@
         "name": "tgenabled!",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "is_from_parent!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -148,8 +154,9 @@
       false,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "3ffea99474b1beacdf6f1496fef7d6ac345781904dd6af2a42b40b6bcd149cc8"
+  "hash": "b05a0180b61434411cdf4e26c21485bd040d417585b9f4c28f01aed0d132ea4b"
 }

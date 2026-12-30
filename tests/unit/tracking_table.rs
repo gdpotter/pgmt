@@ -119,6 +119,7 @@ fn test_object_filter_migration_table_inclusion() {
 
     // Create restrictive objects config that would normally exclude "internal" schema
     let objects = Objects {
+        allow_extra_partitions: vec![],
         include: ObjectInclude {
             schemas: vec!["public".to_string()], // Only public schema
             tables: vec!["users".to_string()],   // Only users table

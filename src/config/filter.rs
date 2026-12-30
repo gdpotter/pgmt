@@ -1,7 +1,10 @@
 use crate::catalog;
+use crate::catalog::dependency::Hold;
 use crate::catalog::id::DbObjectId;
+use crate::catalog::target::AttrTarget;
 use crate::config::types::{ObjectExclude, ObjectInclude, Objects, TrackingTable};
 use glob::Pattern;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Object filter for determining which database objects pgmt should manage.
 /// Schema files are the source of truth - what's in your files is what gets managed.
@@ -9,6 +12,7 @@ use glob::Pattern;
 pub struct ObjectFilter {
     include: ObjectInclude,
     exclude: ObjectExclude,
+    allow_extra_partitions: Vec<String>,
     tracking_table: TrackingTable,
 }
 
@@ -18,6 +22,7 @@ impl ObjectFilter {
         Self {
             include: config.include.clone(),
             exclude: config.exclude.clone(),
+            allow_extra_partitions: config.allow_extra_partitions.clone(),
             tracking_table: tracking_table.clone(),
         }
     }
@@ -45,25 +50,39 @@ impl ObjectFilter {
 
     /// Check if a table should be included
     pub fn should_include_table(&self, schema_name: &str, table_name: &str) -> bool {
-        // Exclude pgmt internal tables (migrations tracking, sections, etc.)
-        if self.is_pgmt_internal_table(schema_name, table_name) {
-            return false;
-        }
+        !self.is_excluded_table(schema_name, table_name) && self.is_included_table(table_name)
+    }
 
-        if !self.should_include_schema(schema_name) {
-            return false;
-        }
+    fn is_excluded_table(&self, schema_name: &str, table_name: &str) -> bool {
+        self.is_pgmt_internal_table(schema_name, table_name)
+            || !self.should_include_schema(schema_name)
+            || self.matches_patterns(&self.exclude.tables, table_name)
+    }
 
-        if self.matches_patterns(&self.exclude.tables, table_name) {
-            return false;
-        }
+    /// If include patterns are specified, a table must match one of them.
+    fn is_included_table(&self, table_name: &str) -> bool {
+        self.include.tables.is_empty() || self.matches_patterns(&self.include.tables, table_name)
+    }
 
-        // If include patterns are specified, table must match one of them
-        if !self.include.tables.is_empty() {
-            return self.matches_patterns(&self.include.tables, table_name);
-        }
-
-        true
+    /// Whether to manage each partition. One goes with the table it is a partition
+    /// of, unless it is excluded itself.
+    fn included_partitions(&self, catalog: &catalog::Catalog) -> BTreeMap<(String, String), bool> {
+        let partitions = catalog.tables.iter();
+        let partitions = partitions.filter(|table| table.settings.partition_of.is_some());
+        partitions
+            .map(|table| {
+                let mut tables = catalog.parents_of(&table.id());
+                tables.push(table.id());
+                let names: Vec<(&str, String)> = tables
+                    .iter()
+                    .filter_map(|id| Some((id.schema()?, id.name())))
+                    .collect();
+                let excluded = names.iter().any(|(s, t)| self.is_excluded_table(s, t));
+                let included = names.iter().any(|(_, t)| self.is_included_table(t));
+                let partition = (table.schema.clone(), table.name.clone());
+                (partition, included && !excluded)
+            })
+            .collect()
     }
 
     /// A cast isn't in a schema. It is left out if every type and function of its
@@ -104,6 +123,14 @@ impl ObjectFilter {
     /// produces a [`catalog::CatalogScope::Managed`] catalog.
     pub fn filter_catalog(&self, mut catalog: catalog::Catalog) -> catalog::Catalog {
         catalog.scope = catalog::CatalogScope::Managed;
+        let partitions = self.included_partitions(&catalog);
+        let should_include_table = |schema: &str, name: &str| {
+            let partition = (schema.to_string(), name.to_string());
+            match partitions.get(&partition) {
+                Some(included) => *included,
+                None => self.should_include_table(schema, name),
+            }
+        };
 
         // Destructured so that adding a kind of object fails to compile here
         // until it is filtered. One that isn't would look managed, and the next
@@ -143,12 +170,12 @@ impl ObjectFilter {
         sequences.retain(|x| self.should_include_schema(&x.schema));
         casts.retain(|x| self.should_include_cast(x));
 
-        tables.retain(|x| self.should_include_table(&x.schema, &x.name));
-        views.retain(|x| self.should_include_table(&x.schema, &x.name));
-        indexes.retain(|x| self.should_include_table(&x.schema, &x.table_name));
-        constraints.retain(|x| self.should_include_table(&x.schema, &x.table_name));
-        triggers.retain(|x| self.should_include_table(&x.schema, &x.table_name));
-        policies.retain(|x| self.should_include_table(&x.schema, &x.table_name));
+        tables.retain(|x| should_include_table(&x.schema, &x.name));
+        views.retain(|x| should_include_table(&x.schema, &x.name));
+        indexes.retain(|x| should_include_table(&x.schema, &x.table_name));
+        constraints.retain(|x| should_include_table(&x.schema, &x.table_name));
+        triggers.retain(|x| should_include_table(&x.schema, &x.table_name));
+        policies.retain(|x| should_include_table(&x.schema, &x.table_name));
 
         // Filter extensions by schema - platform extensions (e.g. installed by Supabase
         // in the `extensions` schema) should be excluded when the user doesn't manage
@@ -159,14 +186,12 @@ impl ObjectFilter {
         grants.retain(|grant| match &grant.target.object {
             DbObjectId::Table { schema, name }
             | DbObjectId::View { schema, name }
-            | DbObjectId::MaterializedView { schema, name } => {
-                self.should_include_table(schema, name)
-            }
+            | DbObjectId::MaterializedView { schema, name } => should_include_table(schema, name),
             _ => self.should_include_schema(&grant.target.schema()),
         });
 
         unmanaged.retain(|x| match (&x.schema, &x.relation) {
-            (Some(schema), Some(relation)) => self.should_include_table(schema, relation),
+            (Some(schema), Some(relation)) => should_include_table(schema, relation),
             (Some(schema), None) => self.should_include_schema(schema),
             (None, _) => true,
         });
@@ -185,6 +210,44 @@ impl ObjectFilter {
         }
 
         catalog
+    }
+
+    /// A live database's catalog without the partitions it is allowed to have more
+    /// of than the schema files, `desired`, do, and what is on them.
+    pub fn without_extra_partitions(
+        &self,
+        live: catalog::Catalog,
+        desired: &catalog::Catalog,
+    ) -> catalog::Catalog {
+        let desired = desired.object_ids();
+        let is_extra = |table: &DbObjectId| {
+            !desired.contains(table)
+                && live.parents_of(table).iter().any(|parent| match parent {
+                    DbObjectId::Table { name, .. } => {
+                        self.matches_patterns(&self.allow_extra_partitions, name)
+                    }
+                    _ => false,
+                })
+        };
+        let extra: BTreeSet<DbObjectId> = live
+            .tables
+            .iter()
+            .map(|table| table.id())
+            .filter(is_extra)
+            .collect();
+        if extra.is_empty() {
+            return live;
+        }
+        let on_extra = live.forward_deps.iter().filter(|(_, uses)| {
+            let mut whole = uses.iter().filter(|dependency| dependency.part.is_none());
+            whole.any(|d| d.hold == Hold::GoesWith && extra.contains(&d.on.object))
+        });
+        let removed = on_extra
+            .map(|(id, _)| id.clone())
+            .chain(extra.iter().cloned())
+            .map(AttrTarget::object)
+            .collect();
+        live.without(&removed)
     }
 
     /// Check if a name matches any of the glob patterns
@@ -207,6 +270,7 @@ mod tests {
 
     fn create_test_objects() -> Objects {
         Objects {
+            allow_extra_partitions: vec![],
             include: ObjectInclude {
                 schemas: vec!["public".to_string(), "app".to_string()],
                 tables: vec!["users".to_string(), "posts".to_string()],
@@ -281,6 +345,7 @@ mod tests {
     #[test]
     fn test_empty_include_patterns() {
         let objects = Objects {
+            allow_extra_partitions: vec![],
             include: ObjectInclude {
                 schemas: vec![], // Empty means include all
                 tables: vec![],
@@ -309,6 +374,7 @@ mod tests {
         };
 
         let objects = Objects {
+            allow_extra_partitions: vec![],
             include: ObjectInclude {
                 schemas: vec!["public".to_string()], // Note: doesn't include "internal"
                 tables: vec!["users".to_string()],   // Note: doesn't include migration table
@@ -346,6 +412,7 @@ mod tests {
         use crate::catalog::target::AttrTarget;
 
         let objects = Objects {
+            allow_extra_partitions: vec![],
             include: ObjectInclude {
                 schemas: vec![],
                 tables: vec![],
@@ -497,6 +564,7 @@ mod substrate_filter_tests {
         catalog.rebuild_reverse_deps();
 
         let objects = Objects {
+            allow_extra_partitions: vec![],
             include: ObjectInclude::default(),
             exclude: ObjectExclude {
                 schemas: vec!["topology".to_string()],
@@ -534,5 +602,52 @@ mod substrate_filter_tests {
                 })),
             "reverse deps must be rebuilt after filtering"
         );
+    }
+
+    #[test]
+    fn test_a_partition_goes_with_its_table() {
+        let table = |name: &str, parent: Option<&str>| {
+            let mut table = catalog::table::Table::new(
+                "public".to_string(),
+                name.to_string(),
+                Vec::new(),
+                None,
+                Vec::new(),
+            );
+            table.settings.partition_of = parent.map(|parent| catalog::table::PartitionOf {
+                schema: "public".to_string(),
+                name: parent.to_string(),
+                bound: "DEFAULT".to_string(),
+            });
+            table
+        };
+        let mut catalog = catalog::Catalog::empty();
+        catalog.tables = vec![
+            table("events", None),
+            table("y2026", Some("events")),
+            table("jan", Some("y2026")),
+            table("users", None),
+        ];
+        let managed = |include: &[&str], exclude: &[&str]| -> Vec<String> {
+            let patterns = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+            let objects = Objects {
+                include: ObjectInclude {
+                    schemas: Vec::new(),
+                    tables: patterns(include),
+                },
+                exclude: ObjectExclude {
+                    schemas: Vec::new(),
+                    tables: patterns(exclude),
+                },
+                allow_extra_partitions: Vec::new(),
+            };
+            let filter = ObjectFilter::new(&objects, &TrackingTable::default());
+            let filtered = filter.filter_catalog(catalog.clone());
+            filtered.tables.into_iter().map(|t| t.name).collect()
+        };
+        assert_eq!(managed(&[], &["events"]), ["users"]);
+        assert_eq!(managed(&["events"], &[]), ["events", "y2026", "jan"]);
+        assert_eq!(managed(&["events"], &["jan"]), ["events", "y2026"]);
+        assert_eq!(managed(&[], &["y2026"]), ["events", "users"]);
     }
 }

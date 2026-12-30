@@ -36,7 +36,17 @@ pub fn render_create_table(
         "CREATE TABLE "
     });
     sql.push_str(&format!("{}.{}", quote_ident(schema), quote_ident(name)));
-    sql.push_str(" (\n");
+
+    // A partition gets its columns from its parent.
+    let partition_of = settings.partition_of.as_ref();
+    if let Some(parent) = partition_of {
+        sql.push_str(&format!(
+            " PARTITION OF {}.{}",
+            quote_ident(&parent.schema),
+            quote_ident(&parent.name)
+        ));
+    }
+    let columns = if partition_of.is_some() { &[] } else { columns };
 
     let mut definitions = Vec::new();
 
@@ -79,8 +89,15 @@ pub fn render_create_table(
     }
 
     // Join all definitions
-    sql.push_str(&definitions.join(",\n"));
-    sql.push_str("\n)");
+    if !definitions.is_empty() || partition_of.is_none() {
+        sql.push_str(&format!(" (\n{}\n)", definitions.join(",\n")));
+    }
+    if let Some(parent) = partition_of {
+        sql.push_str(&format!(" {}", parent.bound));
+    }
+    if let Some(key) = &settings.partition_key {
+        sql.push_str(&format!(" PARTITION BY {key}"));
+    }
     if !settings.storage_parameters.is_empty() {
         sql.push_str(&format!(
             " WITH ({})",

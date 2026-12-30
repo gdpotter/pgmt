@@ -70,6 +70,12 @@ pub struct RawConstraint {
     pub exclusion_operators: Vec<String>,
     pub index_method: Option<String>,
     pub predicate: Option<String>,
+
+    /// It is on a partition because its parent has it.
+    pub is_from_parent: bool,
+    /// It is the part of a foreign key that is for one partition of the
+    /// referenced table.
+    pub is_part_of_foreign_key: bool,
 }
 
 /// Everything the constraint converter reads out of `pg_catalog`.
@@ -196,13 +202,17 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
                      FROM pg_index idx
                      WHERE idx.indexrelid = c.conindid AND idx.indpred IS NOT NULL)
                 ELSE NULL
-            END AS "predicate?"
+            END AS "predicate?",
+
+            cl.relispartition AND c.coninhcount > 0 AS "is_from_parent!",
+            COALESCE(whole.conrelid = c.conrelid, false) AS "is_part_of_foreign_key!"
 
         FROM pg_constraint c
         JOIN pg_class cl ON c.conrelid = cl.oid
         LEFT JOIN pg_class fcl ON c.confrelid = fcl.oid
         LEFT JOIN pg_index ui ON c.contype IN ('p', 'u') AND ui.indexrelid = c.conindid
-        WHERE cl.relkind = 'r'
+        LEFT JOIN pg_constraint whole ON whole.oid = c.conparentid
+        WHERE cl.relkind IN ('r', 'p')
           AND c.contype IN ('p', 'u', 'f', 'c', 'x')
         ORDER BY c.oid
         "#
@@ -240,6 +250,8 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             exclusion_operators: row.exclusion_operators,
             index_method: row.index_method,
             predicate: row.predicate,
+            is_from_parent: row.is_from_parent,
+            is_part_of_foreign_key: row.is_part_of_foreign_key,
         })
         .collect())
 }
@@ -263,12 +275,19 @@ pub async fn load_with_exclusions(
 
     // Identity first, then the index, then the OID-addressed state: a comment
     // can only be attached to an object whose identity is already known.
+    // What a partition has from its parent is part of the partition.
     let index = OidIndex::from_pairs(
         Class::PgConstraint,
         converted
             .objects
             .iter()
-            .map(|(oid, constraint)| (*oid, constraint.id())),
+            .map(|(oid, constraint)| (*oid, constraint.id()))
+            .chain(
+                converted
+                    .from_parent
+                    .iter()
+                    .map(|(oid, constraint)| (*oid, constraint.table())),
+            ),
     )?;
     let comments = index.object_comments(&shared.descriptions, Class::PgConstraint);
     for (_, constraint) in &mut converted.objects {
@@ -319,6 +338,16 @@ pub fn convert(
                 ExclusionReason::ExtensionOwned {
                     extension: extension.to_string(),
                 },
+            ));
+            continue;
+        }
+        if row.is_part_of_foreign_key {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "constraint",
+                schema,
+                &row.name,
+                ExclusionReason::PartOfForeignKey,
             ));
             continue;
         }
@@ -419,7 +448,18 @@ pub fn convert(
         // mention.
         dedup_preserving_order(&mut depends_on);
         constraint.depends_on = depends_on;
-        converted.objects.push((row.oid, constraint));
+        if row.is_from_parent {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "constraint",
+                schema,
+                &row.name,
+                ExclusionReason::FromParent,
+            ));
+            converted.from_parent.push((row.oid, constraint));
+        } else {
+            converted.objects.push((row.oid, constraint));
+        }
     }
 
     // The raw fetch orders by OID; ordering by name is what callers see.
@@ -529,6 +569,8 @@ mod tests {
             exclusion_operators: Vec::new(),
             index_method: None,
             predicate: None,
+            is_from_parent: false,
+            is_part_of_foreign_key: false,
         }
     }
 

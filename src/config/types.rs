@@ -282,6 +282,8 @@ pub struct ObjectsInput {
     pub include: Option<ObjectIncludeInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclude: Option<ObjectExcludeInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_extra_partitions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -306,6 +308,9 @@ pub struct ObjectExcludeInput {
 pub struct Objects {
     pub include: ObjectInclude,
     pub exclude: ObjectExclude,
+    /// The partitioned tables that can have partitions in a live database that
+    /// the schema files don't.
+    pub allow_extra_partitions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

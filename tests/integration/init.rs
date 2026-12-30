@@ -1372,6 +1372,7 @@ async fn test_sql_file_import_preserves_unmanaged_schemas() -> Result<()> {
 
         // Manage only public, as the Supabase guide prescribes.
         let objects = pgmt::config::types::Objects {
+            allow_extra_partitions: vec![],
             include: pgmt::config::types::ObjectInclude {
                 schemas: vec!["public".to_string()],
                 tables: vec![],
@@ -1423,7 +1424,7 @@ async fn test_fetch_substrate_schemas() -> Result<()> {
 /// What is on a view is written to the view's file, as a table's is to the
 /// table's, and the files work when they are applied.
 #[tokio::test]
-async fn test_generated_view_files_have_what_is_on_the_view() -> Result<()> {
+async fn test_generated_files_have_what_is_on_a_view_or_partitioned_table() -> Result<()> {
     with_test_db(async |db| {
         for statement in [
             "CREATE TABLE orders (id int PRIMARY KEY, total int)",
@@ -1433,6 +1434,10 @@ async fn test_generated_view_files_have_what_is_on_the_view() -> Result<()> {
             "CREATE VIEW writable AS SELECT id FROM orders",
             "CREATE FUNCTION add_order() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
             "CREATE TRIGGER add INSTEAD OF INSERT ON writable FOR EACH ROW EXECUTE FUNCTION add_order()",
+            "CREATE TABLE events (id int) PARTITION BY RANGE (id)",
+            "CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10) PARTITION BY LIST (id)",
+            "CREATE TABLE events_low_1 PARTITION OF events_low FOR VALUES IN (1)",
+            "CREATE INDEX low_id ON events_low_1 (id)",
         ] {
             db.execute(statement).await;
         }
@@ -1466,7 +1471,14 @@ async fn test_generated_view_files_have_what_is_on_the_view() -> Result<()> {
         let tables: Vec<_> = std::fs::read_dir(schema_path.join("tables"))?
             .map(|entry| entry.map(|e| e.file_name().into_string().unwrap()))
             .collect::<std::io::Result<_>>()?;
-        assert_eq!(tables, ["orders.sql"]);
+        let tables: std::collections::BTreeSet<String> = tables.into_iter().collect();
+        assert_eq!(
+            tables.iter().collect::<Vec<_>>(),
+            ["events.sql", "orders.sql"]
+        );
+        let events = read("tables/events.sql")?;
+        assert_eq!(events.matches("PARTITION OF").count(), 2, "{events}");
+        assert!(events.contains("CREATE INDEX"), "{events}");
         Ok(())
     })
     .await

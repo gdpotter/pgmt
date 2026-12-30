@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            c.relrowsecurity AS \"rls_enabled!\",\n            c.relforcerowsecurity AS \"rls_forced!\",\n            c.relpersistence::text AS \"persistence!\",\n            c.reloptions AS \"reloptions?\",\n            toast.reloptions AS \"toast_reloptions?\"\n        FROM pg_class c\n        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid\n        WHERE c.relkind = 'r'\n        ORDER BY c.oid\n        ",
+  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            c.relrowsecurity AS \"rls_enabled!\",\n            c.relforcerowsecurity AS \"rls_forced!\",\n            c.relpersistence::text AS \"persistence!\",\n            c.reloptions AS \"reloptions?\",\n            toast.reloptions AS \"toast_reloptions?\",\n            pg_catalog.pg_get_partkeydef(c.oid) AS \"partition_key?\",\n            pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS \"partition_bound?\",\n            parent.relnamespace AS \"parent_namespace?\",\n            parent.relname AS \"parent_name?\"\n        FROM pg_class c\n        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid\n        LEFT JOIN pg_inherits i ON c.relispartition AND i.inhrelid = c.oid\n        LEFT JOIN pg_class parent ON parent.oid = i.inhparent\n        WHERE c.relkind IN ('r', 'p')\n        ORDER BY c.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -85,6 +85,40 @@
             "name": "reloptions"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "partition_key?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "partition_bound?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "parent_namespace?",
+        "type_info": "Oid",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relnamespace"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "parent_name?",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
       }
     ],
     "parameters": {
@@ -98,8 +132,12 @@
       false,
       null,
       true,
+      true,
+      null,
+      null,
+      true,
       true
     ]
   },
-  "hash": "dc0612214c06c40b8f1324f10754b713ab13e03008554cb625e3f1e99338d835"
+  "hash": "f941d5dda3bbdc66c57eab5521871e54f7e5a040f71f53be9c279fb45c01737a"
 }

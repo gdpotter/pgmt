@@ -92,7 +92,13 @@ objects:
   exclude:
     schemas: ['pg_*', 'information_schema'] # Glob patterns supported
     tables: ['cache_*', 'temp_*']
+
+  allow_extra_partitions: ['events'] # Can have partitions your schema files don't
 ```
+
+A partition is included or excluded with the table it is a partition of. For
+`allow_extra_partitions`, see
+[Partitioned Tables](/docs/reference/supported-features#partitions-that-something-else-creates).
 
 There are no per-object-type toggles: your schema files are the source of
 truth, so whatever they contain (grants, triggers, comments, …) is what pgmt
@@ -182,6 +188,7 @@ pgmt migrate apply --target-url postgres://staging-host/db
 | `directories.baselines_dir`               | `schema_baselines`               |
 | `directories.roles_file`                  | `roles.sql`                      |
 | `objects.exclude.schemas`                 | `["pg_*", "information_schema"]` |
+| `objects.allow_extra_partitions`          | `[]`                             |
 | `migration.validate_baseline_consistency` | `true`                           |
 | `migration.create_baselines_by_default`   | `false`                          |
 | `migration.column_order`                  | `strict`                         |

@@ -5,7 +5,9 @@
 //! the name-based identities this module's structs carry.
 
 use super::collation::CollationRef;
+use super::constraint::Constraint;
 use super::id::{DbObjectId, DependsOn};
+use super::index::Index;
 use super::sequence::SequenceSettings;
 use crate::catalog::dependency::Dependency;
 use std::collections::BTreeMap;
@@ -110,6 +112,35 @@ pub struct TableSettings {
     /// The `WITH (...)` options. The name of one for the TOAST table starts with
     /// `toast.`.
     pub storage_parameters: BTreeMap<String, String>,
+    /// How a partitioned table divides its rows: `RANGE (at)`.
+    pub partition_key: Option<String>,
+    pub partition_of: Option<PartitionOf>,
+}
+
+/// The table that a partition belongs to, and which of its rows it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionOf {
+    pub schema: String,
+    pub name: String,
+    /// `FOR VALUES ...` or `DEFAULT`.
+    pub bound: String,
+}
+
+impl PartitionOf {
+    pub fn parent(&self) -> DbObjectId {
+        DbObjectId::Table {
+            schema: self.schema.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+/// What PostgreSQL made on a partition because its parent has it. It can't be
+/// changed on its own, but the table keeps it when it is detached.
+#[derive(Debug, Clone, Default)]
+pub struct FromParent {
+    pub constraints: Vec<Constraint>,
+    pub indexes: Vec<Index>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +149,7 @@ pub struct Table {
     pub name: String,
     pub columns: Vec<Column>,
     pub settings: TableSettings,
+    pub from_parent: FromParent,
     pub comment: Option<String>,
 
     /// Row-level security is enabled on this table
@@ -150,10 +182,42 @@ impl Table {
             name,
             columns,
             settings: TableSettings::default(),
+            from_parent: FromParent::default(),
             comment,
             rls_enabled: false,
             rls_forced: false,
             depends_on,
+        }
+    }
+}
+
+impl FromParent {
+    /// What each of these depends on.
+    pub(super) fn dependencies(&self) -> impl Iterator<Item = (DbObjectId, &[Dependency])> {
+        let constraints = self.constraints.iter().map(|c| (c.id(), c.depends_on()));
+        let indexes = self.indexes.iter().map(|i| (i.id(), i.depends_on()));
+        constraints.chain(indexes)
+    }
+}
+
+/// Give each partition what it has from its parent.
+pub(super) fn add_from_parent(
+    tables: &mut [Table],
+    constraints: Vec<Constraint>,
+    indexes: Vec<Index>,
+) {
+    let mut by_id: BTreeMap<DbObjectId, &mut FromParent> = tables
+        .iter_mut()
+        .map(|table| (table.id(), &mut table.from_parent))
+        .collect();
+    for constraint in constraints {
+        if let Some(from_parent) = by_id.get_mut(&constraint.table()) {
+            from_parent.constraints.push(constraint);
+        }
+    }
+    for index in indexes {
+        if let Some(from_parent) = by_id.get_mut(&index.table()) {
+            from_parent.indexes.push(index);
         }
     }
 }

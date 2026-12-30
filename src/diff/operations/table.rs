@@ -4,7 +4,7 @@ use super::OperationKind;
 use crate::catalog::collation::CollationRef;
 use crate::catalog::constraint::Constraint;
 use crate::catalog::sequence::SequenceSettings;
-use crate::catalog::table::{Column, Identity, IdentityKind, TableSettings};
+use crate::catalog::table::{Column, Identity, IdentityKind, PartitionOf, TableSettings};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -98,6 +98,10 @@ pub enum ColumnAction {
     SetUnlogged(bool),
     SetStorageParameters(BTreeMap<String, String>),
     ResetStorageParameters(Vec<String>),
+    /// `ALTER TABLE parent ATTACH PARTITION`, which is a change to the partition.
+    AttachTo(PartitionOf),
+    /// `ALTER TABLE parent DETACH PARTITION`.
+    DetachFrom(PartitionOf),
 }
 
 impl ColumnAction {
@@ -122,7 +126,9 @@ impl ColumnAction {
             | Self::NoForceRls
             | Self::SetUnlogged(_)
             | Self::SetStorageParameters(_)
-            | Self::ResetStorageParameters(_) => None,
+            | Self::ResetStorageParameters(_)
+            | Self::AttachTo(_)
+            | Self::DetachFrom(_) => None,
         }
     }
 }

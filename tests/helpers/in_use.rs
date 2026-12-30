@@ -23,8 +23,8 @@ pub struct StillInUse {
 struct Use {
     by: DbObjectId,
     /// The table or view `by` is part of, for an index, constraint, trigger,
-    /// policy or owned sequence.
-    on: Option<DbObjectId>,
+    /// policy, owned sequence or partition, and then what that is part of.
+    on: Vec<DbObjectId>,
     /// The part of `by` that has the dependency.
     part: Option<SubObject>,
     used: AttrTarget,
@@ -47,7 +47,7 @@ pub fn still_in_use(steps: &[MigrationStep], old: &Catalog, new: &Catalog) -> Ve
     let mut found = Vec::new();
     for step in steps {
         uses.retain(|u| !matches!(change(step, u), Change::Ends | Change::Replaces));
-        for dropped in drops(step) {
+        for dropped in drops(step, old) {
             for u in &uses {
                 // Using a table as a whole doesn't hold on to each column.
                 let holds = match dropped.sub {
@@ -74,28 +74,33 @@ fn all_uses(catalog: &Catalog) -> Vec<Use> {
     let mut uses = Vec::new();
     for object in catalog.objects() {
         let by = object.id();
-        uses.extend(object.depends_on().iter().map(|dependency| Use {
-            by: by.clone(),
-            on: relation_of(&by, catalog),
-            part: dependency.part.clone(),
-            used: dependency.on.clone(),
+        uses.extend(object.depends_on().iter().map(|dependency| {
+            Use {
+                by: by.clone(),
+                on: std::iter::successors(relation_of(&by, catalog), |on| relation_of(on, catalog))
+                    .collect(),
+                part: dependency.part.clone(),
+                used: dependency.on.clone(),
+            }
         }));
     }
     uses
 }
 
 /// What a step removes, or changes in a way PostgreSQL refuses while it is used.
-fn drops(step: &MigrationStep) -> Vec<AttrTarget> {
+fn drops(step: &MigrationStep, old: &Catalog) -> Vec<AttrTarget> {
     let id = step.id();
     match step {
         MigrationStep::Grant(_) | MigrationStep::Comment(_) => vec![],
         MigrationStep::Table(TableOperation::Alter { actions, .. }) => actions
             .iter()
             .filter_map(|action| match action {
-                ColumnAction::Drop { name } | ColumnAction::AlterType { name, .. } => {
-                    Some(AttrTarget::column(id.clone(), name))
-                }
+                ColumnAction::Drop { name } | ColumnAction::AlterType { name, .. } => Some(name),
                 _ => None,
+            })
+            .flat_map(|name| {
+                let tables = [id.clone()].into_iter().chain(partitions(&id, old));
+                tables.map(move |table| AttrTarget::column(table, name))
             })
             .collect(),
         MigrationStep::Type(TypeOperation::DropAttribute { attribute, .. }) => {
@@ -112,10 +117,14 @@ fn change(step: &MigrationStep, u: &Use) -> Change {
         return Change::Unchanged;
     }
     // What is on a table goes with it.
-    if step.operation_kind() == OperationKind::Drop && u.on.as_ref() == Some(&id) {
+    if step.operation_kind() == OperationKind::Drop && u.on.contains(&id) {
         return Change::Ends;
     }
-    if u.by != id {
+    // What is done to a table's columns is done to its partitions'.
+    let through_parent = matches!(step, MigrationStep::Table(TableOperation::Alter { .. }))
+        && matches!(u.by, DbObjectId::Table { .. })
+        && u.on.contains(&id);
+    if u.by != id && !through_parent {
         return Change::Unchanged;
     }
     match step {
@@ -181,8 +190,20 @@ fn change_column(action: &ColumnAction, part: &Option<SubObject>) -> Change {
         {
             Change::Ends
         }
+        ColumnAction::DetachFrom(_) if part.is_none() => Change::Replaces,
+        ColumnAction::AttachTo(_) if part.is_none() => Change::Starts,
         _ => Change::Unchanged,
     }
+}
+
+/// The partitions of a table, and theirs.
+fn partitions(table: &DbObjectId, catalog: &Catalog) -> Vec<DbObjectId> {
+    let ids = catalog.tables.iter().map(|t| t.id());
+    let is_in = |id: &DbObjectId| {
+        std::iter::successors(relation_of(id, catalog), |on| relation_of(on, catalog))
+            .any(|on| on == *table)
+    };
+    ids.filter(is_in).collect()
 }
 
 /// Whether PostgreSQL drops or rebuilds the user along with what is dropped,
@@ -201,12 +222,16 @@ fn goes_along(u: &Use, dropped: &AttrTarget) -> bool {
         u.by,
         DbObjectId::Index { .. } | DbObjectId::Constraint { .. } | DbObjectId::Sequence { .. }
     );
-    u.on.as_ref() == Some(&dropped.object) && (dropped.sub.is_none() || goes_with_column)
+    u.on.contains(&dropped.object) && (dropped.sub.is_none() || goes_with_column)
 }
 
 /// The table or view an object is part of. A sequence is part of the one whose
 /// column owns it.
 fn relation_of(object: &DbObjectId, catalog: &Catalog) -> Option<DbObjectId> {
+    if let DbObjectId::Table { schema, name } = object {
+        let table = catalog.find_table(schema, name)?;
+        return Some(table.settings.partition_of.as_ref()?.parent());
+    }
     if let DbObjectId::Index { schema, name } = object {
         let index = catalog.find_index(schema, name)?;
         return Some(relation(&index.table_schema, &index.table_name, catalog));

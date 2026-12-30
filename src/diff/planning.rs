@@ -21,7 +21,7 @@ use crate::diff::operations::{
     ColumnAction, ConstraintOperation, DomainOperation, MigrationStep, OperationKind,
     TableOperation,
 };
-use crate::diff::{effects, grants, namespace};
+use crate::diff::{effects, grants, namespace, partitions};
 use crate::render::TxRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::successors;
@@ -227,7 +227,12 @@ fn missing_dependencies(
     old_catalog: &Catalog,
     new_catalog: &Catalog,
 ) -> BTreeSet<(DbObjectId, AttrTarget)> {
-    let (old_ids, new_ids) = (old_catalog.object_ids(), new_catalog.object_ids());
+    let ids = |catalog: &Catalog| {
+        let mut ids = catalog.object_ids();
+        ids.extend(catalog.partition_parts().map(|(id, _)| id));
+        ids
+    };
+    let (old_ids, new_ids) = (ids(old_catalog), ids(new_catalog));
     let mut missing = BTreeSet::new();
     for step in steps {
         let (catalog, ids) = if step.operation_kind() == OperationKind::Drop {
@@ -258,6 +263,22 @@ fn collect_edges(
 ) -> Vec<(usize, usize)> {
     let mut edges = effects::ordering_edges(steps, old_catalog, new_catalog);
     edges.extend(same_object_edges(steps));
+    let (positions, on_tables): (Vec<usize>, Vec<_>) = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| {
+            let table = partitions::table_of(step, old_catalog, new_catalog)?;
+            let actions = match step {
+                MigrationStep::Table(TableOperation::Alter { actions, .. }) => {
+                    actions.iter().collect()
+                }
+                _ => Vec::new(),
+            };
+            Some((i, (table, actions)))
+        })
+        .unzip();
+    let between = partitions::ordering_edges(&on_tables, old_catalog, new_catalog).into_iter();
+    edges.extend(between.map(|(before, after)| (positions[before], positions[after])));
 
     // Same-slot DROP-before-CREATE across object types. PostgreSQL enforces name
     // uniqueness over a coarser key than identity (e.g. a CONSTRAINT and an INDEX

@@ -206,6 +206,21 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
         },
+        ColumnAction::AttachTo(partition) => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} ATTACH PARTITION {}.{} {};",
+            quote_ident(&partition.schema),
+            quote_ident(&partition.name),
+            quote_ident(schema),
+            quote_ident(table),
+            partition.bound
+        )),
+        ColumnAction::DetachFrom(partition) => RenderedSql::new(format!(
+            "ALTER TABLE {}.{} DETACH PARTITION {}.{};",
+            quote_ident(&partition.schema),
+            quote_ident(&partition.name),
+            quote_ident(schema),
+            quote_ident(table)
+        )),
         ColumnAction::SetUnlogged(unlogged) => RenderedSql::new(format!(
             "ALTER TABLE {}.{} SET {};",
             quote_ident(schema),

@@ -164,7 +164,8 @@ impl SchemaGenerator {
     }
 
     /// The schema file an object is written to. What lives on a table is written
-    /// with it: its indexes, constraints, triggers, policies and owned sequences.
+    /// with it: its indexes, constraints, triggers, policies, owned sequences and
+    /// partitions.
     /// So is what lives on a view.
     fn file_for_object(&self, id: &DbObjectId) -> String {
         let (schema, path) = match id {
@@ -175,7 +176,10 @@ impl SchemaGenerator {
             DbObjectId::Type { schema, name } => (schema, format!("types/{name}")),
             DbObjectId::Domain { schema, name } => (schema, format!("domains/{name}")),
             DbObjectId::Collation { schema, name } => (schema, format!("collations/{name}")),
-            DbObjectId::Table { schema, name } => (schema, format!("tables/{name}")),
+            DbObjectId::Table { schema, name } => match self.catalog.parents_of(id).pop() {
+                Some(table) => return self.file_for_object(&table),
+                None => (schema, format!("tables/{name}")),
+            },
             DbObjectId::View { schema, name } | DbObjectId::MaterializedView { schema, name } => {
                 (schema, format!("views/{name}"))
             }

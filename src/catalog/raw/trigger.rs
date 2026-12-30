@@ -41,6 +41,8 @@ pub struct RawTrigger {
     /// `pg_get_triggerdef` — the authoritative definition a recreate replays.
     pub definition: String,
     pub tgenabled: String,
+    /// It is on a partition because its parent has it.
+    pub is_from_parent: bool,
 }
 
 /// Everything the trigger converter reads out of `pg_catalog`.
@@ -77,12 +79,13 @@ async fn fetch_triggers(conn: &mut PgConnection) -> Result<Vec<RawTrigger>> {
             p.proname AS "function_name!",
             pg_catalog.pg_get_function_identity_arguments(p.oid) AS "function_args!",
             pg_catalog.pg_get_triggerdef(t.oid) AS "definition!",
-            t.tgenabled::text AS "tgenabled!"
+            t.tgenabled::text AS "tgenabled!",
+            t.tgparentid <> 0 AS "is_from_parent!"
         FROM pg_trigger t
         JOIN pg_class c ON t.tgrelid = c.oid
         JOIN pg_proc p ON t.tgfoid = p.oid
         LEFT JOIN pg_class ft ON ft.oid = t.tgconstrrelid
-        WHERE c.relkind IN ('r', 'v', 'm')
+        WHERE c.relkind IN ('r', 'p', 'v', 'm')
         ORDER BY t.oid
         "#
     )
@@ -105,6 +108,7 @@ async fn fetch_triggers(conn: &mut PgConnection) -> Result<Vec<RawTrigger>> {
             function_args: row.function_args,
             definition: row.definition,
             tgenabled: row.tgenabled,
+            is_from_parent: row.is_from_parent,
         })
         .collect())
 }
@@ -182,6 +186,16 @@ pub fn convert(raw: &RawTriggers, shared: &SharedCatalog) -> Result<Converted<(O
                 ExclusionReason::ExtensionOwned {
                     extension: extension.to_string(),
                 },
+            ));
+            continue;
+        }
+        if row.is_from_parent {
+            converted.excluded.push(Excluded::new(
+                row.oid,
+                "trigger",
+                schema,
+                &row.name,
+                ExclusionReason::FromParent,
             ));
             continue;
         }

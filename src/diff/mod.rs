@@ -15,6 +15,7 @@ pub mod indexes;
 pub mod namespace;
 pub mod operations;
 pub mod operators;
+mod partitions;
 pub mod planning;
 pub mod policies;
 pub mod schemas;
@@ -55,9 +56,16 @@ pub fn plan_annotated(
         new.scope
     );
 
-    let steps = diff_all(old, new);
-    let expanded = cascade::expand(steps, old, new);
-    planning::order_planned(expanded, old, new, module_of)
+    partitions::refuse_changed_keys(old, new)?;
+    let partitions::Moves {
+        old,
+        new,
+        steps: moves,
+    } = partitions::Moves::between(old, new);
+    let steps = diff_all(&old, &new);
+    let mut steps = cascade::expand(steps, &old, &new);
+    steps.extend(moves);
+    planning::order_planned(steps, &old, &new, module_of)
 }
 
 /// The engine for non-module callers: diff two catalogs and return the ordered
@@ -105,7 +113,7 @@ fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
         collations,
         domains,
         sequences,
-        tables,
+        tables: _,
         indexes,
         constraints,
         triggers,
@@ -128,7 +136,7 @@ fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
         diff(&old.collations, collations, collations::diff),
         diff(&old.domains, domains, domains::diff),
         diff(&old.sequences, sequences, sequences::diff),
-        diff(&old.tables, tables, tables::diff),
+        tables::diff_all(old, new),
         diff(&old.indexes, indexes, indexes::diff),
         diff(&old.constraints, constraints, constraints::diff),
         diff(&old.triggers, triggers, triggers::diff),

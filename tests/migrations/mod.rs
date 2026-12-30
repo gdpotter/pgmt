@@ -29,6 +29,7 @@ pub mod indexes;
 pub mod materialized_views;
 pub mod namespace_ordering;
 pub mod operators;
+pub mod partitions;
 pub mod policies;
 pub mod range_types;
 pub mod removal;

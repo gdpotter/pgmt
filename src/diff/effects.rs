@@ -24,6 +24,7 @@ use crate::diff::operations::{
     ColumnAction, DomainOperation, ExtensionOperation, GrantOperation, IndexOperation,
     MigrationStep, OperationKind, SequenceOperation, SqlRenderer, TableOperation, TypeOperation,
 };
+use crate::diff::partitions;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Default)]
@@ -61,16 +62,31 @@ impl Effects {
                     schema: schema.clone(),
                     name: name.clone(),
                 };
-                let table = AlteredTable {
+                // A change to a column is made on every partition too.
+                let on_columns = actions.iter().any(|action| action.column_name().is_some());
+                let partitions = match on_columns {
+                    true => partitions::partitions_of(&id, old, new),
+                    false => Vec::new(),
+                };
+                let table = |id| AlteredTable {
                     id,
                     old,
                     new,
                     new_ids,
                 };
                 let mut effects = Self::default();
+                let changed = table(id);
                 for action in actions {
-                    table.apply(action, &mut effects);
+                    changed.apply(action, &mut effects);
                 }
+                for partition in partitions.into_iter().map(table) {
+                    for action in actions.iter().filter(|a| a.column_name().is_some()) {
+                        partition.apply(action, &mut effects);
+                    }
+                    effects.requires.remove(&AttrTarget::object(partition.id));
+                }
+                // A partition uses its parent, but that is what is being altered.
+                effects.requires.remove(&AttrTarget::object(step.id()));
                 effects
             }
             MigrationStep::Comment(op) => Self {
@@ -127,7 +143,7 @@ impl Effects {
                 let removed = AttrTarget::part(step.id(), part.clone());
                 Self {
                     releases: uses(&step.id(), Some(&part), old),
-                    removes: removed_with(removed, old, new_ids),
+                    removes: along_with(removed, old, new_ids),
                     provides: BTreeSet::from([AttrTarget::object(step.id())]),
                     ..Self::default()
                 }
@@ -206,12 +222,12 @@ impl Effects {
         match step.operation_kind() {
             OperationKind::Create => Self {
                 requires: recorded_dependencies(&id, new),
-                provides: BTreeSet::from([object]),
+                provides: along_with(object, new, new_ids),
                 ..Self::default()
             },
             OperationKind::Drop => Self {
                 releases: recorded_dependencies(&id, old),
-                removes: removed_with(object, old, new_ids),
+                removes: along_with(object, old, new_ids),
                 ..Self::default()
             },
             OperationKind::Alter => {
@@ -306,7 +322,7 @@ impl AlteredTable<'_> {
                 effects.requires.extend(uses(&self.id, None, self.new));
             }
             ColumnAction::Drop { name } => {
-                let removed = removed_with(self.column(name), self.old, self.new_ids);
+                let removed = along_with(self.column(name), self.old, self.new_ids);
                 effects.removes.extend(removed);
                 effects.releases.extend(self.column_uses(name, self.old));
             }
@@ -373,6 +389,8 @@ impl AlteredTable<'_> {
             | ColumnAction::NoForceRls
             | ColumnAction::SetStorageParameters(_)
             | ColumnAction::ResetStorageParameters(_) => {}
+            // Everything else that is done to either table comes before or after.
+            ColumnAction::AttachTo(_) | ColumnAction::DetachFrom(_) => {}
             ColumnAction::SetUnlogged(unlogged) => self.set_unlogged(*unlogged, effects),
         }
     }
@@ -406,28 +424,28 @@ impl AlteredTable<'_> {
     }
 }
 
-/// What is gone once `target` is removed: also what goes with it, and with that
-/// in turn. Something the new catalog still has isn't in here, since a step of
-/// its own takes it out of the way first.
-fn removed_with(
+/// What is created or removed with `target`: also what goes with it, and with
+/// that in turn. Something the new catalog has isn't in here, since a step of its
+/// own creates it, or takes it out of the way first.
+fn along_with(
     target: AttrTarget,
-    old: &Catalog,
+    catalog: &Catalog,
     new_ids: &HashSet<DbObjectId>,
 ) -> BTreeSet<AttrTarget> {
-    let mut removed = BTreeSet::new();
+    let mut along = BTreeSet::new();
     let mut to_visit = vec![target];
     while let Some(target) = to_visit.pop() {
-        for (dependent, hold) in old.reverse_deps.get(&target).into_iter().flatten() {
+        for (dependent, hold) in catalog.reverse_deps.get(&target).into_iter().flatten() {
             if *hold == Hold::GoesWith
                 && !new_ids.contains(&dependent.object)
-                && !removed.contains(dependent)
+                && !along.contains(dependent)
             {
                 to_visit.push(dependent.clone());
             }
         }
-        removed.insert(target);
+        along.insert(target);
     }
-    removed
+    along
 }
 
 /// Everything an object uses.

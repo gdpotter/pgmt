@@ -142,20 +142,20 @@ async fn test_settle_names_the_statement_that_fails() -> Result<()> {
     .await
 }
 
-const PARTITIONED: &[&str] = &[
+const NEEDS_UNSUPPORTED: &[&str] = &[
     "CREATE TABLE kept (id int)",
     "CREATE PUBLICATION feed FOR TABLE kept",
-    "CREATE TABLE events (at date) PARTITION BY RANGE (at)",
-    "CREATE TABLE events_2026 PARTITION OF events
-       FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+    "CREATE FOREIGN DATA WRAPPER wrapper",
+    "CREATE SERVER remote FOREIGN DATA WRAPPER wrapper",
+    "CREATE FOREIGN TABLE events (at date) SERVER remote",
+    "CREATE VIEW events_seen AS SELECT at FROM events",
 ];
 
-/// The partition loads as a table of its own, which it must not become.
 #[tokio::test]
 async fn test_settle_stops_when_an_object_needs_an_unsupported_one() -> Result<()> {
     with_test_db(async |written_db| {
         with_test_db(async |settle_db| {
-            for statement in PARTITIONED {
+            for statement in NEEDS_UNSUPPORTED {
                 written_db.execute(statement).await;
             }
             let written = Catalog::load_unfiltered(written_db.pool()).await?;
@@ -165,7 +165,7 @@ async fn test_settle_stops_when_an_object_needs_an_unsupported_one() -> Result<(
             .await;
 
             let error = format!("{:#}", result.err().expect("settle should fail"));
-            let named = "table public.events (needed by table public.events_2026)";
+            let named = "foreign table public.events (needed by view public.events_seen)";
             assert!(error.contains(named), "{error}");
             assert!(!error.contains("feed"), "{error}");
             Ok(())
@@ -179,7 +179,7 @@ async fn test_settle_stops_when_an_object_needs_an_unsupported_one() -> Result<(
 async fn test_settle_ignores_unsupported_objects_that_are_excluded_or_in_the_base() -> Result<()> {
     with_test_db(async |written_db| {
         with_test_db(async |settle_db| {
-            for statement in PARTITIONED {
+            for statement in NEEDS_UNSUPPORTED {
                 written_db.execute(statement).await;
             }
             let event_trigger = [
@@ -201,7 +201,14 @@ async fn test_settle_ignores_unsupported_objects_that_are_excluded_or_in_the_bas
 
             let unmanaged: Vec<String> =
                 settled.unmanaged.iter().map(ToString::to_string).collect();
-            assert_eq!(unmanaged, ["publication feed"]);
+            assert_eq!(
+                unmanaged,
+                [
+                    "foreign-data wrapper wrapper",
+                    "publication feed",
+                    "server remote"
+                ]
+            );
             Ok(())
         })
         .await

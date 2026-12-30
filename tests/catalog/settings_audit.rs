@@ -30,7 +30,8 @@ struct Rows {
 const OWNER: &str = "pgmt doesn't manage ownership";
 const STATE: &str = "state or statistics, not part of the definition";
 const DERIVED: &str = "follows from the rest of the definition";
-const INHERITANCE: &str = "inheritance and partitions aren't supported";
+const INHERITANCE: &str = "inheritance isn't supported, and a partition's follows from being one";
+const FROM_PARENT: &str = "only says whether a partition has it from its parent";
 const NOT_HERE: &str = "this kind can't have it";
 const UNSUPPORTED: &str = "not supported: it is lost, with a warning";
 
@@ -50,7 +51,7 @@ const LEFT_OUT_EVERYWHERE: &[(&str, &[LeftOut])] = &[
                  relchecks relnatts relisshared",
                 DERIVED,
             ),
-            ("reloftype relispartition relpartbound", INHERITANCE),
+            ("reloftype", "typed tables aren't supported"),
         ],
     ),
     (
@@ -66,7 +67,8 @@ const LEFT_OUT_EVERYWHERE: &[(&str, &[LeftOut])] = &[
         "pg_constraint",
         &[
             ("connamespace conpfeqop conppeqop conffeqop", DERIVED),
-            ("conislocal coninhcount conparentid", INHERITANCE),
+            ("conislocal", INHERITANCE),
+            ("coninhcount conparentid", FROM_PARENT),
         ],
     ),
     (
@@ -103,7 +105,7 @@ const ROWS: &[Rows] = &[
         catalog: "pg_class",
         of: "tables",
         loaded: "oid relname relnamespace relkind relacl relrowsecurity relforcerowsecurity \
-                 relpersistence reloptions",
+                 relpersistence reloptions relispartition relpartbound",
         printed: "",
         left_out: &[
             ("reltablespace relam relreplident", UNSUPPORTED),
@@ -115,11 +117,14 @@ const ROWS: &[Rows] = &[
         of: "views",
         loaded: "oid relname relnamespace relkind relacl reloptions",
         printed: "",
-        left_out: &[(
-            "relpersistence reltablespace relam relreplident relrowsecurity relforcerowsecurity \
+        left_out: &[
+            ("relispartition relpartbound", NOT_HERE),
+            (
+                "relpersistence reltablespace relam relreplident relrowsecurity relforcerowsecurity \
              relispopulated",
-            NOT_HERE,
-        )],
+                NOT_HERE,
+            ),
+        ],
     },
     Rows {
         catalog: "pg_class",
@@ -127,6 +132,7 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relnamespace relkind relacl reloptions relispopulated",
         printed: "",
         left_out: &[
+            ("relispartition relpartbound", NOT_HERE),
             ("reltablespace relam relreplident", UNSUPPORTED),
             (
                 "relpersistence relrowsecurity relforcerowsecurity",
@@ -140,6 +146,7 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relnamespace relkind relacl",
         printed: "",
         left_out: &[
+            ("relispartition relpartbound", NOT_HERE),
             ("relpersistence", UNSUPPORTED),
             (
                 "reloptions reltablespace relam relreplident relrowsecurity relforcerowsecurity \
@@ -154,6 +161,8 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relnamespace relam reloptions reltablespace",
         printed: "",
         left_out: &[
+            ("relpartbound", NOT_HERE),
+            ("relispartition", FROM_PARENT),
             ("relkind relpersistence", DERIVED),
             (
                 "relacl relreplident relrowsecurity relforcerowsecurity \
@@ -168,6 +177,8 @@ const ROWS: &[Rows] = &[
         loaded: "oid relname relam",
         printed: "",
         left_out: &[
+            ("relpartbound", NOT_HERE),
+            ("relispartition", FROM_PARENT),
             ("reloptions reltablespace", UNSUPPORTED),
             ("relnamespace relkind relpersistence", DERIVED),
             (
@@ -525,7 +536,14 @@ const ROWS: &[Rows] = &[
         loaded: "oid tgname tgrelid tgfoid tgisinternal tgconstrrelid tgenabled",
         printed: "tgtype tgattr tgargs tgnargs tgqual tgoldtable tgnewtable tgconstraint \
                   tgdeferrable tginitdeferred",
-        left_out: &[("tgconstrindid", DERIVED), ("tgparentid", INHERITANCE)],
+        left_out: &[("tgconstrindid", DERIVED), ("tgparentid", FROM_PARENT)],
+    },
+    Rows {
+        catalog: "pg_inherits",
+        of: "partitions",
+        loaded: "inhrelid inhparent",
+        printed: "",
+        left_out: &[("inhseqno", DERIVED), ("inhdetachpending", STATE)],
     },
     Rows {
         catalog: "pg_policy",

@@ -171,7 +171,7 @@ impl Catalog {
 
         let schemas =
             raw::schema::load_with_exclusions(&shared)?.collect_into("schema", &mut oid_indexes);
-        let tables = raw::table::load_with_exclusions(&mut tx, &shared)
+        let mut tables = raw::table::load_with_exclusions(&mut tx, &shared)
             .await?
             .collect_into("table", &mut oid_indexes);
         let views = raw::view::load_with_exclusions(&mut tx, &shared)
@@ -201,12 +201,15 @@ impl Catalog {
         let sequences = raw::sequence::load_with_exclusions(&mut tx, &shared)
             .await?
             .collect_into("sequence", &mut oid_indexes);
-        let indexes = raw::index::load_with_exclusions(&mut tx, &shared)
-            .await?
-            .collect_into("index", &mut oid_indexes);
-        let constraints = raw::constraint::load_with_exclusions(&mut tx, &shared)
-            .await?
-            .collect_into("constraint", &mut oid_indexes);
+        let mut indexes = raw::index::load_with_exclusions(&mut tx, &shared).await?;
+        let mut constraints = raw::constraint::load_with_exclusions(&mut tx, &shared).await?;
+        table::add_from_parent(
+            &mut tables,
+            std::mem::take(&mut constraints.from_parent),
+            std::mem::take(&mut indexes.from_parent),
+        );
+        let indexes = indexes.collect_into("index", &mut oid_indexes);
+        let constraints = constraints.collect_into("constraint", &mut oid_indexes);
         let triggers = raw::trigger::load_with_exclusions(&mut tx, &shared)
             .await?
             .collect_into("trigger", &mut oid_indexes);
@@ -303,10 +306,24 @@ impl Catalog {
         self.rebuild_reverse_deps();
     }
 
+    /// What partitions have from their parents, with what each depends on. These
+    /// aren't objects of the catalog, but something can use one: a view that
+    /// groups by a partition's primary key.
+    pub(crate) fn partition_parts(&self) -> impl Iterator<Item = (DbObjectId, &[Dependency])> {
+        let tables = self.tables.iter();
+        tables.flat_map(|table| table.from_parent.dependencies())
+    }
+
     /// Rebuild `reverse_deps` from the current `forward_deps`.
     pub(crate) fn rebuild_reverse_deps(&mut self) {
         self.reverse_deps.clear();
-        for (object_id, deps) in &self.forward_deps {
+        let objects = self.forward_deps.iter();
+        let objects = objects.map(|(id, deps)| (id.clone(), deps.as_slice()));
+        let from_parents = self
+            .tables
+            .iter()
+            .flat_map(|t| t.from_parent.dependencies());
+        for (object_id, deps) in objects.chain(from_parents) {
             for dep in deps {
                 let dependent = AttrTarget {
                     object: object_id.clone(),
@@ -388,6 +405,19 @@ impl Catalog {
         self.tables
             .iter()
             .find(|t| t.schema == schema && t.name == name)
+    }
+
+    /// The table that this one is a partition of, the one that is a partition of,
+    /// and so on.
+    pub fn parents_of(&self, table: &DbObjectId) -> Vec<DbObjectId> {
+        let parent = |id: &DbObjectId| match id {
+            DbObjectId::Table { schema, name } => {
+                let table = self.find_table(schema, name)?;
+                table.settings.partition_of.as_ref().map(|of| of.parent())
+            }
+            _ => None,
+        };
+        std::iter::successors(parent(table), parent).collect()
     }
 
     pub fn find_index(&self, schema: &str, name: &str) -> Option<&index::Index> {

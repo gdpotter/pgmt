@@ -22,11 +22,11 @@ use crate::catalog::collation::CollationRef;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::sequence::SequenceSettings;
 use crate::catalog::table::{
-    Column, Generated, GeneratedStorage, Identity, IdentityKind, Table, TableSettings,
+    Column, Generated, GeneratedStorage, Identity, IdentityKind, PartitionOf, Table, TableSettings,
 };
 use crate::render::quote_ident;
 
-/// One `pg_class` row of `relkind = 'r'`, before names are resolved and OIDs are
+/// One `pg_class` row of `relkind = 'r'` or `'p'`, before names are resolved and OIDs are
 /// discarded.
 #[derive(Debug, Clone)]
 pub struct RawTable {
@@ -40,6 +40,12 @@ pub struct RawTable {
     pub reloptions: Option<Vec<String>>,
     /// The `reloptions` of the TOAST table.
     pub toast_reloptions: Option<Vec<String>>,
+    /// `pg_get_partkeydef` of a partitioned table.
+    pub partition_key: Option<String>,
+    /// `pg_get_expr(relpartbound)` of a partition, and the table it is part of.
+    pub partition_bound: Option<String>,
+    pub parent_namespace: Option<Oid>,
+    pub parent_name: Option<String>,
 }
 
 /// One `pg_attribute` row of a table, with its default/generation expression.
@@ -229,7 +235,13 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
         table.settings = TableSettings {
             unlogged: row.persistence == "u",
             storage_parameters: with_toast_parameters(&row.reloptions, &row.toast_reloptions),
+            partition_key: row.partition_key.clone(),
+            partition_of: partition_of(row, shared)?,
         };
+        // The parent of a partition, and what a partition key's expressions use.
+        let used = shared.column_references(Class::PgClass, row.oid, 0);
+        table.depends_on.extend(used);
+        dedup_preserving_order(&mut table.depends_on);
 
         kept.insert(row.oid.0, converted.objects.len());
         converted.objects.push(ConvertedTable {
@@ -298,15 +310,18 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
             table.depends_on.push(dependency);
         }
 
+        // From PostgreSQL 17 on, a partition's column says it is an identity too,
+        // but the parent's is the only one there is.
+        let is_partition = table.settings.partition_of.is_some();
         let identity = match IdentityKind::from_attidentity(row.attidentity.as_deref()) {
-            Some(kind) => Some(Identity {
+            Some(kind) if !is_partition => Some(Identity {
                 kind,
                 sequence: identity_sequences
                     .get(&(row.attrelid.0, row.attnum))
                     .with_context(|| format!("identity column {} has no sequence", row.name))?
                     .clone(),
             }),
-            None => None,
+            _ => None,
         };
         let storage = GeneratedStorage::from_attgenerated(row.attgenerated.as_deref());
         let (default, generated) = match (row.expression.clone(), storage) {
@@ -361,6 +376,21 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
     Ok(converted)
 }
 
+fn partition_of(row: &RawTable, shared: &SharedCatalog) -> Result<Option<PartitionOf>> {
+    let (Some(bound), Some(namespace), Some(name)) =
+        (&row.partition_bound, row.parent_namespace, &row.parent_name)
+    else {
+        return Ok(None);
+    };
+    let schema = shared.namespaces.name(namespace);
+    let schema = schema.with_context(|| format!("table {name} has no namespace entry"))?;
+    Ok(Some(PartitionOf {
+        schema: schema.to_string(),
+        name: name.clone(),
+        bound: bound.clone(),
+    }))
+}
+
 async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
     let rows = sqlx::query!(
         r#"
@@ -372,10 +402,16 @@ async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
             c.relforcerowsecurity AS "rls_forced!",
             c.relpersistence::text AS "persistence!",
             c.reloptions AS "reloptions?",
-            toast.reloptions AS "toast_reloptions?"
+            toast.reloptions AS "toast_reloptions?",
+            pg_catalog.pg_get_partkeydef(c.oid) AS "partition_key?",
+            pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS "partition_bound?",
+            parent.relnamespace AS "parent_namespace?",
+            parent.relname AS "parent_name?"
         FROM pg_class c
         LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid
-        WHERE c.relkind = 'r'
+        LEFT JOIN pg_inherits i ON c.relispartition AND i.inhrelid = c.oid
+        LEFT JOIN pg_class parent ON parent.oid = i.inhparent
+        WHERE c.relkind IN ('r', 'p')
         ORDER BY c.oid
         "#
     )
@@ -393,6 +429,10 @@ async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
             persistence: row.persistence,
             reloptions: row.reloptions,
             toast_reloptions: row.toast_reloptions,
+            partition_key: row.partition_key,
+            partition_bound: row.partition_bound,
+            parent_namespace: row.parent_namespace,
+            parent_name: row.parent_name,
         })
         .collect())
 }
@@ -418,7 +458,7 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             ad.oid AS "expression_oid?",
             nn.oid AS "not_null_oid?"
         FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')
         JOIN pg_type t ON t.oid = a.atttypid
         LEFT JOIN pg_attrdef ad
           ON ad.adrelid = a.attrelid

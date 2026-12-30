@@ -274,7 +274,9 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
     // internal ('i') one points at what the object goes with. The exception is a
     // generated column: before PostgreSQL 15 what its expression names is recorded
     // as automatic, under the column itself instead of its `pg_attrdef` row, and
-    // dropping it would silently drop the column.
+    // dropping it would silently drop the column. An index or constraint that a
+    // partition has from its parent goes with the parent's ('P') and with the
+    // partition ('S').
     //
     // Objects created by initdb have OIDs below 16384 and are never pgmt's.
     let rows = sqlx::query!(
@@ -329,7 +331,7 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
         LEFT JOIN pg_collation coll
           ON d.refclassid = 'pg_collation'::regclass AND coll.oid = d.refobjid
         WHERE d.objid >= 16384
-          AND d.deptype IN ('n', 'a', 'i')
+          AND d.deptype IN ('n', 'a', 'i', 'P', 'S')
         ORDER BY 1, 2, 3, 4, 5, 6, 10
         "#
     )

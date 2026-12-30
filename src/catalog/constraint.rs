@@ -117,6 +117,13 @@ impl Constraint {
         }
     }
 
+    pub fn table(&self) -> DbObjectId {
+        DbObjectId::Table {
+            schema: self.schema.clone(),
+            name: self.table_name.clone(),
+        }
+    }
+
     pub fn is_primary_key(&self) -> bool {
         matches!(self.constraint_type, ConstraintType::PrimaryKey { .. })
     }
