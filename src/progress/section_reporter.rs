@@ -45,10 +45,15 @@ impl SectionReporter {
         }
     }
 
-    pub fn retry(&self, _name: &str, attempt: u32, error: &anyhow::Error, delay: Duration) {
+    pub fn retry(&self, attempt: u32, error: &sqlx::Error, lock_timeout: bool, delay: Duration) {
         let delay_str = format_duration(delay);
+        let failure = if lock_timeout {
+            "Lock timeout"
+        } else {
+            "Failed"
+        };
         println!(
-            "    {} Lock timeout on attempt {} (retrying in {}...)",
+            "    {} {failure} on attempt {} (retrying in {}...)",
             style("⚠").yellow(),
             attempt,
             style(&delay_str).yellow()

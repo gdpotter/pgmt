@@ -221,18 +221,7 @@ impl SectionExecutor {
             return Ok(());
         }
 
-        let result = match section.mode {
-            TransactionMode::Transactional => {
-                self.execute_transactional(migration_version, section).await
-            }
-            TransactionMode::NonTransactional => {
-                self.execute_non_transactional(migration_version, section)
-                    .await
-            }
-            TransactionMode::Autocommit => {
-                self.execute_autocommit(migration_version, section).await
-            }
-        };
+        let result = self.execute_with_retries(migration_version, section).await;
 
         match &result {
             Ok(_) => {}
@@ -244,15 +233,15 @@ impl SectionExecutor {
         result
     }
 
-    /// Execute section in a transaction
-    async fn execute_transactional(
+    /// Run a section, again if it fails and its retry settings allow it, and
+    /// record how it ended.
+    async fn execute_with_retries(
         &mut self,
         migration_version: u64,
         section: &MigrationSection,
     ) -> Result<()> {
         self.reporter
             .start_section(&section.name, section.description.as_deref());
-
         let start = Instant::now();
         record_section_start(
             &self.pool,
@@ -263,47 +252,117 @@ impl SectionExecutor {
         )
         .await?;
 
-        let mut tx = self.pool.begin().await?;
+        let retry = section.retry_config.clone().unwrap_or_default();
+        let mut attempt = 1;
+        let error = loop {
+            self.reporter.attempt(attempt, retry.attempts);
+            let error = match self.attempt(migration_version, section, start).await? {
+                Ok(rows) => {
+                    self.reporter.complete_section_with_retry(
+                        &section.name,
+                        start.elapsed(),
+                        Some(rows as usize),
+                        attempt,
+                        retry.attempts,
+                    );
+                    return Ok(());
+                }
+                Err(error) => error,
+            };
 
-        let timeout_ms = section.timeout.as_millis();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SET LOCAL statement_timeout = '{}'",
-            timeout_ms
-        )))
-        .execute(&mut *tx)
-        .await?;
-
-        if let Some(lock_timeout) = section.lock_timeout {
-            let lock_timeout_ms = lock_timeout.as_millis();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SET LOCAL lock_timeout = '{}'",
-                lock_timeout_ms
-            )))
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        // Execute SQL - use raw execute to support multiple statements
-        use sqlx::Executor;
-        let result = match tx.execute(sqlx::AssertSqlSafe(section.sql.clone())).await {
-            Ok(result) => result,
-            Err(e) => {
-                tx.rollback().await?;
-                record_section_failed(
-                    &self.pool,
-                    &self.tracking_table,
-                    migration_version,
-                    self.is_baseline,
-                    &section.name,
-                    &e.to_string(),
-                )
-                .await?;
-                return Err(format_section_error(e, section));
+            let lock_timeout = classify_timeout_error(&error) == Some(TimeoutKind::Lock);
+            let may_retry = !lock_timeout || retry.on_lock_timeout == LockTimeoutAction::Retry;
+            if attempt >= retry.attempts || !may_retry {
+                break error;
             }
+            let delay = calculate_retry_delay(&retry, attempt);
+            self.reporter.retry(attempt, &error, lock_timeout, delay);
+            tokio::time::sleep(delay).await;
+            attempt += 1;
         };
 
-        let duration = start.elapsed();
-        let rows = result.rows_affected() as i64;
+        // A failed CREATE INDEX CONCURRENTLY leaves an invalid index behind,
+        // which has to be dropped by hand. In a transaction there can't be one.
+        let guidance = match section.mode {
+            TransactionMode::Transactional => None,
+            TransactionMode::NonTransactional | TransactionMode::Autocommit => {
+                detect_invalid_index_guidance(&self.pool).await
+            }
+        };
+        let with_guidance = |message: String| match &guidance {
+            Some(note) => format!("{message}\n\n{note}"),
+            None => message,
+        };
+        record_section_failed(
+            &self.pool,
+            &self.tracking_table,
+            migration_version,
+            self.is_baseline,
+            &section.name,
+            &with_guidance(error.to_string()),
+        )
+        .await?;
+
+        let error = format_section_error(error, section);
+        Err(match guidance {
+            Some(_) => anyhow::anyhow!(with_guidance(error.to_string())),
+            None => error,
+        })
+    }
+
+    /// Run a section's SQL once and record it as completed, returning the rows it
+    /// affected. The inner error is the section's own, which can be retried.
+    async fn attempt(
+        &self,
+        migration_version: u64,
+        section: &MigrationSection,
+        start: Instant,
+    ) -> Result<sqlx::Result<i64>> {
+        if section.mode == TransactionMode::Transactional {
+            return self
+                .attempt_in_transaction(migration_version, section, start)
+                .await;
+        }
+        let rows = match self.run_outside_transaction(section).await {
+            Ok(result) => result.rows_affected() as i64,
+            Err(error) => return Ok(Err(error)),
+        };
+        record_section_complete(
+            &self.pool,
+            &self.tracking_table,
+            migration_version,
+            self.is_baseline,
+            &section.name,
+            Some(rows),
+            start.elapsed().as_millis() as i64,
+        )
+        .await?;
+        Ok(Ok(rows))
+    }
+
+    async fn attempt_in_transaction(
+        &self,
+        migration_version: u64,
+        section: &MigrationSection,
+        start: Instant,
+    ) -> Result<sqlx::Result<i64>> {
+        let mut tx = self.pool.begin().await?;
+        for timeout in timeouts(section) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL {timeout}")))
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        // Sent as it is, since a section can hold several statements.
+        use sqlx::Executor;
+        let rows = match tx.execute(sqlx::AssertSqlSafe(section.sql.clone())).await {
+            Ok(result) => result.rows_affected() as i64,
+            Err(error) => {
+                // The section's own error is the one to report.
+                tx.rollback().await.ok();
+                return Ok(Err(error));
+            }
+        };
 
         // Record completion inside the section's transaction, before commit, so
         // the `completed` tracking row and the section's DDL commit atomically:
@@ -317,119 +376,18 @@ impl SectionExecutor {
             self.is_baseline,
             &section.name,
             Some(rows),
-            duration.as_millis() as i64,
+            start.elapsed().as_millis() as i64,
         )
         .await?;
 
-        tx.commit().await?;
-
-        self.reporter
-            .complete_section(&section.name, duration, Some(rows as usize));
-
-        Ok(())
-    }
-
-    /// Execute section without transaction (for CONCURRENTLY, etc.)
-    async fn execute_non_transactional(
-        &mut self,
-        migration_version: u64,
-        section: &MigrationSection,
-    ) -> Result<()> {
-        self.reporter
-            .start_section(&section.name, section.description.as_deref());
-
-        let default_retry_config = RetryConfig::default();
-        let retry_config = section
-            .retry_config
-            .as_ref()
-            .unwrap_or(&default_retry_config);
-        let start = Instant::now();
-
-        record_section_start(
-            &self.pool,
-            &self.tracking_table,
-            migration_version,
-            self.is_baseline,
-            &section.name,
-        )
-        .await?;
-
-        // Retry loop
-        for attempt in 1..=retry_config.attempts {
-            self.reporter.attempt(attempt, retry_config.attempts);
-
-            match self.run_outside_transaction(section).await {
-                Ok(result) => {
-                    let duration = start.elapsed();
-                    let rows = result.rows_affected() as i64;
-
-                    record_section_complete(
-                        &self.pool,
-                        &self.tracking_table,
-                        migration_version,
-                        self.is_baseline,
-                        &section.name,
-                        Some(rows),
-                        duration.as_millis() as i64,
-                    )
-                    .await?;
-
-                    self.reporter.complete_section_with_retry(
-                        &section.name,
-                        duration,
-                        Some(rows as usize),
-                        attempt,
-                        retry_config.attempts,
-                    );
-
-                    return Ok(());
-                }
-                Err(e) => {
-                    let is_lock_timeout = classify_timeout_error(&e) == Some(TimeoutKind::Lock);
-                    let should_retry = attempt < retry_config.attempts
-                        && (retry_config.on_lock_timeout == LockTimeoutAction::Retry
-                            || !is_lock_timeout);
-
-                    if should_retry {
-                        let delay = calculate_retry_delay(retry_config, attempt);
-                        self.reporter
-                            .retry(&section.name, attempt, &e.into(), delay);
-
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    } else {
-                        // Final attempt failed. Before recording the failure,
-                        // run a read-only probe for INVALID indexes left behind
-                        // by a failed/interrupted CREATE INDEX CONCURRENTLY, so
-                        // the enriched guidance lands in `last_error` too. This
-                        // never auto-drops anything and never parses the SQL.
-                        let guidance = detect_invalid_index_guidance(&self.pool).await;
-
-                        let recorded_error = match &guidance {
-                            Some(note) => format!("{}\n\n{}", e, note),
-                            None => e.to_string(),
-                        };
-                        record_section_failed(
-                            &self.pool,
-                            &self.tracking_table,
-                            migration_version,
-                            self.is_baseline,
-                            &section.name,
-                            &recorded_error,
-                        )
-                        .await?;
-
-                        let formatted = format_section_error(e, section);
-                        return Err(match guidance {
-                            Some(note) => anyhow::anyhow!("{}\n\n{}", formatted, note),
-                            None => formatted,
-                        });
-                    }
-                }
-            }
+        // PostgreSQL can refuse the commit, as it does for a deferred constraint
+        // that doesn't hold. If the connection broke instead, the section may
+        // have been committed, so it is neither retried nor recorded as failed.
+        match tx.commit().await {
+            Ok(()) => Ok(Ok(rows)),
+            Err(error) if error.as_database_error().is_some() => Ok(Err(error)),
+            Err(error) => Err(error.into()),
         }
-
-        unreachable!()
     }
 
     /// Run a section's SQL outside of a transaction, under its timeouts.
@@ -442,15 +400,8 @@ impl SectionExecutor {
         section: &MigrationSection,
     ) -> sqlx::Result<PgQueryResult> {
         let mut connection = self.pool.acquire().await?;
-        let mut timeouts = vec![format!(
-            "SET statement_timeout = '{}'",
-            section.timeout.as_millis()
-        )];
-        if let Some(lock_timeout) = section.lock_timeout {
-            timeouts.push(format!("SET lock_timeout = '{}'", lock_timeout.as_millis()));
-        }
-        for timeout in timeouts {
-            sqlx::query(sqlx::AssertSqlSafe(timeout))
+        for timeout in timeouts(section) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("SET {timeout}")))
                 .execute(&mut *connection)
                 .await?;
         }
@@ -467,61 +418,6 @@ impl SectionExecutor {
             }
         }
         result
-    }
-
-    /// Execute section with autocommit (for batch processing)
-    async fn execute_autocommit(
-        &mut self,
-        migration_version: u64,
-        section: &MigrationSection,
-    ) -> Result<()> {
-        self.reporter
-            .start_section(&section.name, section.description.as_deref());
-
-        let start = Instant::now();
-        record_section_start(
-            &self.pool,
-            &self.tracking_table,
-            migration_version,
-            self.is_baseline,
-            &section.name,
-        )
-        .await?;
-
-        let result = match self.run_outside_transaction(section).await {
-            Ok(result) => result,
-            Err(e) => {
-                record_section_failed(
-                    &self.pool,
-                    &self.tracking_table,
-                    migration_version,
-                    self.is_baseline,
-                    &section.name,
-                    &e.to_string(),
-                )
-                .await?;
-                return Err(format_section_error(e, section));
-            }
-        };
-
-        let duration = start.elapsed();
-        let rows = result.rows_affected() as i64;
-
-        record_section_complete(
-            &self.pool,
-            &self.tracking_table,
-            migration_version,
-            self.is_baseline,
-            &section.name,
-            Some(rows),
-            duration.as_millis() as i64,
-        )
-        .await?;
-
-        self.reporter
-            .complete_section(&section.name, duration, Some(rows as usize));
-
-        Ok(())
     }
 
     /// Execute section in validation mode (no retries, no timeouts, no tracking)
@@ -544,6 +440,18 @@ impl SectionExecutor {
 
         Ok(())
     }
+}
+
+/// A section's timeouts, as assignments for `SET`.
+fn timeouts(section: &MigrationSection) -> Vec<String> {
+    let mut timeouts = vec![format!(
+        "statement_timeout = '{}'",
+        section.timeout.as_millis()
+    )];
+    if let Some(lock_timeout) = section.lock_timeout {
+        timeouts.push(format!("lock_timeout = '{}'", lock_timeout.as_millis()));
+    }
+    timeouts
 }
 
 /// Send a section's SQL without a transaction around it.

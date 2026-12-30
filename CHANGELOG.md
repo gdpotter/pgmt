@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a full `pgmt apply`, pgmt now names anything in the dev database that still differs from your schema files. It only compared the number of tables, views, and functions, so it missed other differences, and `--safe-only` warned about a `Table count mismatch` for changes it had skipped on purpose.
 - `pgmt apply --watch` now keeps other applies out for as long as it runs, not just for the first ten minutes. An apply that was killed no longer blocks the next one.
 - `pgmt migrate validate --format json` now prints only JSON on stdout, so it can be piped to `jq`. In every command, messages about replaying migrations and waiting for Docker go to stderr, and `--quiet` leaves out the replay ones.
+- `retry_attempts`, `retry_delay`, `retry_backoff`, and `on_lock_timeout` now work in every section. They were ignored outside `non-transactional` sections, so an ordinary section with `on_lock_timeout="retry"` failed at the first lock timeout.
+- A section that fails when its transaction commits, as it can with a deferred constraint, is now recorded as failed. It stayed marked as running.
 - pgmt no longer leaves a shadow container running when it is interrupted, or fails, while the container starts. If the container stops right away, pgmt now shows its logs instead of `no 5432/tcp port mapping`.
 
 ## 0.6.8 - 2026-12-28
