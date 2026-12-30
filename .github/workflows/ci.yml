@@ -75,7 +75,12 @@ jobs:
       matrix:
         pg_version:
           [13-alpine, 14-alpine, 15-alpine, 16-alpine, 17-alpine, 18-alpine, 19-alpine]
-    
+
+    env:
+      # The tests spend more CPU time in unoptimized code than in PostgreSQL. Set
+      # for the whole job, since the cache key depends on it.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:${{ matrix.pg_version }}
