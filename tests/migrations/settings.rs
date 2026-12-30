@@ -21,12 +21,12 @@ async fn migrate(
         .collect())
 }
 
-/// Create each of these, and migrate from each to the next.
+/// Migrate from each of these to the next, and from the last to the first. That
+/// creates each of them too: see [`MigrationTestHelper::run_migration_test`].
 async fn migrate_through(setup: &[&str], alternatives: &[&str]) -> Result<()> {
     let helper = MigrationTestHelper::new().await;
     let mut previous = alternatives[alternatives.len() - 1];
     for alternative in alternatives {
-        migrate(&helper, setup, &[], &[alternative]).await?;
         let sql = migrate(&helper, setup, &[previous], &[alternative]).await?;
         assert!(!sql.is_empty(), "nothing from {previous} to {alternative}");
         previous = alternative;
@@ -360,7 +360,6 @@ async fn test_trigger_states() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
     for (i, to) in states.iter().enumerate() {
         let from = &states[(i + states.len() - 1) % states.len()];
-        migrate(&helper, &setup, &[], to).await?;
         let sql = migrate(&helper, &setup, from, to).await?;
         assert!(!sql.is_empty(), "nothing from {from:?} to {to:?}");
     }
