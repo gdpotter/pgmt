@@ -60,7 +60,17 @@ const NOT_NEEDED: &[Known] = &[
 /// key's internal triggers, the members of an operator family, and what a
 /// partition has because its parent does.
 const PG_DEPEND_EDGES: &str = r#"
-WITH ns AS (
+WITH RECURSIVE
+-- The parts a foreign key has for each partition of the table it references.
+foreign_key_part (oid, whole) AS (
+    SELECT part.oid, whole.oid FROM pg_constraint part
+      JOIN pg_constraint whole ON whole.oid = part.conparentid AND whole.conrelid = part.conrelid
+    UNION
+    SELECT part.oid, whole.oid FROM foreign_key_part part
+      JOIN pg_constraint middle ON middle.oid = part.whole
+      JOIN pg_constraint whole ON whole.oid = middle.conparentid AND whole.conrelid = middle.conrelid
+),
+ns AS (
     SELECT oid, nspname FROM pg_namespace
     WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema'
 ),
@@ -147,7 +157,12 @@ raw_id (classid, objid, id) AS (
              WHEN c.contype = 'n' THEN rel.id
              WHEN c.contype = 't' THEN (SELECT format('trigger %s.%s.%s', n.nspname, r.relname, t.tgname)
                                           FROM pg_trigger t WHERE t.tgconstraint = c.oid)
-             ELSE format('constraint %s.%s.%s', n.nspname, r.relname, c.conname) END
+             ELSE format('constraint %s.%s.%s', n.nspname, r.relname, COALESCE(
+                (SELECT min(whole.conname) FROM foreign_key_part part
+                   JOIN pg_constraint whole ON whole.oid = part.whole
+                  WHERE part.oid = c.oid AND NOT EXISTS (
+                    SELECT 1 FROM foreign_key_part further WHERE further.oid = part.whole)),
+                c.conname)) END
         FROM pg_constraint c JOIN ns n ON n.oid = c.connamespace
         LEFT JOIN rel ON rel.oid = c.conrelid LEFT JOIN pg_class r ON r.oid = c.conrelid
     UNION ALL SELECT 'pg_trigger'::regclass, t.oid, format('trigger %s.%s.%s', n.nspname, r.relname, t.tgname)
@@ -156,13 +171,13 @@ raw_id (classid, objid, id) AS (
     UNION ALL SELECT 'pg_policy'::regclass, p.oid, format('policy %s.%s.%s', n.nspname, r.relname, p.polname)
         FROM pg_policy p JOIN pg_class r ON r.oid = p.polrelid JOIN ns n ON n.oid = r.relnamespace
 ),
--- What a partition has from its parent, and what a foreign key has for each
--- partition of the table it references.
+-- What a partition has from its parent.
 from_parent (classid, objid) AS (
     SELECT 'pg_class'::regclass::oid, oid FROM pg_class
      WHERE relkind IN ('i', 'I') AND relispartition
     UNION ALL SELECT 'pg_constraint'::regclass, oid FROM pg_constraint
-     WHERE conrelid <> 0 AND (conparentid <> 0
+     WHERE conrelid <> 0 AND oid NOT IN (SELECT oid FROM foreign_key_part)
+       AND (conparentid <> 0
             OR coninhcount > 0 AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = conrelid AND c.relispartition))
     UNION ALL SELECT 'pg_trigger'::regclass, oid FROM pg_trigger WHERE tgparentid <> 0
 ),

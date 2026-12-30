@@ -28,6 +28,9 @@ struct Use {
     /// The part of `by` that has the dependency.
     part: Option<SubObject>,
     used: AttrTarget,
+    /// For a foreign key that uses a partition because it references a parent of
+    /// it: the tables that are attached for that to be so.
+    while_attached: Vec<DbObjectId>,
 }
 
 /// What a step does to the dependencies of one part of an object.
@@ -74,6 +77,15 @@ fn all_uses(catalog: &Catalog) -> Vec<Use> {
     let mut uses = Vec::new();
     for object in catalog.objects() {
         let by = object.id();
+        let constraint = match &by {
+            DbObjectId::Constraint {
+                schema,
+                table,
+                name,
+            } => catalog.find_constraint(schema, table, name),
+            _ => None,
+        };
+        let referenced = constraint.and_then(|constraint| constraint.references());
         uses.extend(object.depends_on().iter().map(|dependency| {
             Use {
                 by: by.clone(),
@@ -81,10 +93,28 @@ fn all_uses(catalog: &Catalog) -> Vec<Use> {
                     .collect(),
                 part: dependency.part.clone(),
                 used: dependency.on.clone(),
+                while_attached: referenced.as_ref().map_or_else(Vec::new, |referenced| {
+                    attached_below(referenced, &dependency.on.object, catalog)
+                }),
             }
         }));
     }
     uses
+}
+
+/// The table that `used` is or is on, and its parents up to `table`. None if it
+/// isn't in a partition of `table`.
+fn attached_below(table: &DbObjectId, used: &DbObjectId, catalog: &Catalog) -> Vec<DbObjectId> {
+    let used = match used {
+        DbObjectId::Table { .. } => Some(used.clone()),
+        _ => relation_of(used, catalog),
+    };
+    let tables: Vec<DbObjectId> =
+        std::iter::successors(used, |table| relation_of(table, catalog)).collect();
+    match tables.iter().position(|parent| parent == table) {
+        Some(position) => tables[..position].to_vec(),
+        None => vec![],
+    }
 }
 
 /// What a step removes, or changes in a way PostgreSQL refuses while it is used.
@@ -119,6 +149,18 @@ fn change(step: &MigrationStep, u: &Use) -> Change {
     // What is on a table goes with it.
     if step.operation_kind() == OperationKind::Drop && u.on.contains(&id) {
         return Change::Ends;
+    }
+    if u.while_attached.contains(&id)
+        && let MigrationStep::Table(TableOperation::Alter { actions, .. }) = step
+    {
+        let detaches = |a: &ColumnAction| matches!(a, ColumnAction::DetachFrom(_));
+        let attaches = |a: &ColumnAction| matches!(a, ColumnAction::AttachTo(_));
+        match (actions.iter().any(detaches), actions.iter().any(attaches)) {
+            (true, true) => return Change::Replaces,
+            (true, false) => return Change::Ends,
+            (false, true) => return Change::Starts,
+            (false, false) => {}
+        }
     }
     // What is done to a table's columns is done to its partitions'.
     let through_parent = matches!(step, MigrationStep::Table(TableOperation::Alter { .. }))

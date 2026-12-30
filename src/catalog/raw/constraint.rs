@@ -8,6 +8,7 @@
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
+use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
@@ -18,6 +19,7 @@ use super::shared::{Class, SharedCatalog};
 use crate::catalog::constraint::{
     Constraint, ConstraintType, Deferral, ExclusionElement, Key, Validity,
 };
+use crate::catalog::dependency::Hold;
 use crate::catalog::target::AttrTarget;
 
 /// One `pg_constraint` row, before names are resolved and OIDs are discarded.
@@ -73,9 +75,9 @@ pub struct RawConstraint {
 
     /// It is on a partition because its parent has it.
     pub is_from_parent: bool,
-    /// It is the part of a foreign key that is for one partition of the
-    /// referenced table.
-    pub is_part_of_foreign_key: bool,
+    /// The foreign key that this is a part of, for one partition of the
+    /// referenced table. That one can be a part as well.
+    pub part_of: Option<Oid>,
 }
 
 /// Everything the constraint converter reads out of `pg_catalog`.
@@ -205,13 +207,14 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             END AS "predicate?",
 
             cl.relispartition AND c.coninhcount > 0 AS "is_from_parent!",
-            COALESCE(whole.conrelid = c.conrelid, false) AS "is_part_of_foreign_key!"
+            whole.oid AS "part_of?"
 
         FROM pg_constraint c
         JOIN pg_class cl ON c.conrelid = cl.oid
         LEFT JOIN pg_class fcl ON c.confrelid = fcl.oid
         LEFT JOIN pg_index ui ON c.contype IN ('p', 'u') AND ui.indexrelid = c.conindid
-        LEFT JOIN pg_constraint whole ON whole.oid = c.conparentid
+        LEFT JOIN pg_constraint whole
+          ON whole.oid = c.conparentid AND whole.conrelid = c.conrelid
         WHERE cl.relkind IN ('r', 'p')
           AND c.contype IN ('p', 'u', 'f', 'c', 'x')
         ORDER BY c.oid
@@ -251,7 +254,7 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
             index_method: row.index_method,
             predicate: row.predicate,
             is_from_parent: row.is_from_parent,
-            is_part_of_foreign_key: row.is_part_of_foreign_key,
+            part_of: row.part_of,
         })
         .collect())
 }
@@ -299,6 +302,23 @@ pub async fn load_with_exclusions(
     Ok(converted.map(|(_, constraint)| constraint))
 }
 
+/// The parts of each foreign key that references a partitioned table. They use
+/// the partitions, so PostgreSQL doesn't drop one while the key is there.
+fn foreign_key_parts(constraints: &[RawConstraint]) -> BTreeMap<u32, Vec<Oid>> {
+    let part_of: BTreeMap<u32, u32> = constraints
+        .iter()
+        .filter_map(|row| Some((row.oid.0, row.part_of?.0)))
+        .collect();
+    let mut parts: BTreeMap<u32, Vec<Oid>> = BTreeMap::new();
+    for part in part_of.keys() {
+        let wholes = std::iter::successors(Some(part), |whole| part_of.get(whole));
+        if let Some(whole) = wholes.last() {
+            parts.entry(*whole).or_default().push(Oid(*part));
+        }
+    }
+    parts
+}
+
 /// Resolve raw constraints into logical ones, keeping each constraint's OID
 /// beside it so OID-addressed state can still be attached before the identities
 /// cross the firewall.
@@ -310,6 +330,7 @@ pub fn convert(
     shared: &SharedCatalog,
 ) -> Result<Converted<(Oid, Constraint)>> {
     let mut converted: Converted<(Oid, Constraint)> = Converted::new();
+    let parts = foreign_key_parts(&raw.constraints);
 
     for row in &raw.constraints {
         let schema = shared
@@ -341,7 +362,7 @@ pub fn convert(
             ));
             continue;
         }
-        if row.is_part_of_foreign_key {
+        if row.part_of.is_some() {
             converted.excluded.push(Excluded::new(
                 row.oid,
                 "constraint",
@@ -425,6 +446,10 @@ pub fn convert(
         let mut depends_on = shared.references(Class::PgConstraint, row.oid);
         if let Some(index) = row.index_oid {
             depends_on.extend(shared.references(Class::PgClass, index));
+        }
+        for part in parts.get(&row.oid.0).into_iter().flatten() {
+            let uses = shared.references(Class::PgConstraint, *part).into_iter();
+            depends_on.extend(uses.filter(|dependency| dependency.hold == Hold::Blocks));
         }
 
         let mut constraint = Constraint {
@@ -570,7 +595,7 @@ mod tests {
             index_method: None,
             predicate: None,
             is_from_parent: false,
-            is_part_of_foreign_key: false,
+            part_of: None,
         }
     }
 

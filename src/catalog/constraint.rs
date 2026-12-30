@@ -124,6 +124,21 @@ impl Constraint {
         }
     }
 
+    /// The table that a foreign key references.
+    pub fn references(&self) -> Option<DbObjectId> {
+        match &self.constraint_type {
+            ConstraintType::ForeignKey {
+                referenced_schema,
+                referenced_table,
+                ..
+            } => Some(DbObjectId::Table {
+                schema: referenced_schema.clone(),
+                name: referenced_table.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn is_primary_key(&self) -> bool {
         matches!(self.constraint_type, ConstraintType::PrimaryKey { .. })
     }

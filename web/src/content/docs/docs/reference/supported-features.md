@@ -99,7 +99,9 @@ leaves that to PostgreSQL.
   error. PostgreSQL can't change that, and recreating the table would lose its
   rows, so you copy them in a migration that you write.
 - **Removing a partition** from your schema files drops it with its rows. The
-  migration marks that as destructive.
+  migration marks that as destructive. If a foreign key references the
+  partitioned table, the migration detaches the partition first, and PostgreSQL
+  stops it while the foreign key still points at rows in the partition.
 - **Indexes** on a partitioned table are created on all of its partitions while
   writes to them wait. PostgreSQL can't do that `CONCURRENTLY`. To avoid the
   wait, edit the migration to create the index `ON ONLY` the partitioned table,

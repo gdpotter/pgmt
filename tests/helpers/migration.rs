@@ -34,7 +34,8 @@ pub fn assert_converged(applied: &Catalog, desired: &Catalog) -> Result<()> {
 
 /// Constraints, indexes and other settings as PostgreSQL has them, without the
 /// casts and parentheses, which move when an expression is printed and parsed
-/// again.
+/// again. PostgreSQL numbers the parts of a foreign key to a partitioned table as
+/// it makes them, so they are without their names.
 ///
 /// `assert_converged` can't notice a setting that pgmt doesn't look at, since it
 /// asks pgmt's own diff.
@@ -42,9 +43,12 @@ pub async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         r"SELECT regexp_replace(definition, '::[a-z ]+(\[\])?|[()]', '', 'g')
             FROM (
-              SELECT format('%s: %s', conname, pg_get_constraintdef(oid))
-                FROM pg_constraint
-               WHERE conrelid >= 16384 AND contype <> 'n'
+              SELECT format('%s: %s', CASE WHEN whole.oid IS NULL THEN c.conname END,
+                            pg_get_constraintdef(c.oid))
+                FROM pg_constraint c
+                LEFT JOIN pg_constraint whole
+                  ON whole.oid = c.conparentid AND whole.conrelid = c.conrelid
+               WHERE c.conrelid >= 16384 AND c.contype <> 'n'
               UNION ALL
               SELECT pg_get_indexdef(i.indexrelid)
                 FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid

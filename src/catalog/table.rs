@@ -193,7 +193,7 @@ impl Table {
 
 impl FromParent {
     /// What each of these depends on.
-    pub(super) fn dependencies(&self) -> impl Iterator<Item = (DbObjectId, &[Dependency])> {
+    pub(crate) fn dependencies(&self) -> impl Iterator<Item = (DbObjectId, &[Dependency])> {
         let constraints = self.constraints.iter().map(|c| (c.id(), c.depends_on()));
         let indexes = self.indexes.iter().map(|i| (i.id(), i.depends_on()));
         constraints.chain(indexes)

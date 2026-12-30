@@ -49,7 +49,10 @@ pub fn refuse_changed_keys(old: &Catalog, new: &Catalog) -> Result<()> {
 }
 
 /// A plan's two catalogs, and the tables that it moves in between: those that
-/// change parent or bounds, become a partition, or stop being one.
+/// change parent or bounds, become a partition, or stop being one. A partition
+/// that is dropped stops being one first if a foreign key to its parent stays.
+/// PostgreSQL would refuse to drop it, but detaches it once it has checked that
+/// no row in it is referenced.
 pub struct Moves<'a> {
     /// The old catalog as it is once they are detached.
     pub old: Cow<'a, Catalog>,
@@ -84,6 +87,20 @@ impl<'a> Moves<'a> {
             }));
             moved.insert(table.id());
         }
+        for table in &old.tables {
+            if let Some(parent) = &table.settings.partition_of
+                && new.find_table(&table.schema, &table.name).is_none()
+                && new.find_table(&parent.schema, &parent.name).is_some()
+                && foreign_key_stays(&old.parents_of(&table.id()), old, new)
+            {
+                steps.push(MigrationStep::Table(TableOperation::Alter {
+                    schema: table.schema.clone(),
+                    name: table.name.clone(),
+                    actions: vec![ColumnAction::DetachFrom(parent.clone())],
+                }));
+                moved.insert(table.id());
+            }
+        }
         let detached = |catalog: &'a Catalog| match moved.is_empty() {
             true => Cow::Borrowed(catalog),
             false => Cow::Owned(detached(catalog, &moved)),
@@ -96,10 +113,44 @@ impl<'a> Moves<'a> {
     }
 }
 
+/// Whether both catalogs have a foreign key that references one of `tables`.
+fn foreign_key_stays(tables: &[DbObjectId], old: &Catalog, new: &Catalog) -> bool {
+    old.constraints.iter().any(|constraint| {
+        constraint
+            .references()
+            .is_some_and(|referenced| tables.contains(&referenced))
+            && new
+                .find_constraint(&constraint.schema, &constraint.table_name, &constraint.name)
+                .is_some()
+    })
+}
+
 /// The catalog with these tables on their own, having kept what they got from
-/// their parents.
+/// their parents. A foreign key to a parent no longer uses them.
 fn detached(catalog: &Catalog, moved: &BTreeSet<DbObjectId>) -> Catalog {
+    let with_partitions: BTreeSet<DbObjectId> = catalog
+        .tables
+        .iter()
+        .map(|table| table.id())
+        .filter(|id| moved.contains(id) || catalog.parents_of(id).iter().any(|p| moved.contains(p)))
+        .collect();
     let mut catalog = catalog.clone();
+    let tables = catalog.tables.iter();
+    let tables = tables.filter(|table| with_partitions.contains(&table.id()));
+    let mut on_their_own: BTreeSet<DbObjectId> = with_partitions.clone();
+    on_their_own.extend(tables.flat_map(|t| t.from_parent.dependencies().map(|(id, _)| id)));
+    for constraint in &mut catalog.constraints {
+        let to_parent = constraint
+            .references()
+            .is_some_and(|referenced| !with_partitions.contains(&referenced));
+        if to_parent {
+            constraint
+                .depends_on
+                .retain(|d| d.hold != Hold::Blocks || !on_their_own.contains(&d.on.object));
+            let uses = constraint.depends_on.clone();
+            catalog.forward_deps.insert(constraint.id(), uses);
+        }
+    }
     for table in &mut catalog.tables {
         let id = table.id();
         if !moved.contains(&id) {

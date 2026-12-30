@@ -391,3 +391,60 @@ async fn test_index_attached_partition_by_partition() -> Result<()> {
     assert_eq!(sql(&plan(&at_once, &attached)?), [] as [String; 0]);
     Ok(())
 }
+
+const REFS: &str = "CREATE TABLE refs (id int, at date, FOREIGN KEY (id, at) REFERENCES events)";
+
+/// PostgreSQL drops a partition that a foreign key uses only once it is
+/// detached, which checks that none of its rows is referenced.
+#[tokio::test]
+async fn test_drop_a_partition_of_a_referenced_table() -> Result<()> {
+    let refs = REFS;
+    let drop_26 = [
+        "ALTER TABLE \"public\".\"events\" DETACH PARTITION \"public\".\"events_2026\";",
+        "DROP TABLE \"public\".\"events_2026\";",
+    ];
+    assert_eq!(
+        migrate(&[EVENTS, E26, E27, refs], &[EVENTS, E27, refs]).await?,
+        drop_26
+    );
+
+    // Nothing is in the way when the foreign key goes too.
+    let bare = "CREATE TABLE refs (id int, at date)";
+    let statements = migrate(&[EVENTS, E26, refs], &[EVENTS, bare]).await?;
+    assert_eq!(statements.len(), 2, "{statements:#?}");
+    assert!(statements[0].contains("DROP CONSTRAINT"), "{statements:#?}");
+    migrate(&[EVENTS, E26, refs], &[EVENTS]).await?;
+    migrate(&[EVENTS, E26, refs], &[]).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_change_nested_partitions_of_a_referenced_table() -> Result<()> {
+    let refs = REFS;
+    let split = format!("{E26} PARTITION BY LIST (id)");
+    let one = "CREATE TABLE events_2026_1 PARTITION OF events_2026 FOR VALUES IN (1)";
+    let nested = [EVENTS, &split, one, refs];
+    migrate(&nested, &[EVENTS, &split, refs]).await?;
+    migrate(&nested, &[EVENTS, refs]).await?;
+    migrate(&[EVENTS, refs], &nested).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_change_a_table_that_references_partitions() -> Result<()> {
+    let refs = REFS;
+    let wider = E26.replace("2027", "2028");
+    let moved = migrate(&[EVENTS, E26, refs], &[EVENTS, &wider, refs]).await?;
+    assert_eq!(moved.len(), 2, "{moved:#?}");
+
+    let cascading = refs.replace("events)", "events ON DELETE CASCADE)");
+    migrate(&[EVENTS, E26, E27, refs], &[EVENTS, E27, &cascading]).await?;
+
+    let to_self = EVENTS.replace(
+        "PRIMARY KEY (id, at)",
+        "up int, PRIMARY KEY (id, at), FOREIGN KEY (up, at) REFERENCES events",
+    );
+    migrate(&[&to_self, E26, E27], &[&to_self, E27]).await?;
+    migrate(&[], &[&to_self, E26]).await?;
+    Ok(())
+}

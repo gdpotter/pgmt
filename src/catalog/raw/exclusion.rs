@@ -107,7 +107,7 @@ pub enum ExclusionReason {
     /// one. Constraints and indexes are kept in [`Converted::from_parent`].
     FromParent,
     /// A foreign key that references a partitioned table has one of these for
-    /// each partition of it.
+    /// each partition of it. What it uses, the foreign key does.
     PartOfForeignKey,
 }
 
