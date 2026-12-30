@@ -1,7 +1,7 @@
 //! Every column of the PostgreSQL catalogs a load reads must be accounted for.
 //!
-//! A setting that isn't loaded is lost silently: an object is created without it,
-//! and a change to it plans nothing. Here each column is either loaded or left
+//! A setting that isn't loaded is lost: an object is created without it, and a
+//! change to it plans nothing. Here each column is either loaded or left
 //! out for a reason, so that one nobody thought of, or one a new version of
 //! PostgreSQL adds, fails the test.
 //!
@@ -32,7 +32,7 @@ const STATE: &str = "state or statistics, not part of the definition";
 const DERIVED: &str = "follows from the rest of the definition";
 const INHERITANCE: &str = "inheritance and partitions aren't supported";
 const NOT_HERE: &str = "this kind can't have it";
-const UNSUPPORTED: &str = "not supported: it is lost, and a change to it is ignored";
+const UNSUPPORTED: &str = "not supported: it is lost, with a warning";
 
 /// Columns left out for every kind of row in a catalog.
 const LEFT_OUT_EVERYWHERE: &[(&str, &[LeftOut])] = &[

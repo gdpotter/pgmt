@@ -27,7 +27,7 @@ Requires PostgreSQL 13 or later.
 | Domains                | 🚧     | Create/drop; some `ALTER DOMAIN` constraint operations missing                                                                                                                             |
 | Range types            | ✅     | Any change recreates the type, which PostgreSQL refuses while a table column uses it; `CANONICAL` functions not supported                                                                  |
 | Collations             | ✅     | libc, ICU, and builtin (PG17+) providers; `deterministic`, ICU `rules` (PG16+); `collversion` is ignored by design (it varies by machine)                                                  |
-| Functions & procedures | ✅     | Overloading; volatility, `STRICT`, `SECURITY`, `PARALLEL` attributes. `OUT`/`INOUT`/`VARIADIC` parameters and parameter defaults not supported                                             |
+| Functions & procedures | ✅     | Overloading; volatility, `STRICT`, `SECURITY`, `PARALLEL` attributes; `OUT`, `INOUT`, `VARIADIC`, and default parameters. Removing a default from a parameter isn't supported              |
 | Aggregates             | ✅     |                                                                                                                                                                                            |
 | Operators              | ✅     | All clauses (`COMMUTATOR`, `NEGATOR`, `RESTRICT`, `JOIN`, `HASHES`, `MERGES`), prefix operators                                                                                            |
 | Casts                  | ✅     | `WITH FUNCTION`, `WITH INOUT`, `WITHOUT FUNCTION`; see known issues for views using I/O casts                                                                                              |
@@ -71,10 +71,21 @@ To manage these yourself, exclude their tables or schemas, and those of the
 objects that need them, under
 [`objects.exclude`](/docs/reference/configuration).
 
-## Known Issues and Sharp Edges
+## Settings pgmt Doesn't Support
 
-- **Table inheritance isn't detected** — tables created with `INHERITS` are
-  managed as separate tables, without the link between them.
+If your schema files set something on a supported object that pgmt can't carry
+over, such as `REPLICA IDENTITY`, `INHERITS`, or a column's `STORAGE`, pgmt warns
+and names it by the Postgres catalog column that holds it:
+
+```
+- pg_class.relreplident: table public.users
+```
+
+Everything else is applied, and you set it yourself in each database. Ownership
+isn't managed and isn't reported. The check needs PostgreSQL 14 or later in the
+[shadow database](/docs/concepts/shadow-database).
+
+## Known Issues and Sharp Edges
 
 - **Function body dependencies** — PostgreSQL doesn't track them (including
   `COLLATE` clauses inside a body), so the order of your files matters (see

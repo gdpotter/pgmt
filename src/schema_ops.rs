@@ -1,6 +1,7 @@
 use crate::catalog::Catalog;
 use crate::catalog::file_dependencies::{FileDependencyAugmentation, FileToObjectMapping};
 use crate::catalog::id::DependsOn;
+use crate::catalog::settings::{self, Settings};
 use crate::catalog::unmanaged::{self, Unmanaged};
 use crate::config::Config;
 use crate::config::filter::ObjectFilter;
@@ -106,11 +107,12 @@ pub async fn build_desired_state(
     let schema_dir = root_dir.join(&config.directories.schema);
     let roles_file = root_dir.join(&config.directories.roles);
 
-    let processed = shadow
+    let (processed, written_settings) = shadow
         .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
-            SchemaProcessor::new(pool)
+            let processed = SchemaProcessor::new(pool.clone())
                 .process_schema_directory(&schema_dir)
-                .await
+                .await?;
+            Ok((processed, Settings::load(&pool).await?))
         })
         .await?;
     let augmentation = config
@@ -125,12 +127,13 @@ pub async fn build_desired_state(
     );
 
     info!("🔁 Replaying generated SQL on a fresh shadow database...");
-    let settled = shadow
+    let (settled, settled_settings) = shadow
         .with_fresh(&config.objects, Some(&roles_file), |pool| async move {
-            settle(&pool, &written, async |pool| {
+            let settled = settle(&pool, &written, async |pool| {
                 Catalog::load_managed(pool, &filter).await
             })
-            .await
+            .await?;
+            Ok((settled, Settings::load(&pool).await?))
         })
         .await?;
     if !settled.unmanaged.is_empty() {
@@ -138,6 +141,15 @@ pub async fn build_desired_state(
             "⚠️  Your schema files create objects pgmt doesn't support yet. It won't create \
              or change them in any other database:\n{}",
             unmanaged::list(&settled.unmanaged)
+        );
+    }
+    let lost = written_settings.lost_in(&settled_settings);
+    if !lost.is_empty() {
+        eprintln!(
+            "⚠️  Your schema files set something pgmt doesn't support yet. It won't set or \
+             change it in any other database. Each is named by the Postgres catalog column \
+             that holds it:\n{}",
+            settings::list(&lost)
         );
     }
 

@@ -455,3 +455,33 @@ mod diff_cleanup {
         .await
     }
 }
+
+#[tokio::test]
+async fn test_diff_names_a_setting_that_pgmt_does_not_support() -> Result<()> {
+    with_cli_helper(async |helper| {
+        helper.init_project()?;
+        helper.write_schema_file("t.sql", "CREATE TABLE t (id int);")?;
+        helper
+            .command()
+            .args(["apply", "--force"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("doesn't support").not());
+
+        helper.write_schema_file(
+            "t.sql",
+            "CREATE TABLE t (id int); ALTER TABLE t REPLICA IDENTITY FULL;",
+        )?;
+        helper
+            .command()
+            .args(["diff"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("relreplident").not())
+            .stderr(predicate::str::contains(
+                "pg_class.relreplident: table public.t",
+            ));
+        Ok(())
+    })
+    .await
+}

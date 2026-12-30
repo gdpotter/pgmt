@@ -2,6 +2,7 @@ use crate::helpers::harness::{PgTestInstance, TestDatabase};
 use crate::helpers::in_use::still_in_use;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
+use pgmt::catalog::settings::Settings;
 use pgmt::db::plan_executor::{execute_sections, render_sections};
 use pgmt::diff::operations::{MigrationStep, SqlRenderer};
 use pgmt::diff::plan;
@@ -220,6 +221,14 @@ impl MigrationTestHelper {
             definitions(initial_db.pool()).await?,
             definitions(target_db.pool()).await?,
             "PostgreSQL has something else than the target"
+        );
+        let wanted = Settings::load(target_db.pool()).await?;
+        let applied = Settings::load(initial_db.pool()).await?;
+        assert_eq!(wanted.lost_in(&applied), [], "the migration left this out");
+        assert_eq!(
+            applied.lost_in(&wanted),
+            [],
+            "the migration left this behind"
         );
         verification(&steps, &final_catalog)?;
 

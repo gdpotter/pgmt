@@ -26,6 +26,7 @@ pub mod policy;
 pub mod raw;
 pub mod schema;
 pub mod sequence;
+pub mod settings;
 pub mod table;
 pub mod target;
 pub mod triggers;
