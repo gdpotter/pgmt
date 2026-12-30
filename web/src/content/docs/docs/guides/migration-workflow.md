@@ -208,9 +208,9 @@ If you place a new column in the middle, `pgmt migrate new` will error:
 ```
 Error: Column order validation failed.
 
-Table public.users: new column 'email' must come after existing column 'created_at'
+Table public.users: column 'email' is added at the end, so it must come after 'created_at'
 
-To fix: Move new columns to the end of your table definition.
+To fix: Move the added columns to the end of your table definition.
 ```
 
 To change this behavior:

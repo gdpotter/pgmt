@@ -3,9 +3,9 @@
 //!
 //! When a routine or sequence a column DEFAULT uses is dropped, the plan drops
 //! the default before it and sets the default again after its recreate. Both
-//! statements only change the catalog. A column whose type or generation
-//! expression uses a dropped object can't be lifted that way, so the table is
-//! still kept and PostgreSQL rejects the drop.
+//! statements only change the catalog. A generated column is dropped and added
+//! again instead. A column whose type uses a dropped object can't be lifted, so
+//! the table is still kept and PostgreSQL rejects the drop.
 //!
 //! The tests that use `run_migration_test` apply the plan to a real database
 //! and check that it converges.
@@ -14,7 +14,9 @@ use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::Catalog;
 use pgmt::catalog::id::DbObjectId;
-use pgmt::diff::operations::{ColumnAction, MigrationStep, OperationKind, TableOperation};
+use pgmt::diff::operations::{
+    ColumnAction, MigrationStep, OperationKind, SqlRenderer, TableOperation,
+};
 
 const NEXT_N_INT: &str =
     "CREATE FUNCTION public.next_n() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$";
@@ -229,18 +231,11 @@ async fn test_retyped_column_releases_old_type() -> Result<()> {
     Ok(())
 }
 
-/// A generated column's expression can't be lifted. The table is still kept,
-/// and PostgreSQL rejects the function's DROP while the table keeps its rows.
-///
-/// PostgreSQL 14 and earlier record a generated column's dependency on a
-/// function as automatic, so there the DROP succeeds and silently drops the
-/// generated column instead. The test covers 15 and later.
+/// The generated column goes before the function and is computed again after. The
+/// table keeps its rows.
 #[tokio::test]
 async fn test_generated_column_on_recreated_function_keeps_table() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
-    if helper.pg_major_version().await < 15 {
-        return Ok(());
-    }
     let (initial_db, target_db) = helper.setup_migration_test().await;
 
     let table = "CREATE TABLE public.t (id int PRIMARY KEY, d bigint GENERATED ALWAYS AS (public.dbl(id)) STORED)";
@@ -252,7 +247,7 @@ async fn test_generated_column_on_recreated_function_keeps_table() -> Result<()>
         .execute("INSERT INTO public.t (id) VALUES (1)")
         .await;
     target_db
-        .execute("CREATE FUNCTION public.dbl(x int) RETURNS bigint LANGUAGE sql IMMUTABLE AS $$ SELECT x * 2 $$")
+        .execute("CREATE FUNCTION public.dbl(x int) RETURNS bigint LANGUAGE sql IMMUTABLE AS $$ SELECT x * 3 $$")
         .await;
     target_db.execute(table).await;
 
@@ -261,20 +256,15 @@ async fn test_generated_column_on_recreated_function_keeps_table() -> Result<()>
     let steps = helper.run_migration_pipeline(&initial, &target).await?;
 
     assert_no_table_recreate(&steps);
-    assert!(drop_default(&steps).is_none());
-
-    let error = helper
-        .apply_error(&initial_db, &steps)
-        .await
-        .expect("dropping the function must fail while a generated column uses it");
-    assert!(
-        error.contains("because other objects depend on it"),
-        "{error}"
-    );
-    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM public.t")
-        .fetch_one(initial_db.pool())
+    for step in &steps {
+        for rendered in step.to_sql() {
+            initial_db.execute(&rendered.sql).await;
+        }
+    }
+    let rows: Vec<(i32, i64)> = sqlx::query_as("SELECT id, d FROM public.t")
+        .fetch_all(initial_db.pool())
         .await?;
-    assert_eq!(rows, 1, "the table keeps its rows");
+    assert_eq!(rows, [(1, 3)]);
 
     initial_db.cleanup().await;
     target_db.cleanup().await;

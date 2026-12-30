@@ -628,6 +628,37 @@ COMMENT ON COLUMN users.email IS 'Email address for login';"#,
         .await
     }
 
+    /// The generated column is dropped and added again, so it ends up last.
+    #[tokio::test]
+    async fn test_migrate_new_with_a_generated_column_that_moves() -> Result<()> {
+        with_cli_helper(async |helper| {
+            helper.init_project()?;
+            let write = |columns: &str| {
+                helper.write_schema_file("t.sql", &format!("CREATE TABLE t ({columns});"))
+            };
+            let double = "double bigint GENERATED ALWAYS AS (price * 2) STORED";
+            let new = |name: &str| helper.command().args(["migrate", "new", name]).assert();
+            write(&format!("price int, {double}, name text"))?;
+            new("first").success();
+
+            write(&format!("price bigint, {double}, name text"))?;
+            new("second").failure().stderr(predicate::str::contains(
+                "column 'double' is added at the end, so it must come after 'name'",
+            ));
+
+            write(&format!("price bigint, name text, {double}"))?;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            new("second").success();
+            helper
+                .command()
+                .args(["migrate", "validate"])
+                .assert()
+                .success();
+            Ok(())
+        })
+        .await
+    }
+
     #[tokio::test]
     async fn test_migrate_new_with_missing_config() -> Result<()> {
         with_cli_helper(async |helper| {

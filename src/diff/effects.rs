@@ -79,21 +79,22 @@ impl Effects {
                 for action in actions {
                     changed.apply(action, &mut effects);
                 }
-                for partition in partitions.into_iter().map(table) {
+                for partition in partitions.iter().cloned().map(table) {
                     for action in actions.iter().filter(|a| a.column_name().is_some()) {
                         partition.apply(action, &mut effects);
                     }
-                    effects.requires.remove(&AttrTarget::object(partition.id));
                 }
                 // A partition uses its parent, but that is what is being altered.
-                effects.requires.remove(&AttrTarget::object(step.id()));
+                for altered in partitions.into_iter().chain([step.id()]) {
+                    effects.requires.remove(&AttrTarget::object(altered));
+                }
                 effects
             }
             MigrationStep::Comment(op) => Self {
                 requires: BTreeSet::from([op.target().clone()]),
                 ..Self::default()
             },
-            MigrationStep::Grant(op) => Self::of_grant(op, step.id(), new, new_ids),
+            MigrationStep::Grant(op) => Self::of_grant(op, step.id(), new),
             MigrationStep::Sequence(SequenceOperation::AlterOwnership {
                 schema,
                 name,
@@ -245,14 +246,9 @@ impl Effects {
         }
     }
 
-    /// A privilege on something the plan keeps is changed once that is in its
-    /// final form. One on something the plan removes is revoked first.
-    fn of_grant(
-        op: &GrantOperation,
-        id: DbObjectId,
-        new: &Catalog,
-        new_ids: &HashSet<DbObjectId>,
-    ) -> Self {
+    /// A privilege is changed once what it is on is in its final form. It goes
+    /// with something that is dropped.
+    fn of_grant(op: &GrantOperation, id: DbObjectId, new: &Catalog) -> Self {
         let targets: BTreeSet<AttrTarget> = match op {
             GrantOperation::Grant { grant } | GrantOperation::Revoke { grant } => {
                 BTreeSet::from([grant.target.clone()])
@@ -266,10 +262,8 @@ impl Effects {
         };
         let grant = BTreeSet::from([AttrTarget::object(id.clone())]);
         if op.operation_kind() == OperationKind::Drop {
-            let (requires, releases) = targets.into_iter().partition(|t| exists(t, new, new_ids));
             Self {
-                releases,
-                requires,
+                requires: targets,
                 removes: grant,
                 ..Self::default()
             }
@@ -481,22 +475,6 @@ fn uses(id: &DbObjectId, part: Option<&SubObject>, catalog: &Catalog) -> BTreeSe
         .filter(|d| d.part.as_ref() == part)
         .map(|d| d.on.clone())
         .collect()
-}
-
-/// Whether `catalog`, whose objects are `ids`, has the target.
-fn exists(target: &AttrTarget, catalog: &Catalog, ids: &HashSet<DbObjectId>) -> bool {
-    match (&target.object, target.column_name()) {
-        (DbObjectId::Table { schema, name }, Some(column)) => catalog
-            .find_table(schema, name)
-            .is_some_and(|t| t.columns.iter().any(|c| c.name == column)),
-        (
-            DbObjectId::View { schema, name } | DbObjectId::MaterializedView { schema, name },
-            Some(column),
-        ) => catalog
-            .find_view(schema, name)
-            .is_some_and(|v| v.columns.iter().any(|c| c.name == column)),
-        (object, _) => Catalog::id_present_in(ids, object),
-    }
 }
 
 /// The `(before, after)` pairs of step positions the module's three rules give.

@@ -860,42 +860,10 @@ async fn test_column_revokes_folded_into_single_statement() -> Result<()> {
     Ok(())
 }
 
-/// PostgreSQL rejects a REVOKE that names a column that is gone, so a folded one
-/// comes before the columns are dropped.
+/// Privileges go with the object or the column they are on, so dropping it is
+/// enough.
 #[tokio::test]
-async fn test_folded_column_revoke_ordered_before_column_drop() -> Result<()> {
-    let helper = MigrationTestHelper::new().await;
-
-    helper
-        .run_migration_test(
-            &[],
-            &[
-                "CREATE TABLE t (id int, a text, b text)",
-                "GRANT SELECT (a) ON t TO test_app_user",
-                "GRANT SELECT (b) ON t TO test_app_user",
-            ],
-            &["CREATE TABLE t (id int)"],
-            |steps, _| {
-                let revoke = steps.iter().position(|s| {
-                    matches!(s, MigrationStep::Grant(GrantOperation::RevokeColumns(_)))
-                });
-                let drop = steps
-                    .iter()
-                    .position(|s| s.to_sql().iter().any(|sql| sql.sql.contains("DROP COLUMN")));
-                let revoke = revoke.expect("expected a folded column REVOKE");
-                let drop = drop.expect("expected a DROP COLUMN");
-                assert!(revoke < drop, "REVOKE at {revoke}, DROP COLUMN at {drop}");
-                Ok(())
-            },
-        )
-        .await?;
-
-    Ok(())
-}
-
-/// Privileges go with the object they are on, so dropping it is enough.
-#[tokio::test]
-async fn test_dropped_table_needs_no_revoke() -> Result<()> {
+async fn test_what_is_dropped_needs_no_revoke() -> Result<()> {
     let helper = MigrationTestHelper::new().await;
 
     helper
@@ -905,12 +873,14 @@ async fn test_dropped_table_needs_no_revoke() -> Result<()> {
                 "CREATE TABLE doomed (id int, a text)",
                 "GRANT INSERT ON doomed TO test_app_user",
                 "GRANT SELECT (a) ON doomed TO test_app_user",
+                "CREATE TABLE kept (id int, a text, b text)",
+                "GRANT SELECT (a, b) ON kept TO test_app_user",
             ],
-            &[],
+            &["CREATE TABLE kept (id int)"],
             |steps, _| {
                 assert!(
                     !steps.iter().any(|s| matches!(s, MigrationStep::Grant(_))),
-                    "expected only a drop, got {steps:?}"
+                    "expected only drops, got {steps:?}"
                 );
                 Ok(())
             },

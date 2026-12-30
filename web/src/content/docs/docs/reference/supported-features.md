@@ -170,6 +170,9 @@ isn't managed and isn't reported. The check needs PostgreSQL 14 or later in the
   with matching locales, or prefer ICU collations: their locale strings are
   self-contained, and ICU is what you want for case-insensitive collations
   anyway.
+- **Generated columns** — changing the expression, or the type of a column it
+  reads, drops the generated column and adds it again at the end of the table.
+  `migrate new` asks you to move it to the end in your schema file too.
 - **Enum values** — can be added anywhere; reordering or removing one requires a
   manual table rewrite, as in PostgreSQL itself.
 - **I/O and binary casts in views** — casts created `WITH INOUT` or

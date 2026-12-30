@@ -106,18 +106,20 @@ yourself. If nothing needs the object, pgmt only warns. See
 
 ## Column Order Validation Errors
 
-**Error: new column must come after existing column**
+**Error: column is added at the end, so it must come after another**
 
 When running `pgmt migrate new`, you see:
 
 ```
 Error: Column order validation failed.
-Table public.users: new column 'email' must come after existing column 'name'
+Table public.users: column 'email' is added at the end, so it must come after 'name'
 ```
 
 **Why this happens:** PostgreSQL's `ALTER TABLE ADD COLUMN` always appends columns to the end. If you define new columns in the middle of your schema file, the physical order in production won't match.
 
-**Fix:** Move the new column to the end of your table definition:
+This also happens to a generated column when its expression changes, or the type of a column it reads: PostgreSQL can only drop it and add it again.
+
+**Fix:** Move the column to the end of your table definition:
 
 ```sql
 CREATE TABLE users (

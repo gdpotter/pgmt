@@ -448,3 +448,29 @@ async fn test_change_a_table_that_references_partitions() -> Result<()> {
     migrate(&[], &[&to_self, E26]).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn test_change_the_type_of_a_column_that_a_generated_one_reads() -> Result<()> {
+    let schema = |price: &str, total: &str| {
+        [
+            format!(
+                "CREATE TABLE t (k int, price {price} DEFAULT 1,
+                 total bigint GENERATED ALWAYS AS ({total}) STORED) PARTITION BY LIST (k)"
+            ),
+            "CREATE TABLE t_1 PARTITION OF t FOR VALUES IN (1) PARTITION BY LIST (k)".to_string(),
+            "CREATE TABLE t_1_1 PARTITION OF t_1 FOR VALUES IN (1)".to_string(),
+            "CREATE INDEX total ON t_1_1 (total)".to_string(),
+            "CREATE VIEW v AS SELECT total FROM t_1_1".to_string(),
+        ]
+    };
+    let old = schema("int", "price * 2");
+    let new = schema("bigint", "price * 2");
+    let text = schema("text", "price::int * 2");
+    let cases = [(&old, &new), (&text, &old)];
+    for (old, new) in cases {
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        migrate(&old, &new).await?;
+    }
+    Ok(())
+}

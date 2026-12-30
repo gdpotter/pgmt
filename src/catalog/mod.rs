@@ -509,8 +509,8 @@ impl Catalog {
             .collect()
     }
 
-    /// This catalog without `removed`, which can be objects, with the grants on
-    /// them, and parts of objects.
+    /// This catalog without `removed`, which can be objects and parts of objects,
+    /// with the grants on them.
     ///
     /// Destructured so that adding a kind of object fails to compile here until
     /// it is listed.
@@ -563,7 +563,7 @@ impl Catalog {
         remove(triggers, ids);
         remove(policies, ids);
         remove(extensions, ids);
-        grants.retain(|grant| !ids.contains(&grant.target.object));
+        grants.retain(|g| !ids.contains(&g.target.object) && !removed.contains(&g.target));
         forward_deps.retain(|id, _| !ids.contains(id));
         rest.rebuild_reverse_deps();
 

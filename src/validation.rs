@@ -1,6 +1,7 @@
 use crate::catalog::Catalog;
+use crate::catalog::table::Column;
 use crate::config::{ColumnOrderMode, Config};
-use crate::diff::operations::{MigrationStep, SqlRenderer};
+use crate::diff::operations::{ColumnAction, MigrationStep, SqlRenderer, TableOperation};
 use crate::diff::plan;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -181,7 +182,7 @@ pub fn validate_baseline_consistency(
     Ok(())
 }
 
-/// Represents a column order violation (new column not at end)
+/// A column that is added, and so ends up last, before one that is kept.
 #[derive(Debug, Clone)]
 pub struct ColumnOrderViolation {
     pub schema: String,
@@ -194,7 +195,7 @@ impl std::fmt::Display for ColumnOrderViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Table {}.{}: new column '{}' must come after existing column '{}'",
+            "Table {}.{}: column '{}' is added at the end, so it must come after '{}'",
             self.schema, self.table, self.new_column, self.old_column_after
         )
     }
@@ -222,65 +223,52 @@ impl std::fmt::Display for ColumnOrderMismatch {
     }
 }
 
-/// Validate column ordering for all tables.
+/// Finds each table in which a column that `steps` add isn't among the last ones.
 ///
-/// PostgreSQL's `ALTER TABLE ADD COLUMN` always appends columns to the end.
-/// This function checks that new columns in the target schema are placed at
-/// the end of table definitions, so the schema files match physical column order.
+/// PostgreSQL's `ALTER TABLE ADD COLUMN` always appends the column, also one that
+/// was dropped to be added again. The schema files should have the order that the
+/// table ends up with.
 pub fn validate_column_order(
-    old_catalog: &Catalog,
+    steps: &[MigrationStep],
     new_catalog: &Catalog,
 ) -> Vec<ColumnOrderViolation> {
-    let mut violations = Vec::new();
-
-    let old_tables: std::collections::HashMap<(&str, &str), &crate::catalog::table::Table> =
-        old_catalog
-            .tables
-            .iter()
-            .map(|t| ((t.schema.as_str(), t.name.as_str()), t))
-            .collect();
-
-    for new_table in &new_catalog.tables {
-        // A partition gets its columns from its parent.
-        if new_table.settings.partition_of.is_some() {
-            continue;
-        }
-        // Skip new tables (they don't have existing columns to validate against)
-        let Some(old_table) = old_tables.get(&(new_table.schema.as_str(), new_table.name.as_str()))
-        else {
-            continue;
-        };
-
-        let old_columns: HashSet<&str> =
-            old_table.columns.iter().map(|c| c.name.as_str()).collect();
-
-        let mut seen_new_column: Option<&str> = None;
-
-        for column in &new_table.columns {
-            let is_old_column = old_columns.contains(column.name.as_str());
-
-            if !is_old_column {
-                // This is a new column
-                if seen_new_column.is_none() {
-                    seen_new_column = Some(&column.name);
-                }
-            } else {
-                // This is an old column
-                // If we've already seen a new column, this is a violation
-                if let Some(new_col_name) = seen_new_column {
-                    violations.push(ColumnOrderViolation {
-                        schema: new_table.schema.clone(),
-                        table: new_table.name.clone(),
-                        new_column: new_col_name.to_string(),
-                        old_column_after: column.name.clone(),
-                    });
-                    // Only report one violation per table to keep error message concise
-                    break;
+    let mut added: HashSet<(&str, &str, &str)> = HashSet::new();
+    for step in steps {
+        if let MigrationStep::Table(TableOperation::Alter {
+            schema,
+            name,
+            actions,
+        }) = step
+        {
+            for action in actions {
+                if let ColumnAction::Add { column } = action {
+                    added.insert((schema, name, &column.name));
                 }
             }
         }
     }
 
+    let mut violations = Vec::new();
+    for table in &new_catalog.tables {
+        // A partition gets its columns from its parent.
+        if table.settings.partition_of.is_some() {
+            continue;
+        }
+        let is_added =
+            |column: &&Column| added.contains(&(&*table.schema, &*table.name, &*column.name));
+        let mut from_first_added = table.columns.iter().skip_while(|c| !is_added(c));
+        // One violation per table is enough to see what is wrong.
+        if let Some(first_added) = from_first_added.next()
+            && let Some(kept) = from_first_added.find(|c| !is_added(c))
+        {
+            violations.push(ColumnOrderViolation {
+                schema: table.schema.clone(),
+                table: table.name.clone(),
+                new_column: first_added.name.clone(),
+                old_column_after: kept.name.clone(),
+            });
+        }
+    }
     violations
 }
 
@@ -350,7 +338,7 @@ pub fn find_column_order_mismatches(
 ///
 /// Returns an error if validation fails in strict mode.
 pub fn apply_column_order_validation(
-    old_catalog: &Catalog,
+    steps: &[MigrationStep],
     new_catalog: &Catalog,
     mode: ColumnOrderMode,
 ) -> Result<()> {
@@ -358,7 +346,7 @@ pub fn apply_column_order_validation(
         return Ok(());
     }
 
-    let violations = validate_column_order(old_catalog, new_catalog);
+    let violations = validate_column_order(steps, new_catalog);
 
     if violations.is_empty() {
         return Ok(());
@@ -370,7 +358,9 @@ pub fn apply_column_order_validation(
             for violation in &violations {
                 message.push_str(&format!("{}\n", violation));
             }
-            message.push_str("\nTo fix: Move new columns to the end of your table definition.\n");
+            message.push_str(
+                "\nTo fix: Move the added columns to the end of your table definition.\n",
+            );
             message.push_str(
                 "To disable this check: Set `migration.column_order: relaxed` in pgmt.yaml",
             );
@@ -382,7 +372,7 @@ pub fn apply_column_order_validation(
                 eprintln!("  {}", violation);
             }
             eprintln!(
-                "\nNew columns should be placed at the end of table definitions to match physical column order."
+                "\nAdded columns should be at the end of table definitions to match physical column order."
             );
             Ok(())
         }
@@ -457,7 +447,8 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert!(violations.is_empty());
     }
 
@@ -469,7 +460,8 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].schema, "public");
         assert_eq!(violations[0].table, "users");
@@ -485,7 +477,8 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].new_column, "email");
         assert_eq!(violations[0].old_column_after, "id");
@@ -499,7 +492,8 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert!(violations.is_empty());
     }
 
@@ -510,7 +504,8 @@ mod tests {
         let new_table = make_test_table("public", "users", vec!["id", "name", "email"]);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert!(violations.is_empty());
     }
 
@@ -523,7 +518,8 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let violations = validate_column_order(&old_catalog, &new_catalog);
+        let violations =
+            validate_column_order(&plan(&old_catalog, &new_catalog).unwrap(), &new_catalog);
         assert!(violations.is_empty());
     }
 
@@ -535,8 +531,11 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let result =
-            apply_column_order_validation(&old_catalog, &new_catalog, ColumnOrderMode::Relaxed);
+        let result = apply_column_order_validation(
+            &plan(&old_catalog, &new_catalog).unwrap(),
+            &new_catalog,
+            ColumnOrderMode::Relaxed,
+        );
         assert!(result.is_ok());
     }
 
@@ -548,8 +547,11 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let result =
-            apply_column_order_validation(&old_catalog, &new_catalog, ColumnOrderMode::Strict);
+        let result = apply_column_order_validation(
+            &plan(&old_catalog, &new_catalog).unwrap(),
+            &new_catalog,
+            ColumnOrderMode::Strict,
+        );
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("Column order validation failed"));
@@ -564,8 +566,11 @@ mod tests {
         let old_catalog = make_catalog_with_table(old_table);
         let new_catalog = make_catalog_with_table(new_table);
 
-        let result =
-            apply_column_order_validation(&old_catalog, &new_catalog, ColumnOrderMode::Warn);
+        let result = apply_column_order_validation(
+            &plan(&old_catalog, &new_catalog).unwrap(),
+            &new_catalog,
+            ColumnOrderMode::Warn,
+        );
         assert!(result.is_ok());
     }
 

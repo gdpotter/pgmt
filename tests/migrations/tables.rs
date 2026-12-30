@@ -1153,3 +1153,51 @@ async fn test_change_type_with_a_cast() -> Result<()> {
     }
     Ok(())
 }
+
+/// PostgreSQL doesn't change the type of a column that a generated column reads,
+/// or drop a function that one calls.
+#[tokio::test]
+async fn test_change_what_a_generated_column_uses() -> Result<()> {
+    let double = |returns: &str| {
+        format!(
+            "CREATE FUNCTION double(bigint) RETURNS {returns} LANGUAGE sql IMMUTABLE
+             AS 'SELECT ($1 * 2)::{returns}'"
+        )
+    };
+    let table = |price: &str, rest: &str| {
+        format!(
+            "CREATE TABLE t (price {price}, id int, total bigint
+             GENERATED ALWAYS AS (double(price::bigint)) STORED UNIQUE) {rest}"
+        )
+    };
+    let rest = [
+        "CREATE TABLE refs (total bigint REFERENCES t (total))",
+        "CREATE INDEX total ON t (total)",
+        "CREATE VIEW v AS SELECT total FROM t",
+        "COMMENT ON COLUMN t.total IS 'twice the price'",
+        "GRANT SELECT (total) ON t TO test_read_only",
+    ];
+    let schema = |returns: &str, price: &str| -> Vec<String> {
+        let rest = rest.iter().map(ToString::to_string);
+        [double(returns), table(price, "")]
+            .into_iter()
+            .chain(rest)
+            .collect()
+    };
+    let old = schema("bigint", "int");
+    let mut tripled = old.clone();
+    tripled[1] = tripled[1].replace("(double(price::bigint))", "(double(price::bigint) + price)");
+    for new in [
+        schema("bigint", "bigint"),
+        schema("integer", "int"),
+        tripled,
+    ] {
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], &old, &new, |_, _| Ok(()))
+            .await?;
+    }
+    Ok(())
+}

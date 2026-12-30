@@ -130,12 +130,6 @@ pub async fn generate(
         ..
     } = comparison.desired;
 
-    crate::validation::apply_column_order_validation(
-        &old_catalog,
-        &new_catalog,
-        config.migration.column_order,
-    )?;
-
     debug!("Generating migration steps");
     let migration_result = generate_migration(MigrationGenerationInput {
         old_catalog: old_catalog.clone(),
@@ -144,6 +138,11 @@ pub async fn generate(
         version: request.version,
         filename_prefix: config.migration.filename_prefix.clone(),
     })?;
+    crate::validation::apply_column_order_validation(
+        &migration_result.steps,
+        &new_catalog,
+        config.migration.column_order,
+    )?;
 
     let baseline_path = baselines_dir.join(generate_baseline_filename(request.version));
     let wants_baseline = match request.baseline {

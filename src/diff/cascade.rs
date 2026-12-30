@@ -80,9 +80,9 @@ pub fn expand(
 ///
 /// Recreating a table would lose its rows, and a domain can't be dropped while a
 /// column has it as its type. So a DEFAULT or a domain's CHECK goes alone when it
-/// is the part that uses what is dropped. Nothing can be done about a column's
-/// type or generation expression, and PostgreSQL rejects the drop, naming the
-/// column.
+/// is the part that uses what is dropped. A generated column goes as a whole,
+/// since PostgreSQL computes its values again. Nothing can be done about a
+/// column's type, and PostgreSQL rejects the drop, naming the column.
 ///
 /// An attribute of a composite type put back alone would come after the others,
 /// so the whole type goes.
@@ -98,7 +98,9 @@ fn what_steps_aside(target: &AttrTarget) -> Option<AttrTarget> {
             | SubObject::DomainDefault
             | SubObject::DomainCheck { .. },
         ) => return Some(target.clone()),
-        Some(SubObject::GeneratedExpression { .. }) => return None,
+        Some(SubObject::GeneratedExpression { column }) => {
+            return Some(AttrTarget::column(target.object.clone(), column));
+        }
         Some(SubObject::Column { .. }) if !matches!(target.object, DbObjectId::Type { .. }) => {
             return None;
         }

@@ -2,6 +2,7 @@ use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::config::ColumnOrderMode;
 use pgmt::diff::operations::{ColumnAction, MigrationStep, TableOperation};
+use pgmt::diff::plan;
 use pgmt::validation::{apply_column_order_validation, validate_column_order};
 
 /// Tests for column order validation during migration generation.
@@ -48,7 +49,8 @@ async fn test_column_order_new_column_in_middle_detected() -> Result<()> {
             // Target: new column 'email' in the middle - should be detected as violation
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT, name TEXT NOT NULL)"],
             |old_catalog, new_catalog| {
-                let violations = validate_column_order(&old_catalog, &new_catalog);
+                let violations =
+                    validate_column_order(&plan(&old_catalog, &new_catalog)?, &new_catalog);
                 assert_eq!(violations.len(), 1);
                 assert_eq!(violations[0].schema, "public");
                 assert_eq!(violations[0].table, "users");
@@ -73,7 +75,7 @@ async fn test_column_order_strict_mode_rejects_middle_column() -> Result<()> {
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT, name TEXT NOT NULL)"],
             |old_catalog, new_catalog| {
                 let result = apply_column_order_validation(
-                    &old_catalog,
+                    &plan(&old_catalog, &new_catalog)?,
                     &new_catalog,
                     ColumnOrderMode::Strict,
                 );
@@ -101,7 +103,7 @@ async fn test_column_order_relaxed_mode_allows_middle_column() -> Result<()> {
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT, name TEXT NOT NULL)"],
             |old_catalog, new_catalog| {
                 let result = apply_column_order_validation(
-                    &old_catalog,
+                    &plan(&old_catalog, &new_catalog)?,
                     &new_catalog,
                     ColumnOrderMode::Relaxed,
                 );
@@ -125,7 +127,8 @@ async fn test_column_order_new_table_no_validation_needed() -> Result<()> {
             // New table with any column order is fine
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT, name TEXT NOT NULL)"],
             |old_catalog, new_catalog| {
-                let violations = validate_column_order(&old_catalog, &new_catalog);
+                let violations =
+                    validate_column_order(&plan(&old_catalog, &new_catalog)?, &new_catalog);
                 assert!(
                     violations.is_empty(),
                     "New tables should not have column order violations"
@@ -149,7 +152,7 @@ async fn test_column_order_multiple_new_columns_at_end() -> Result<()> {
             // Multiple new columns at the end - valid
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT, phone TEXT, created_at TIMESTAMP)"],
             |old_catalog, new_catalog| {
-                let violations = validate_column_order(&old_catalog, &new_catalog);
+                let violations = validate_column_order(&plan(&old_catalog, &new_catalog)?, &new_catalog);
                 assert!(
                     violations.is_empty(),
                     "Multiple new columns at the end should be valid"
@@ -173,7 +176,8 @@ async fn test_column_order_dropped_column_does_not_affect_validation() -> Result
             // Drop legacy_field, add email at end - valid
             &["CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT)"],
             |old_catalog, new_catalog| {
-                let violations = validate_column_order(&old_catalog, &new_catalog);
+                let violations =
+                    validate_column_order(&plan(&old_catalog, &new_catalog)?, &new_catalog);
                 assert!(
                     violations.is_empty(),
                     "Dropped columns should not affect validation"
@@ -203,7 +207,8 @@ async fn test_column_order_multiple_tables_validated() -> Result<()> {
                 "CREATE TABLE posts (id SERIAL PRIMARY KEY, content TEXT, title TEXT)", // violation
             ],
             |old_catalog, new_catalog| {
-                let violations = validate_column_order(&old_catalog, &new_catalog);
+                let violations =
+                    validate_column_order(&plan(&old_catalog, &new_catalog)?, &new_catalog);
                 assert_eq!(violations.len(), 1);
                 assert_eq!(violations[0].table, "posts");
                 assert_eq!(violations[0].new_column, "content");
