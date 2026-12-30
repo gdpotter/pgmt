@@ -106,3 +106,34 @@ async fn test_changed_partition_key_is_refused() -> Result<()> {
     })
     .await
 }
+
+/// PostgreSQL keeps the parentheses of an expression that it reads for the first
+/// time, and leaves some out when it reads what it printed.
+#[tokio::test]
+async fn test_partition_key_with_other_parentheses() -> Result<()> {
+    with_cli_helper(async |helper| {
+        helper.init_project()?;
+        let table = "CREATE TABLE parted (a int, b int) \
+            PARTITION BY LIST ((b BETWEEN 0 AND 10 AND a >= 0));";
+        helper.write_schema_file("parted.sql", table)?;
+        let pool = helper.connect_to_dev_db().await?;
+        sqlx::query(table).execute(&pool).await?;
+        pool.close().await;
+
+        helper.command().args(["diff"]).assert().success();
+        helper
+            .command()
+            .args(["apply", "--force"])
+            .assert()
+            .success();
+
+        let other = table.replace("a >= 0", "a >= 1");
+        helper.write_schema_file("parted.sql", &other)?;
+        let refused = helper.command().args(["diff"]).assert().failure();
+        refused.stderr(predicate::str::contains(
+            "how an existing table is partitioned",
+        ));
+        Ok(())
+    })
+    .await
+}

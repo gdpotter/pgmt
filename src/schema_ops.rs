@@ -381,7 +381,8 @@ pub async fn settle_target(
     target: Catalog,
     desired: &DesiredState,
 ) -> Result<Catalog> {
-    if crate::diff::plan(&target, &desired.catalog)?.is_empty() {
+    // A difference pgmt refuses to migrate may be only in the rendering.
+    if crate::diff::plan(&target, &desired.catalog).is_ok_and(|steps| steps.is_empty()) {
         return Ok(target);
     }
 
