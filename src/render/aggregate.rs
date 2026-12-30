@@ -3,7 +3,7 @@
 use crate::catalog::aggregate::Aggregate;
 use crate::catalog::id::DbObjectId;
 use crate::diff::operations::{AggregateIdentifier, AggregateOperation};
-use crate::render::{RenderedSql, SqlRenderer, quote_ident};
+use crate::render::{RenderedSql, SqlRenderer, object_reference};
 
 impl SqlRenderer for AggregateOperation {
     fn to_sql(&self) -> Vec<RenderedSql> {
@@ -39,13 +39,12 @@ fn render_create_aggregate(aggregate: &Aggregate) -> RenderedSql {
 }
 
 fn render_drop_aggregate(identifier: &AggregateIdentifier) -> RenderedSql {
-    let sql = format!(
-        "DROP AGGREGATE {}.{}({});",
-        quote_ident(&identifier.schema),
-        quote_ident(&identifier.name),
-        identifier.arguments
-    );
-    RenderedSql::new(sql)
+    let id = DbObjectId::Aggregate {
+        schema: identifier.schema.clone(),
+        name: identifier.name.clone(),
+        arguments: identifier.arguments.clone(),
+    };
+    RenderedSql::new(format!("DROP AGGREGATE {};", object_reference(&id)))
 }
 
 #[cfg(test)]

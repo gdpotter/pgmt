@@ -85,7 +85,14 @@ pub fn object_reference(id: &DbObjectId) -> String {
             schema,
             name,
             arguments,
-        } => format!("{}.{}({arguments})", quote_ident(schema), quote_ident(name)),
+        } => {
+            // Only an aggregate can be over whole rows.
+            let arguments = match id {
+                DbObjectId::Aggregate { .. } if arguments.is_empty() => "*",
+                _ => arguments,
+            };
+            format!("{}.{}({arguments})", quote_ident(schema), quote_ident(name))
+        }
         ObjectName::Operator {
             schema,
             symbol,

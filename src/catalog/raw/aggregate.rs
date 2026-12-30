@@ -388,7 +388,7 @@ fn build_aggregate_definition(
         "CREATE AGGREGATE {}.{}({}) (\n    {}\n)",
         quote_ident(schema),
         quote_ident(name),
-        arguments,
+        if arguments.is_empty() { "*" } else { arguments },
         parts.join(",\n    ")
     )
 }

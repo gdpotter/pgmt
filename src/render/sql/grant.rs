@@ -133,8 +133,33 @@ pub fn render_grant_object_clause(object: &DbObjectId) -> String {
         | DbObjectId::View { .. }
         | DbObjectId::MaterializedView { .. } => reference,
         // PostgreSQL has no `GRANT ... ON AGGREGATE`.
-        DbObjectId::Aggregate { .. } => format!("FUNCTION {reference}"),
+        DbObjectId::Aggregate {
+            schema,
+            name,
+            arguments,
+        } => format!(
+            "FUNCTION {}.{}({})",
+            quote_ident(schema),
+            quote_ident(name),
+            function_arguments(arguments)
+        ),
         _ => format!("{} {reference}", object.kind().to_uppercase()),
+    }
+}
+
+/// An aggregate's arguments as the function it is stored as has them, where the
+/// ones after `ORDER BY` follow the others. If the last one before it is
+/// `VARIADIC`, PostgreSQL prints that again after it.
+fn function_arguments(arguments: &str) -> String {
+    let Some((direct, ordered)) = arguments.split_once("ORDER BY ") else {
+        return arguments.to_string();
+    };
+    match direct.trim_end() {
+        "" => ordered.to_string(),
+        direct if ordered.starts_with("VARIADIC ") && direct.ends_with(ordered) => {
+            direct.to_string()
+        }
+        direct => format!("{direct}, {ordered}"),
     }
 }
 

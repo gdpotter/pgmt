@@ -475,3 +475,47 @@ async fn test_replaced_aggregate_keeps_its_grants() -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Over whole rows, or with `ORDER BY` between its arguments, an aggregate is
+/// written in another way than a function, except in a `GRANT`.
+#[tokio::test]
+async fn test_aggregates_over_rows_and_ordered_sets() -> Result<()> {
+    let aggregates = [
+        "CREATE FUNCTION keep(state anyelement, value anyelement) RETURNS anyelement
+         LANGUAGE sql IMMUTABLE AS 'SELECT value'",
+        "CREATE FUNCTION keep_any(state int, VARIADIC \"any\") RETURNS int
+         LANGUAGE internal IMMUTABLE AS 'int4pl'",
+        "CREATE AGGREGATE rows(*) (SFUNC = int8inc, STYPE = int8, INITCOND = '0')",
+        "CREATE AGGREGATE last(ORDER BY anyelement) (SFUNC = keep, STYPE = anyelement)",
+        "CREATE AGGREGATE ranked(int, VARIADIC \"any\" ORDER BY VARIADIC \"any\")
+         (SFUNC = keep_any, STYPE = int)",
+        "CREATE AGGREGATE mode_of(int ORDER BY int) (SFUNC = int4_sum_two, STYPE = int)",
+    ];
+    let sum = "CREATE FUNCTION int4_sum_two(int, int) RETURNS int LANGUAGE sql IMMUTABLE
+               AS 'SELECT $1 + $2'";
+    let mut schema = vec![sum];
+    schema.extend(aggregates);
+    let attached = [
+        "COMMENT ON AGGREGATE rows(*) IS 'rows'",
+        "COMMENT ON AGGREGATE last(ORDER BY anyelement) IS 'last'",
+        "COMMENT ON AGGREGATE ranked(int, VARIADIC \"any\" ORDER BY VARIADIC \"any\") IS 'ranked'",
+        "COMMENT ON AGGREGATE mode_of(int ORDER BY int) IS 'mode'",
+        "GRANT EXECUTE ON FUNCTION rows() TO test_read_only",
+        "GRANT EXECUTE ON FUNCTION last(anyelement) TO test_read_only",
+        "GRANT EXECUTE ON FUNCTION ranked(int, VARIADIC \"any\") TO test_read_only",
+        "GRANT EXECUTE ON FUNCTION mode_of(int, int) TO test_read_only",
+    ];
+    let with_attached = [schema.as_slice(), attached.as_slice()].concat();
+    for (old, new) in [
+        (&[][..], with_attached.as_slice()),
+        (&schema, &with_attached),
+        (&with_attached, &schema),
+        (&with_attached, &[]),
+    ] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], old, new, |_, _| Ok(()))
+            .await?;
+    }
+    Ok(())
+}
