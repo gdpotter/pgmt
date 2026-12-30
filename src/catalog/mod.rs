@@ -102,6 +102,10 @@ pub struct Catalog {
 
     /// What else is in the database, that no field here holds.
     pub unmanaged: Vec<unmanaged::Unmanaged>,
+
+    /// The types, without modifiers, that this server converts from and to by
+    /// itself when it stores a value.
+    pub conversions: BTreeSet<(String, String)>,
 }
 
 impl Catalog {
@@ -229,6 +233,7 @@ impl Catalog {
         let oid_index = raw::merge_indexes(oid_indexes)?;
         let grants = raw::grant::load(&mut tx, &oid_index).await?;
         let unmanaged = raw::unmanaged::load(&mut tx, &oid_index).await?;
+        let conversions = raw::cast::fetch_conversions(&mut tx).await?;
 
         tx.commit().await?;
 
@@ -255,6 +260,7 @@ impl Catalog {
             reverse_deps: BTreeMap::new(),
             creation_order: oid_index.creation_order(),
             unmanaged,
+            conversions,
         };
         catalog.rebuild_dependencies();
 
@@ -478,6 +484,7 @@ impl Catalog {
             reverse_deps: _,
             creation_order: _,
             unmanaged: _,
+            conversions: _,
         } = self;
 
         fn list<T: CatalogObject>(objects: &[T]) -> impl Iterator<Item = &dyn CatalogObject> {
@@ -534,6 +541,7 @@ impl Catalog {
             reverse_deps: _,
             creation_order: _,
             unmanaged: _,
+            conversions: _,
         } = &mut rest;
 
         fn remove<T: DependsOn>(objects: &mut Vec<T>, ids: &BTreeSet<&DbObjectId>) {

@@ -1,5 +1,6 @@
 use crate::catalog::Catalog;
 use crate::catalog::table::{Table, TableSettings};
+use crate::diff::conversions::Conversions;
 use crate::diff::diff_list;
 use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
 use crate::diff::partitions::{Followed, diff_columns};
@@ -16,11 +17,11 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
                     columns,
                     ..old.clone()
                 };
-                diff(Some(&old), Some(new))
+                diff(Some(&old), Some(new), &followed.conversions)
             }
             (None, Some(new), Some(columns)) => {
-                let mut steps = diff(None, Some(new));
-                let actions = diff_columns(&columns, &new.columns);
+                let mut steps = diff(None, Some(new), &followed.conversions);
+                let actions = diff_columns(&columns, &new.columns, &followed.conversions);
                 if !actions.is_empty() {
                     steps.push(MigrationStep::Table(TableOperation::Alter {
                         schema: new.schema.clone(),
@@ -30,12 +31,12 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
                 }
                 steps
             }
-            _ => diff(old, new),
+            _ => diff(old, new, &followed.conversions),
         }
     })
 }
 
-pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
+fn diff(old: Option<&Table>, new: Option<&Table>, conversions: &Conversions) -> Vec<MigrationStep> {
     match (old, new) {
         (None, Some(n)) => {
             let mut steps = vec![MigrationStep::Table(TableOperation::Create {
@@ -71,7 +72,7 @@ pub fn diff(old: Option<&Table>, new: Option<&Table>) -> Vec<MigrationStep> {
             })]
         }
         (Some(o), Some(n)) => {
-            let mut actions = diff_columns(&o.columns, &n.columns);
+            let mut actions = diff_columns(&o.columns, &n.columns, conversions);
 
             if o.rls_enabled != n.rls_enabled {
                 if n.rls_enabled {

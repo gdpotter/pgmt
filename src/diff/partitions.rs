@@ -12,6 +12,7 @@ use crate::catalog::Catalog;
 use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::id::DbObjectId;
 use crate::catalog::table::{Column, PartitionOf, Table};
+use crate::diff::conversions::Conversions;
 use crate::diff::operations::{ColumnAction, MigrationStep, TableOperation};
 use crate::diff::{columns, diff_list};
 use anyhow::{Result, bail};
@@ -196,6 +197,7 @@ fn is_on_parent(dependency: &Dependency) -> bool {
 pub(super) struct Followed<'a> {
     old: BTreeMap<DbObjectId, &'a Table>,
     new: BTreeMap<DbObjectId, &'a Table>,
+    pub conversions: Conversions<'a>,
 }
 
 impl<'a> Followed<'a> {
@@ -204,6 +206,7 @@ impl<'a> Followed<'a> {
         Self {
             old: by_id(old),
             new: by_id(new),
+            conversions: Conversions::new(old, new),
         }
     }
 
@@ -237,13 +240,22 @@ impl<'a> Followed<'a> {
             actions = self.actions_reaching_partitions(parent);
         }
         let before = self.columns_before(new).unwrap_or_default();
-        actions.extend(diff_columns(&before, &new.columns));
+        actions.extend(diff_columns(&before, &new.columns, &self.conversions));
         actions
     }
 }
 
-pub(super) fn diff_columns(old: &[Column], new: &[Column]) -> Vec<ColumnAction> {
-    diff_list(old, new, |c| c.name.clone(), columns::diff)
+pub(super) fn diff_columns(
+    old: &[Column],
+    new: &[Column],
+    conversions: &Conversions,
+) -> Vec<ColumnAction> {
+    diff_list(
+        old,
+        new,
+        |c| c.name.clone(),
+        |old, new| columns::diff(old, new, conversions),
+    )
 }
 
 /// A column of a partitioned table as a partition gets it.

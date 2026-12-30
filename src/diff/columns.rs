@@ -1,8 +1,13 @@
 use crate::catalog::table::{Column, GeneratedStorage};
+use crate::diff::conversions::Conversions;
 use crate::diff::operations::ColumnAction;
 
 /// Diff a single column
-pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
+pub(super) fn diff(
+    old: Option<&Column>,
+    new: Option<&Column>,
+    conversions: &Conversions,
+) -> Vec<ColumnAction> {
     match (old, new) {
         // 1) brand-new column
         (None, Some(n)) => {
@@ -33,9 +38,18 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
             }
 
             let mut changes = Vec::new();
+            // PostgreSQL doesn't cast the default along with the values, so it is
+            // dropped and set again. The cast can give NULL, so NOT NULL goes first.
+            let using = conversions.needs_using(&o.data_type, &n.data_type);
+            let drops_not_null = o.not_null && !n.not_null;
+            if using && drops_not_null {
+                changes.push(ColumnAction::DropNotNull {
+                    name: n.name.clone(),
+                });
+            }
             // The old default can use the old type, so it goes before the type
             // changes.
-            if o.default.is_some() && n.default.is_none() {
+            if o.default.is_some() && (n.default.is_none() || using) {
                 changes.push(ColumnAction::DropDefault {
                     name: n.name.clone(),
                 });
@@ -49,6 +63,7 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                     name: n.name.clone(),
                     new_type: n.data_type.clone(),
                     new_collation: n.collation.clone(),
+                    using,
                 });
             }
 
@@ -102,7 +117,7 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                         default: d.clone(),
                     });
                 }
-                (Some(old_default), Some(d)) if old_default != d => {
+                (Some(old_default), Some(d)) if old_default != d || using => {
                     changes.push(ColumnAction::SetDefault {
                         name: n.name.clone(),
                         default: d.clone(),
@@ -111,7 +126,7 @@ pub fn diff(old: Option<&Column>, new: Option<&Column>) -> Vec<ColumnAction> {
                 _ => {}
             }
 
-            if o.not_null && !n.not_null {
+            if drops_not_null && !using {
                 changes.push(ColumnAction::DropNotNull {
                     name: n.name.clone(),
                 });

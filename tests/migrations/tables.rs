@@ -4,7 +4,8 @@ use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::catalog::id::DbObjectId;
 use pgmt::diff::operations::{
-    ColumnAction, CommentOperation, MigrationStep, TableOperation, TypeOperation, ViewOperation,
+    ColumnAction, CommentOperation, MigrationStep, SqlRenderer, TableOperation, TypeOperation,
+    ViewOperation,
 };
 
 #[tokio::test]
@@ -1106,5 +1107,49 @@ async fn test_change_identity_kind_migration() -> Result<()> {
         )
         .await?;
 
+    Ok(())
+}
+
+/// PostgreSQL converts these only if asked to, and not their defaults.
+#[tokio::test]
+async fn test_change_type_with_a_cast() -> Result<()> {
+    let status = "CREATE TYPE status AS ENUM ('draft', 'live')";
+    let old = "CREATE TABLE t (
+        plain text NOT NULL, status text NOT NULL DEFAULT 'draft', checked text, partial text,
+        number text COLLATE \"C\", list text[], price int, short text, whole int,
+        CONSTRAINT known CHECK (checked IN ('draft', 'live')))";
+    let new = "CREATE TABLE t (
+        plain status, status status NOT NULL DEFAULT 'live', checked status, partial status,
+        number int DEFAULT 0, list int[], price bigint DEFAULT 1, short varchar(5), whole whole,
+        CONSTRAINT known CHECK (checked IN ('draft', 'live')))";
+    let whole = "CREATE DOMAIN whole AS int";
+    let index = "CREATE INDEX live ON t (partial) WHERE partial = 'live'";
+    let view = "CREATE VIEW v AS SELECT status FROM t WHERE status = 'live'";
+    for (old, new) in [
+        (
+            [status, whole, old, index, view],
+            [status, whole, new, index, view],
+        ),
+        (
+            [status, whole, new, index, view],
+            [status, whole, old, index, view],
+        ),
+    ] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], &old, &new, |steps, _| {
+                let sql: String = steps
+                    .iter()
+                    .flat_map(|s| s.to_sql())
+                    .map(|r| r.sql)
+                    .collect();
+                for by_itself in ["price", "short", "whole"] {
+                    let cast = format!("USING \"{by_itself}\"");
+                    assert!(!sql.contains(&cast), "{sql}");
+                }
+                Ok(())
+            })
+            .await?;
+    }
     Ok(())
 }

@@ -65,6 +65,7 @@ pub fn assert_present(catalog: &Catalog) {
         reverse_deps: _,
         creation_order: _,
         unmanaged: _,
+        conversions: _,
     } = catalog;
     for (kind, absent) in [
         ("schemas", schemas.is_empty()),

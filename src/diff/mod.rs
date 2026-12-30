@@ -5,6 +5,7 @@ pub mod collations;
 pub mod columns;
 pub mod comments;
 pub mod constraints;
+mod conversions;
 pub mod custom_types;
 pub mod domains;
 pub mod effects;
@@ -128,6 +129,7 @@ fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
         reverse_deps: _,
         creation_order: _,
         unmanaged: _,
+        conversions: _,
     } = new;
     [
         diff(&old.schemas, schemas, schemas::diff),

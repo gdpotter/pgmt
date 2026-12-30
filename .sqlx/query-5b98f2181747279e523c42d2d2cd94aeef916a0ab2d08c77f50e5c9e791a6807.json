@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            pg_catalog.format_type(castsource, NULL) AS \"source!\",\n            pg_catalog.format_type(casttarget, NULL) AS \"target!\"\n        FROM pg_cast\n        WHERE castcontext <> 'e'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "target!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "5b98f2181747279e523c42d2d2cd94aeef916a0ab2d08c77f50e5c9e791a6807"
+}

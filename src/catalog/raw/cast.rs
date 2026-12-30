@@ -9,6 +9,7 @@ use crate::catalog::dependency::Dependency;
 use anyhow::Result;
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
+use std::collections::BTreeSet;
 use tracing::info;
 
 use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
@@ -83,6 +84,22 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawCast>> {
             function_args: row.function_args,
         })
         .collect())
+}
+
+/// Every pair of types with a cast that PostgreSQL applies on assignment.
+pub async fn fetch_conversions(conn: &mut PgConnection) -> Result<BTreeSet<(String, String)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            pg_catalog.format_type(castsource, NULL) AS "source!",
+            pg_catalog.format_type(casttarget, NULL) AS "target!"
+        FROM pg_cast
+        WHERE castcontext <> 'e'
+        "#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.source, r.target)).collect())
 }
 
 /// Fetch casts and convert them into the logical catalog, with comments attached

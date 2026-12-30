@@ -158,6 +158,7 @@ impl ObjectFilter {
             reverse_deps: _,
             creation_order: _,
             unmanaged,
+            conversions: _,
         } = &mut catalog;
 
         schemas.retain(|x| self.should_include_schema(&x.name));

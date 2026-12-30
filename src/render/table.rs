@@ -194,14 +194,19 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
             name,
             new_type,
             new_collation,
+            using,
         } => RenderedSql {
             sql: format!(
-                "ALTER TABLE {}.{} ALTER COLUMN {} TYPE {}{};",
+                "ALTER TABLE {}.{} ALTER COLUMN {} TYPE {}{}{};",
                 quote_ident(schema),
                 quote_ident(table),
                 quote_ident(name),
                 new_type,
-                collate_clause(new_collation.as_ref())
+                collate_clause(new_collation.as_ref()),
+                match using {
+                    true => format!(" USING {}::{new_type}", quote_ident(name)),
+                    false => String::new(),
+                }
             ),
             safety: Safety::Destructive,
             tx: TxRequirement::Transactional,
@@ -456,6 +461,7 @@ mod tests {
                 name: "count".to_string(),
                 new_type: "bigint".to_string(),
                 new_collation: None,
+                using: false,
             }],
         };
         let rendered = op.to_sql();
