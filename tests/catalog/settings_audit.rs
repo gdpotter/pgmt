@@ -401,10 +401,10 @@ const ROWS: &[Rows] = &[
         catalog: "pg_proc",
         of: "functions and procedures",
         loaded: "oid proname pronamespace prokind prolang provolatile proisstrict prosecdef \
-                 prorettype pronargs proargtypes proargnames proargmodes proacl",
+                 prorettype pronargs pronargdefaults proargtypes proargnames proargmodes proacl",
         printed: "prosrc probin prosqlbody proargdefaults procost prorows prosupport proleakproof \
                   proparallel proretset proconfig protrftypes provariadic proallargtypes",
-        left_out: &[("pronargdefaults", DERIVED)],
+        left_out: &[],
     },
     Rows {
         catalog: "pg_proc",

@@ -1,8 +1,8 @@
 use crate::catalog::function::{Function, FunctionKind, FunctionParam};
 use crate::diff::operations::{FunctionOperation, MigrationStep};
 
-/// Check if two functions have the same signature
-fn same_signature(old: &Function, new: &Function) -> bool {
+/// Whether `CREATE OR REPLACE` can turn one function into the other
+fn is_replaceable(old: &Function, new: &Function) -> bool {
     // Same name and schema already checked by the diff_list function
 
     if old.parameters.len() != new.parameters.len() {
@@ -16,12 +16,8 @@ fn same_signature(old: &Function, new: &Function) -> bool {
         }
     }
 
-    if old.return_type != new.return_type {
-        return false;
-    }
-
-    // Same signature
-    true
+    // PostgreSQL lets a replacement add defaults, but not take one away.
+    old.return_type == new.return_type && old.num_defaults <= new.num_defaults
 }
 
 /// Generate a parameter list string for use in function/procedure creation
@@ -124,8 +120,7 @@ pub fn diff(old: Option<&Function>, new: Option<&Function>) -> Vec<MigrationStep
 
         // REPLACE existing function (CREATE OR REPLACE)
         (Some(o), Some(n)) => {
-            if !same_signature(o, n) {
-                // If signatures don't match, we need to drop and recreate
+            if !is_replaceable(o, n) {
                 let mut steps = Vec::new();
                 steps.extend(diff(Some(o), None)); // Drop the old function
                 steps.extend(diff(None, Some(n))); // Create the new function

@@ -57,6 +57,8 @@ pub struct RawFunction {
     pub security_definer: bool,
     /// `pg_proc.pronargs`: how many input parameters the routine declares.
     pub num_args: i16,
+    /// `pg_proc.pronargdefaults`: how many of them have a default.
+    pub num_defaults: i16,
 }
 
 /// One input parameter of a routine.
@@ -257,6 +259,7 @@ pub fn convert(raw: &RawFunctions, shared: &SharedCatalog) -> Result<Converted<(
                 kind: kind.clone(),
                 arguments,
                 parameters: declared,
+                num_defaults: row.num_defaults,
                 return_type: match kind {
                     FunctionKind::Procedure => None,
                     _ => row.return_type.clone(),
@@ -413,7 +416,8 @@ async fn fetch_functions(conn: &mut PgConnection) -> Result<Vec<RawFunction>> {
             base.volatility AS "volatility!",
             base.is_strict AS "is_strict!",
             base.security_definer AS "security_definer!",
-            base.num_args AS "num_args!"
+            base.num_args AS "num_args!",
+            base.num_defaults AS "num_defaults!"
         FROM (
             SELECT
                 p.oid AS oid,
@@ -426,6 +430,7 @@ async fn fetch_functions(conn: &mut PgConnection) -> Result<Vec<RawFunction>> {
                 p.proisstrict AS is_strict,
                 p.prosecdef AS security_definer,
                 p.pronargs AS num_args,
+                p.pronargdefaults AS num_defaults,
                 (
                     n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
                     AND n.nspname NOT LIKE 'pg_temp_%'
@@ -466,6 +471,7 @@ async fn fetch_functions(conn: &mut PgConnection) -> Result<Vec<RawFunction>> {
             is_strict: row.is_strict,
             security_definer: row.security_definer,
             num_args: row.num_args,
+            num_defaults: row.num_defaults,
         })
         .collect())
 }

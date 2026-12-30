@@ -1,8 +1,8 @@
 use crate::helpers::migration::MigrationTestHelper;
 use anyhow::Result;
 use pgmt::diff::operations::{
-    CommentOperation, FunctionOperation, MigrationStep, SchemaOperation, SqlRenderer,
-    TableOperation, TypeOperation, ViewOperation,
+    CommentOperation, FunctionOperation, MigrationStep, OperationKind, SchemaOperation,
+    SqlRenderer, TableOperation, TypeOperation, ViewOperation,
 };
 
 #[tokio::test]
@@ -1493,5 +1493,41 @@ async fn test_dependency_outranks_the_order_of_creation() -> Result<()> {
             |_, _| Ok(()),
         )
         .await?;
+    Ok(())
+}
+
+/// PostgreSQL can't replace a function with one that has fewer defaults.
+#[tokio::test]
+async fn test_removing_a_parameter_default_recreates_what_uses_the_function() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let function = |b: &str| {
+        format!(
+            "CREATE FUNCTION add(a int, b int{b}) RETURNS int LANGUAGE sql IMMUTABLE \
+             AS 'SELECT a + b'"
+        )
+    };
+    let view = "CREATE VIEW sums AS SELECT add(1, 2) AS sum";
+    for (before, after, recreated) in [
+        (" DEFAULT 5", "", true),
+        ("", " DEFAULT 5", false),
+        (" DEFAULT 5", " DEFAULT 6", false),
+    ] {
+        let steps = helper
+            .run_migration_test(
+                &[],
+                &[&function(before), view, "COMMENT ON FUNCTION add IS 'adds'"],
+                &[&function(after), view, "COMMENT ON FUNCTION add IS 'adds'"],
+                |_, _| Ok(()),
+            )
+            .await?;
+        let drops = |name: &str| {
+            let mut drops = steps
+                .iter()
+                .filter(|step| step.operation_kind() == OperationKind::Drop);
+            drops.any(|step| step.id().name() == name)
+        };
+        assert_eq!(drops("add"), recreated);
+        assert_eq!(drops("sums"), recreated);
+    }
     Ok(())
 }

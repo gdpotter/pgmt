@@ -26,6 +26,8 @@ pub struct Function {
     pub kind: FunctionKind,
     pub arguments: String,
     pub parameters: Vec<FunctionParam>,
+    /// How many of the parameters have a default.
+    pub num_defaults: i16,
     pub return_type: Option<String>,
     pub language: String,
     pub definition: String,
@@ -111,6 +113,7 @@ mod tests {
             volatility: volatility.to_string(),
             is_strict,
             security_type: security_type.to_string(),
+            num_defaults: 0,
             comment: None,
             depends_on: vec![],
         }
@@ -152,6 +155,7 @@ mod tests {
             volatility: "VOLATILE".to_string(), // Not used for procedures
             is_strict: false,                   // Not used for procedures
             security_type: security_type.to_string(),
+            num_defaults: 0,
             comment: None,
             depends_on: vec![],
         }
