@@ -1,6 +1,7 @@
 /// Tests for pgmt diff command
 /// Verifies CLI interface, output formats, and source comparison
 use crate::helpers::cli::with_cli_helper;
+use crate::helpers::harness::with_test_db;
 use anyhow::Result;
 use predicates::prelude::*;
 
@@ -458,6 +459,9 @@ mod diff_cleanup {
 
 #[tokio::test]
 async fn test_diff_names_a_setting_that_pgmt_does_not_support() -> Result<()> {
+    if with_test_db(async |db| db.pg_major_version().await).await < 14 {
+        return Ok(());
+    }
     with_cli_helper(async |helper| {
         helper.init_project()?;
         helper.write_schema_file("t.sql", "CREATE TABLE t (id int);")?;
