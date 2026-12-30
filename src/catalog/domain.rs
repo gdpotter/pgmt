@@ -12,7 +12,10 @@ use crate::catalog::dependency::Dependency;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainCheckConstraint {
     pub name: String,
+    /// The whole clause, with `NOT VALID` if it is.
     pub expression: String,
+    /// Whether the rows from before the constraint were checked.
+    pub validated: bool,
 }
 
 /// Represents a PostgreSQL domain

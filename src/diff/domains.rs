@@ -1,6 +1,6 @@
 //! Domain diff logic for schema migrations
 
-use crate::catalog::domain::Domain;
+use crate::catalog::domain::{Domain, DomainCheckConstraint};
 use crate::diff::operations::{DomainOperation, MigrationStep};
 use crate::render::quote_ident;
 
@@ -24,7 +24,8 @@ fn build_domain_definition(domain: &Domain) -> String {
         ));
     }
 
-    for constraint in &domain.check_constraints {
+    let checks = domain.check_constraints.iter();
+    for constraint in checks.filter(|check| check.validated) {
         // pg_get_constraintdef returns the full CHECK clause
         parts.push(format!(
             "CONSTRAINT {} {}",
@@ -36,17 +37,35 @@ fn build_domain_definition(domain: &Domain) -> String {
     parts.join(" ")
 }
 
+/// `CREATE DOMAIN` doesn't take a constraint that is `NOT VALID`, so those are
+/// added to the domain afterwards.
+fn create_steps(domain: &Domain) -> Vec<MigrationStep> {
+    let create = MigrationStep::Domain(DomainOperation::Create {
+        schema: domain.schema.clone(),
+        name: domain.name.clone(),
+        definition: build_domain_definition(domain),
+    });
+    let checks = domain.check_constraints.iter();
+    let not_valid = checks.filter(|check| !check.validated);
+    std::iter::once(create)
+        .chain(not_valid.map(|check| add_constraint_step(domain, check)))
+        .collect()
+}
+
+fn add_constraint_step(domain: &Domain, check: &DomainCheckConstraint) -> MigrationStep {
+    MigrationStep::Domain(DomainOperation::AddConstraint {
+        schema: domain.schema.clone(),
+        name: domain.name.clone(),
+        constraint_name: check.name.clone(),
+        expression: check.expression.clone(),
+    })
+}
+
 /// Diff a single domain
 pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
     match (old, new) {
         // CREATE new domain
-        (None, Some(n)) => {
-            vec![MigrationStep::Domain(DomainOperation::Create {
-                schema: n.schema.clone(),
-                name: n.name.clone(),
-                definition: build_domain_definition(n),
-            })]
-        }
+        (None, Some(n)) => create_steps(n),
 
         // DROP removed domain
         (Some(o), None) => {
@@ -66,11 +85,7 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                     schema: o.schema.clone(),
                     name: o.name.clone(),
                 }));
-                steps.push(MigrationStep::Domain(DomainOperation::Create {
-                    schema: n.schema.clone(),
-                    name: n.name.clone(),
-                    definition: build_domain_definition(n),
-                }));
+                steps.extend(create_steps(n));
 
                 return steps;
             }
@@ -155,21 +170,11 @@ pub fn diff(old: Option<&Domain>, new: Option<&Domain>) -> Vec<MigrationStep> {
                 match old_constraints.get(name) {
                     None => {
                         // New constraint
-                        steps.push(MigrationStep::Domain(DomainOperation::AddConstraint {
-                            schema: n.schema.clone(),
-                            name: n.name.clone(),
-                            constraint_name: constraint.name.clone(),
-                            expression: constraint.expression.clone(),
-                        }));
+                        steps.push(add_constraint_step(n, constraint));
                     }
                     Some(old_expr) if *old_expr != constraint.expression.as_str() => {
                         // Changed constraint - re-add after drop
-                        steps.push(MigrationStep::Domain(DomainOperation::AddConstraint {
-                            schema: n.schema.clone(),
-                            name: n.name.clone(),
-                            constraint_name: constraint.name.clone(),
-                            expression: constraint.expression.clone(),
-                        }));
+                        steps.push(add_constraint_step(n, constraint));
                     }
                     _ => {}
                 }

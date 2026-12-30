@@ -905,3 +905,30 @@ async fn test_domain_check_on_varchar_in_list_converges() -> Result<()> {
 
     Ok(())
 }
+
+/// `NOT VALID` isn't allowed in `CREATE DOMAIN`.
+#[tokio::test]
+async fn test_domain_with_a_check_that_is_not_valid() -> Result<()> {
+    let positive = "CREATE FUNCTION positive(int) RETURNS boolean LANGUAGE sql IMMUTABLE
+                    AS 'SELECT $1 > 0'";
+    let domain = |base: &str| format!("CREATE DOMAIN amount AS {base} CHECK (VALUE < 100)");
+    let (int, bigint) = (domain("int"), domain("bigint"));
+    let check = "ALTER DOMAIN amount ADD CONSTRAINT more CHECK (positive(VALUE::int)) NOT VALID";
+    let table = "CREATE TABLE t (amount amount)";
+    for (old, new) in [
+        (vec![], vec![positive, &int, check, table]),
+        (vec![positive, &int, check], vec![positive, &bigint, check]),
+        (
+            vec![positive, &int, table],
+            vec![positive, &int, check, table],
+        ),
+        (vec![positive, &int, check, table], vec![&int, table]),
+        (vec![positive, &int, check, table], vec![]),
+    ] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], &old, &new, |_, _| Ok(()))
+            .await?;
+    }
+    Ok(())
+}

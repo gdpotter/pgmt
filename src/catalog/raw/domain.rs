@@ -52,6 +52,7 @@ pub struct RawDomainCheckConstraint {
     pub domain_oid: Oid,
     pub name: String,
     pub expression: String,
+    pub validated: bool,
 }
 
 /// Everything the domain converter reads out of `pg_catalog`.
@@ -216,6 +217,7 @@ pub fn convert(raw: &RawDomains, shared: &SharedCatalog) -> Result<Converted<(Oi
             check_constraints.push(DomainCheckConstraint {
                 name: check.name.clone(),
                 expression: check.expression.clone(),
+                validated: check.validated,
             });
         }
         depends_on.retain(|dep| dep.on.object != domain_id);
@@ -293,7 +295,8 @@ async fn fetch_check_constraints(conn: &mut PgConnection) -> Result<Vec<RawDomai
             con.oid AS "oid!",
             con.contypid AS "domain_oid!",
             con.conname AS "name!",
-            pg_catalog.pg_get_constraintdef(con.oid, true) AS "expression!"
+            pg_catalog.pg_get_constraintdef(con.oid, true) AS "expression!",
+            con.convalidated AS "validated!"
         FROM pg_constraint con
         WHERE con.contype = 'c'
           AND con.contypid != 0
@@ -310,6 +313,7 @@ async fn fetch_check_constraints(conn: &mut PgConnection) -> Result<Vec<RawDomai
             domain_oid: row.domain_oid,
             name: row.name,
             expression: row.expression,
+            validated: row.validated,
         })
         .collect())
 }
