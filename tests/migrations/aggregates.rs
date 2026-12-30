@@ -400,10 +400,10 @@ async fn test_aggregate_cascade_on_function_drop() -> Result<()> {
                 .execute("CREATE AGGREGATE total_score(item) (SFUNC = sum_scores, STYPE = BIGINT)")
                 .await;
 
-            // Target: composite type gains a field → type drops/recreates →
+            // Target: an attribute changes its type → type drops/recreates →
             // function cascades → aggregate should cascade
             target_db
-                .execute("CREATE TYPE item AS (id INT, score SMALLINT, bonus INT)")
+                .execute("CREATE TYPE item AS (id INT, score INT)")
                 .await;
             target_db
                 .execute(

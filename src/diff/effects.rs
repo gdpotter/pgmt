@@ -22,7 +22,7 @@ use crate::catalog::id::DbObjectId;
 use crate::catalog::target::{AttrTarget, SubObject};
 use crate::diff::operations::{
     ColumnAction, DomainOperation, ExtensionOperation, GrantOperation, IndexOperation,
-    MigrationStep, OperationKind, SequenceOperation, SqlRenderer, TableOperation,
+    MigrationStep, OperationKind, SequenceOperation, SqlRenderer, TableOperation, TypeOperation,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -119,6 +119,30 @@ impl Effects {
             },
             MigrationStep::Domain(op) if op.operation_kind() == OperationKind::Alter => {
                 Self::of_domain_alter(op, old, new)
+            }
+            MigrationStep::Type(TypeOperation::DropAttribute { attribute, .. }) => {
+                let part = SubObject::Column {
+                    name: attribute.clone(),
+                };
+                let removed = AttrTarget::part(step.id(), part.clone());
+                Self {
+                    releases: uses(&step.id(), Some(&part), old),
+                    removes: removed_with(removed, old, new_ids),
+                    provides: BTreeSet::from([AttrTarget::object(step.id())]),
+                    ..Self::default()
+                }
+            }
+            MigrationStep::Type(TypeOperation::AddAttribute { attribute, .. }) => {
+                let part = SubObject::Column {
+                    name: attribute.clone(),
+                };
+                let mut requires = uses(&step.id(), Some(&part), new);
+                requires.extend(uses(&step.id(), None, new));
+                Self {
+                    requires,
+                    provides: BTreeSet::from([AttrTarget::object(step.id())]),
+                    ..Self::default()
+                }
             }
             // The objects of the extension lose their old names.
             MigrationStep::Extension(ExtensionOperation::SetSchema { .. }) => Self {

@@ -17,27 +17,18 @@ use pgmt::modules::sectionize_unmoduled;
 use sqlx::{Connection, PgConnection};
 use std::collections::BTreeSet;
 
-/// Where pgmt does more than PostgreSQL has to: a pattern for what the test
-/// finds, and why. Each has to match something.
-const KNOWN: &[(&str, &str)] = &[
-    (
-        "removing * recreates *as_attribute.c?",
-        "a composite type is recreated when it loses an attribute",
-    ),
-    (
-        "removing collation misc.c_att recreates *misc.comp*",
-        "the same, with what uses the type",
-    ),
-];
-
-/// Every object and every column of a table.
+/// Every object, column of a table and attribute of a composite type.
 fn removable(catalog: &Catalog) -> Vec<AttrTarget> {
     let objects = catalog.objects().into_iter().map(|o| o.id().into());
     let columns = catalog.tables.iter().flat_map(|table| {
         let columns = table.columns.iter();
         columns.map(|column| AttrTarget::column(table.id(), &column.name))
     });
-    let all = objects.chain(columns);
+    let attributes = catalog.types.iter().flat_map(|ty| {
+        let attributes = ty.composite_attributes.iter();
+        attributes.map(|attribute| AttrTarget::column(ty.id(), &attribute.name))
+    });
+    let all = objects.chain(columns).chain(attributes);
     all.filter(|target: &AttrTarget| target.to_string() != "schema public")
         .collect()
 }
@@ -161,12 +152,6 @@ async fn test_removing_anything_leaves_what_a_cascading_drop_does() -> Result<()
         wrong.extend(found??);
     }
 
-    for (pattern, why) in KNOWN {
-        let pattern = glob::Pattern::new(pattern)?;
-        let before = wrong.len();
-        wrong.retain(|w| !pattern.matches(w));
-        assert!(wrong.len() < before, "remove {pattern}: {why}");
-    }
     let wrong: Vec<String> = wrong.into_iter().collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())

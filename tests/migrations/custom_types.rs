@@ -10,9 +10,9 @@ use pgmt::catalog::custom_type::{CustomType, TypeKind};
 use pgmt::catalog::raw::custom_type as raw_custom_type;
 use pgmt::diff::custom_types::diff;
 use pgmt::diff::operations::{
-    CollationOperation, CommentOperation, MigrationStep, SqlRenderer, TableOperation, TypeOperation,
+    CollationOperation, CommentOperation, MigrationStep, OperationKind, SqlRenderer,
+    TableOperation, TypeOperation,
 };
-use pgmt::diff::plan;
 use sqlx::postgres::PgConnection;
 
 async fn fetch(conn: &mut PgConnection) -> Result<Vec<CustomType>> {
@@ -333,89 +333,6 @@ async fn test_enum_drop_and_recreate_when_values_removed() -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_composite_attributes_change_drop_recreate() -> Result<()> {
-    with_test_db(async |source_db| {
-        with_test_db(async |target_db| {
-            // Create composite with 3 attributes in target
-            target_db
-                .execute(
-                    "CREATE TYPE person AS (
-                        first_name TEXT,
-                        last_name TEXT,
-                        age INTEGER
-                    )",
-                )
-                .await;
-
-            // Create composite with different attributes in source
-            source_db
-                .execute(
-                    "CREATE TYPE person AS (
-                        full_name TEXT,
-                        birth_year INTEGER,
-                        email TEXT
-                    )",
-                )
-                .await;
-
-            // Generate migration
-            let source_types = fetch(&mut *source_db.conn().await).await?;
-            let target_types = fetch(&mut *target_db.conn().await).await?;
-
-            let steps = diff(target_types.first(), source_types.first());
-
-            // Should be drop + recreate since attributes changed
-            assert_eq!(steps.len(), 2);
-
-            match &steps[0] {
-                MigrationStep::Type(TypeOperation::Drop { .. }) => {}
-                _ => panic!("Expected DropType step first"),
-            }
-
-            match &steps[1] {
-                MigrationStep::Type(TypeOperation::Create {
-                    schema,
-                    name,
-                    kind,
-                    definition,
-                }) => {
-                    assert_eq!(schema, "public");
-                    assert_eq!(name, "person");
-                    assert_eq!(kind, "COMPOSITE");
-                    assert_eq!(
-                        definition,
-                        r#"("full_name" text, "birth_year" integer, "email" text)"#
-                    );
-                }
-                _ => panic!("Expected CreateType step second"),
-            }
-
-            // Apply migration
-            for step in &steps {
-                let sql_statements = step.to_sql();
-                for stmt in sql_statements {
-                    target_db.execute(&stmt.sql).await;
-                }
-            }
-
-            // Verify final state
-            let final_types = fetch(&mut *target_db.conn().await).await?;
-            assert_eq!(final_types.len(), 1);
-
-            let recreated_type = &final_types[0];
-            assert_eq!(recreated_type.composite_attributes.len(), 3);
-            assert_eq!(recreated_type.composite_attributes[0].name, "full_name");
-            assert_eq!(recreated_type.composite_attributes[1].name, "birth_year");
-            assert_eq!(recreated_type.composite_attributes[2].name, "email");
-
-            Ok(())
-        })
-        .await
-    })
-    .await
-}
-
-#[tokio::test]
 async fn test_multiple_schema_type_migrations() -> Result<()> {
     with_test_db(async |source_db| {
         with_test_db(async |target_db| {
@@ -572,147 +489,6 @@ async fn test_drop_type_comment_migration() -> Result<()> {
         .await?;
 
     Ok(())
-}
-
-#[tokio::test]
-async fn test_composite_type_cascades_to_dependent_composite_type() -> Result<()> {
-    with_test_db(async |initial_db| {
-        with_test_db(async |target_db| {
-            // Initial state: field_value_input composite type, and actionable_field_input
-            // that depends on it via an array reference
-            initial_db
-                .execute(
-                    "CREATE TYPE field_value_input AS (
-                        key TEXT,
-                        value TEXT
-                    )",
-                )
-                .await;
-            initial_db
-                .execute(
-                    "CREATE TYPE actionable_field_input AS (
-                        field_name TEXT,
-                        values field_value_input[]
-                    )",
-                )
-                .await;
-
-            // Target state: field_value_input has an added attribute
-            target_db
-                .execute(
-                    "CREATE TYPE field_value_input AS (
-                        key TEXT,
-                        value TEXT,
-                        label TEXT
-                    )",
-                )
-                .await;
-            target_db
-                .execute(
-                    "CREATE TYPE actionable_field_input AS (
-                        field_name TEXT,
-                        values field_value_input[]
-                    )",
-                )
-                .await;
-
-            // Load catalogs
-            let initial_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
-            let target_catalog = Catalog::load_unfiltered(target_db.pool()).await?;
-
-            // Run full migration pipeline
-            let steps = plan(&initial_catalog, &target_catalog)?;
-
-            // Should have DROP + CREATE for both types (4 steps minimum)
-            assert!(
-                steps.len() >= 4,
-                "Expected at least 4 steps (drop+create for each type), got {}",
-                steps.len()
-            );
-
-            // Find positions of key steps
-            let drop_dependent_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Drop { name, .. })
-                    if name == "actionable_field_input")
-                })
-                .expect("Should have DROP for dependent type actionable_field_input");
-
-            let drop_base_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Drop { name, .. })
-                    if name == "field_value_input")
-                })
-                .expect("Should have DROP for base type field_value_input");
-
-            let create_base_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Create { name, .. })
-                    if name == "field_value_input")
-                })
-                .expect("Should have CREATE for base type field_value_input");
-
-            let create_dependent_pos = steps
-                .iter()
-                .position(|s| {
-                    matches!(s, MigrationStep::Type(TypeOperation::Create { name, .. })
-                    if name == "actionable_field_input")
-                })
-                .expect("Should have CREATE for dependent type actionable_field_input");
-
-            // Verify correct ordering:
-            // 1. Drop dependent first
-            // 2. Drop base
-            // 3. Create base
-            // 4. Create dependent last
-            assert!(
-                drop_dependent_pos < drop_base_pos,
-                "Dependent type should be dropped before base type"
-            );
-            assert!(
-                drop_base_pos < create_base_pos,
-                "Base type should be dropped before being recreated"
-            );
-            assert!(
-                create_base_pos < create_dependent_pos,
-                "Base type should be created before dependent type"
-            );
-
-            // Apply migration to initial DB
-            for step in &steps {
-                let sql_list = step.to_sql();
-                for rendered in sql_list {
-                    initial_db.execute(&rendered.sql).await;
-                }
-            }
-
-            // Verify final state
-            let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
-            assert_eq!(final_catalog.types.len(), 2);
-
-            let base_type = final_catalog
-                .types
-                .iter()
-                .find(|t| t.name == "field_value_input")
-                .expect("field_value_input should exist");
-            assert_eq!(base_type.composite_attributes.len(), 3);
-            assert_eq!(base_type.composite_attributes[2].name, "label");
-
-            let dependent_type = final_catalog
-                .types
-                .iter()
-                .find(|t| t.name == "actionable_field_input")
-                .expect("actionable_field_input should exist");
-            assert_eq!(dependent_type.composite_attributes.len(), 2);
-
-            Ok(())
-        })
-        .await
-    })
-    .await
 }
 
 #[tokio::test]
@@ -1054,5 +830,75 @@ async fn test_uses_of_a_new_enum_value_run_after_it_commits() -> Result<()> {
         })
         .await?;
 
+    Ok(())
+}
+
+/// Attributes are added and dropped in place, so a table keeps its column of the
+/// type, and what reads a dropped attribute makes way for it.
+#[tokio::test]
+async fn test_composite_type_in_use_gains_and_loses_attributes() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    let steps = helper
+        .run_migration_test(
+            &[
+                "CREATE TYPE unit AS ENUM ('cm')",
+            ],
+            &[
+                "CREATE TYPE size AS (width int, old_note text, height int)",
+                "COMMENT ON COLUMN size.old_note IS 'going'",
+                "CREATE TABLE box (id int, size size, sizes size[])",
+                "INSERT INTO box VALUES (1, ROW(2, 'x', 3), ARRAY[ROW(2, 'x', 3)::size])",
+                "CREATE VIEW notes AS SELECT id, (size).old_note AS note FROM box",
+                "CREATE VIEW widths AS SELECT (size).width AS width FROM box",
+                "CREATE TYPE sizes AS (all_of size[])",
+            ],
+            &[
+                "CREATE COLLATION plain (locale = 'C')",
+                "CREATE TYPE size AS (width int, height int, label text COLLATE plain, \"Unit\" unit)",
+                "COMMENT ON COLUMN size.label IS 'new'",
+                "CREATE TABLE box (id int, size size, sizes size[])",
+                "CREATE VIEW notes AS SELECT id, (size).label AS note FROM box",
+                "CREATE VIEW widths AS SELECT (size).width AS width FROM box",
+                "CREATE TYPE sizes AS (all_of size[])",
+            ],
+            |_, _| Ok(()),
+        )
+        .await?;
+    let touched: Vec<String> = steps
+        .iter()
+        .filter(|step| step.operation_kind() == OperationKind::Drop)
+        .map(|step| step.id().to_string())
+        .collect();
+    assert_eq!(touched, ["view public.notes"]);
+    Ok(())
+}
+
+/// PostgreSQL has no way to put an attribute before another one, or to change
+/// the type of one that is read by a view.
+#[tokio::test]
+async fn test_composite_type_is_recreated_for_another_order_or_type() -> Result<()> {
+    let helper = MigrationTestHelper::new().await;
+    for changed in [
+        "(b text, a int)",
+        "(a bigint, b text)",
+        "(c int, a int, b text)",
+    ] {
+        let steps = helper
+            .run_migration_test(
+                &[],
+                &[
+                    "CREATE TYPE pair AS (a int, b text)",
+                    "CREATE VIEW reader AS SELECT (ROW(1, 'x')::pair).a AS a",
+                ],
+                &[&format!("CREATE TYPE pair AS {changed}")],
+                |_, _| Ok(()),
+            )
+            .await?;
+        assert!(
+            steps
+                .iter()
+                .any(|s| matches!(s, MigrationStep::Type(TypeOperation::Drop { .. })))
+        );
+    }
     Ok(())
 }

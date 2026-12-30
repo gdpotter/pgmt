@@ -192,12 +192,11 @@ impl RawReference {
         };
 
         // The column is what a DROP COLUMN or a type change cascades through;
-        // the relation is what orders the two objects. An attribute of a
-        // composite type, `(value).attribute`, isn't a column.
+        // the relation is what orders the two objects. A composite type has
+        // attributes in place of columns.
         let column = self
             .relation_column
             .as_ref()
-            .filter(|_| matches!(relation, DbObjectId::Table { .. } | DbObjectId::View { .. }))
             .map(|column| AttrTarget::column(relation.clone(), column));
         column
             .into_iter()

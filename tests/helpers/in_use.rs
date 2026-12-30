@@ -7,7 +7,8 @@ use pgmt::catalog::Catalog;
 use pgmt::catalog::id::{DbObjectId, ObjectName};
 use pgmt::catalog::target::{AttrTarget, SubObject};
 use pgmt::diff::operations::{
-    ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation, ViewOperation,
+    ColumnAction, DomainOperation, MigrationStep, OperationKind, TableOperation, TypeOperation,
+    ViewOperation,
 };
 
 /// Something the plan drops or retypes, and an object that uses it at the time.
@@ -97,6 +98,9 @@ fn drops(step: &MigrationStep) -> Vec<AttrTarget> {
                 _ => None,
             })
             .collect(),
+        MigrationStep::Type(TypeOperation::DropAttribute { attribute, .. }) => {
+            vec![AttrTarget::column(id, attribute)]
+        }
         _ if step.operation_kind() == OperationKind::Drop => vec![AttrTarget::object(id)],
         _ => vec![],
     }
@@ -136,6 +140,19 @@ fn change(step: &MigrationStep, u: &Use) -> Change {
         MigrationStep::Domain(DomainOperation::DropConstraint {
             constraint_name, ..
         }) if is_check(&u.part, constraint_name) => Change::Ends,
+        MigrationStep::Type(TypeOperation::AddAttribute { attribute, .. })
+            if u.part.as_ref().and_then(SubObject::column) == Some(attribute) =>
+        {
+            Change::Starts
+        }
+        MigrationStep::Type(TypeOperation::DropAttribute { attribute, .. })
+            if u.part.as_ref().and_then(SubObject::column) == Some(attribute) =>
+        {
+            Change::Ends
+        }
+        MigrationStep::Type(
+            TypeOperation::AddAttribute { .. } | TypeOperation::DropAttribute { .. },
+        ) => Change::Unchanged,
         MigrationStep::View(ViewOperation::SetOption { .. }) => Change::Unchanged,
         _ => match step.operation_kind() {
             OperationKind::Create => Change::Starts,

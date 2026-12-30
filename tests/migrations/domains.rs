@@ -816,9 +816,9 @@ async fn test_domain_cascade_on_base_type_change() -> Result<()> {
                 .execute("CREATE DOMAIN mailing_address AS address")
                 .await;
 
-            // Target: composite type gains a field
+            // Target: an attribute changes its type, so the composite is recreated
             target_db
-                .execute("CREATE TYPE address AS (street TEXT, city TEXT, zip TEXT)")
+                .execute("CREATE TYPE address AS (street TEXT, city VARCHAR(80))")
                 .await;
             target_db
                 .execute("CREATE DOMAIN mailing_address AS address")

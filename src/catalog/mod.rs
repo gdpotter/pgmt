@@ -539,10 +539,15 @@ impl Catalog {
         let Some(sub) = &part.sub else { return };
         let table = self.tables.iter_mut().find(|t| t.id() == part.object);
         let domain = self.domains.iter_mut().find(|d| d.id() == part.object);
+        let custom_type = self.types.iter_mut().find(|t| t.id() == part.object);
         match sub {
             SubObject::Column { name } => {
                 if let Some(table) = table {
                     table.columns.retain(|c| &c.name != name);
+                }
+                if let Some(custom_type) = custom_type {
+                    let attributes = &mut custom_type.composite_attributes;
+                    attributes.retain(|a| &a.name != name);
                 }
             }
             SubObject::ColumnDefault { column } => {

@@ -41,14 +41,17 @@ pub fn expand(
     let is_removed = |target: &AttrTarget| {
         successors(Some(target.clone()), AttrTarget::parent).any(|t| removed.contains(&t))
     };
-    let may_go = |target: &AttrTarget| can_step_aside(target) && !is_removed(target);
+    let steps_aside = |target: &AttrTarget| match is_removed(target) {
+        true => None,
+        false => what_steps_aside(target),
+    };
 
     let mut to_visit: Vec<AttrTarget> = removed.iter().cloned().collect();
     for target in &changed {
         // PostgreSQL rebuilds an index or a constraint on the column by itself.
         let in_the_way = dependents(target).filter(|(_, hold)| *hold == Hold::Blocks);
         let in_the_way = in_the_way.map(|(dependent, _)| dependent);
-        to_visit.extend(in_the_way.filter(|d| may_go(d)).cloned());
+        to_visit.extend(in_the_way.filter_map(steps_aside));
     }
     let mut gone: BTreeSet<AttrTarget> = BTreeSet::new();
     while let Some(target) = to_visit.pop() {
@@ -56,7 +59,7 @@ pub fn expand(
             continue;
         }
         let dependents = dependents(&target).map(|(dependent, _)| dependent);
-        to_visit.extend(dependents.filter(|d| may_go(d)).cloned());
+        to_visit.extend(dependents.filter_map(steps_aside));
         gone.insert(target);
     }
     if gone.is_empty() {
@@ -72,8 +75,8 @@ pub fn expand(
     steps
 }
 
-/// Whether the plan may take away something it keeps and put it back, because
-/// something it uses has to be dropped.
+/// What the plan takes away and puts back when something `target` uses has to be
+/// dropped, or `None` if it can't.
 ///
 /// Recreating a table would lose its rows, and a domain can't be dropped while a
 /// column has it as its type. So a DEFAULT or a domain's CHECK goes alone when it
@@ -81,20 +84,27 @@ pub fn expand(
 /// type or generation expression, and PostgreSQL rejects the drop, naming the
 /// column.
 ///
+/// An attribute of a composite type put back alone would come after the others,
+/// so the whole type goes.
+///
 /// Dropping and setting a default only changes the catalog, so each takes an
 /// instant `ACCESS EXCLUSIVE` lock with no rewrite or scan, but the lock is held
 /// until the section commits. Adding a CHECK to a domain also scans the tables
 /// that use it.
-fn can_step_aside(target: &AttrTarget) -> bool {
-    if let Some(part) = &target.sub {
-        return match part {
+fn what_steps_aside(target: &AttrTarget) -> Option<AttrTarget> {
+    match &target.sub {
+        Some(
             SubObject::ColumnDefault { .. }
             | SubObject::DomainDefault
-            | SubObject::DomainCheck { .. } => true,
-            SubObject::Column { .. } | SubObject::GeneratedExpression { .. } => false,
-        };
+            | SubObject::DomainCheck { .. },
+        ) => return Some(target.clone()),
+        Some(SubObject::GeneratedExpression { .. }) => return None,
+        Some(SubObject::Column { .. }) if !matches!(target.object, DbObjectId::Type { .. }) => {
+            return None;
+        }
+        Some(SubObject::Column { .. }) | None => {}
     }
-    match &target.object {
+    let can_go = match &target.object {
         DbObjectId::View { .. }
         | DbObjectId::Type { .. }
         | DbObjectId::Domain { .. }
@@ -116,5 +126,6 @@ fn can_step_aside(target: &AttrTarget) -> bool {
         | DbObjectId::Extension { .. } => false,
         // Not objects of their own. They go with what they are on.
         DbObjectId::Grant { .. } | DbObjectId::Comment { .. } => false,
-    }
+    };
+    can_go.then(|| target.object.clone().into())
 }

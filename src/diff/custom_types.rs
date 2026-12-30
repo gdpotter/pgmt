@@ -1,4 +1,4 @@
-use crate::catalog::custom_type::{CustomType, RangeDefinition, TypeKind};
+use crate::catalog::custom_type::{CompositeAttribute, CustomType, RangeDefinition, TypeKind};
 use crate::diff::operations::{MigrationStep, TypeOperation};
 use crate::render::collation::collate_clause;
 use crate::render::{escape_string, quote_ident};
@@ -19,14 +19,7 @@ fn create_step(n: &CustomType) -> MigrationStep {
             let attributes: Vec<String> = n
                 .composite_attributes
                 .iter()
-                .map(|attr| {
-                    format!(
-                        "{} {}{}",
-                        quote_ident(&attr.name),
-                        attr.type_name,
-                        collate_clause(attr.collation.as_ref())
-                    )
-                })
+                .map(|attr| format!("{} {}", quote_ident(&attr.name), attribute_definition(attr)))
                 .collect();
             (
                 "COMPOSITE".to_string(),
@@ -69,6 +62,42 @@ fn drop_step(o: &CustomType) -> MigrationStep {
         schema: o.schema.clone(),
         name: o.name.clone(),
     })
+}
+
+fn attribute_definition(attribute: &CompositeAttribute) -> String {
+    let collation = collate_clause(attribute.collation.as_ref());
+    format!("{}{collation}", attribute.type_name)
+}
+
+/// The steps that change a composite type in place, which works while columns
+/// use it, or `None` if it has to be recreated: PostgreSQL adds an attribute only
+/// after the others, and can't change the type of one that a column uses.
+fn diff_attributes(old: &CustomType, new: &CustomType) -> Option<Vec<MigrationStep>> {
+    let is_kept = |attribute: &&CompositeAttribute| {
+        let mut attributes = new.composite_attributes.iter();
+        attributes.any(|a| a.name == attribute.name)
+    };
+    let (kept, dropped): (Vec<_>, Vec<_>) = old.composite_attributes.iter().partition(is_kept);
+    let (stay, added) = new.composite_attributes.split_at_checked(kept.len())?;
+    let same = |(a, b): (&&CompositeAttribute, &CompositeAttribute)| {
+        a.name == b.name && a.type_name == b.type_name && a.collation == b.collation
+    };
+    if !kept.iter().zip(stay).all(same) {
+        return None;
+    }
+
+    let dropped = dropped.into_iter().map(|a| TypeOperation::DropAttribute {
+        schema: new.schema.clone(),
+        name: new.name.clone(),
+        attribute: a.name.clone(),
+    });
+    let added = added.iter().map(|a| TypeOperation::AddAttribute {
+        schema: new.schema.clone(),
+        name: new.name.clone(),
+        attribute: a.name.clone(),
+        definition: attribute_definition(a),
+    });
+    Some(dropped.chain(added).map(MigrationStep::Type).collect())
 }
 
 /// Diff a single custom type's structure.
@@ -130,27 +159,8 @@ pub fn diff(old: Option<&CustomType>, new: Option<&CustomType>) -> Vec<Migration
                     }
                 }
                 TypeKind::Composite => {
-                    // Compare attribute structure (name + type + collation); comments
-                    // are diffed centrally, so a comment-only change never lands here.
-                    // Collation changes take the drop/recreate path: ALTER TYPE ...
-                    // ALTER ATTRIBUTE ... TYPE resets the collation to the type's
-                    // default unless COLLATE is restated, so recreating is the
-                    // simplest correct move for this rare change.
-                    let attr_key = |attr: &'_ crate::catalog::custom_type::CompositeAttribute| {
-                        (
-                            attr.name.clone(),
-                            attr.type_name.clone(),
-                            attr.collation.clone(),
-                        )
-                    };
-                    let old_attrs: Vec<_> = o.composite_attributes.iter().map(attr_key).collect();
-                    let new_attrs: Vec<_> = n.composite_attributes.iter().map(attr_key).collect();
-
-                    if old_attrs != new_attrs {
-                        vec![drop_step(o), create_step(n)]
-                    } else {
-                        Vec::new()
-                    }
+                    // Comments are diffed centrally, so they aren't compared here.
+                    diff_attributes(o, n).unwrap_or_else(|| vec![drop_step(o), create_step(n)])
                 }
                 // The same range, or its kind would differ.
                 TypeKind::Range(_) => Vec::new(),

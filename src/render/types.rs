@@ -67,6 +67,36 @@ impl SqlRenderer for TypeOperation {
                 safety: Safety::Safe,
                 tx: TxRequirement::CommitBeforeDependents,
             }],
+            TypeOperation::AddAttribute {
+                schema,
+                name,
+                attribute,
+                definition,
+            } => vec![RenderedSql {
+                sql: format!(
+                    "ALTER TYPE {}.{} ADD ATTRIBUTE {} {definition};",
+                    quote_ident(schema),
+                    quote_ident(name),
+                    quote_ident(attribute),
+                ),
+                safety: Safety::Safe,
+                tx: TxRequirement::Transactional,
+            }],
+            TypeOperation::DropAttribute {
+                schema,
+                name,
+                attribute,
+            } => vec![RenderedSql {
+                sql: format!(
+                    "ALTER TYPE {}.{} DROP ATTRIBUTE {};",
+                    quote_ident(schema),
+                    quote_ident(name),
+                    quote_ident(attribute),
+                ),
+                // Columns of the type lose what they hold for it.
+                safety: Safety::Destructive,
+                tx: TxRequirement::Transactional,
+            }],
         }
     }
 
@@ -74,7 +104,9 @@ impl SqlRenderer for TypeOperation {
         match self {
             TypeOperation::Create { schema, name, .. }
             | TypeOperation::Drop { schema, name }
-            | TypeOperation::AddValue { schema, name, .. } => DbObjectId::Type {
+            | TypeOperation::AddValue { schema, name, .. }
+            | TypeOperation::AddAttribute { schema, name, .. }
+            | TypeOperation::DropAttribute { schema, name, .. } => DbObjectId::Type {
                 schema: schema.clone(),
                 name: name.clone(),
             },

@@ -6,6 +6,7 @@
 //! `format_type` for a composite attribute's rendered type.
 
 use crate::catalog::dependency::Dependency;
+use crate::catalog::target::SubObject;
 use anyhow::{Context, Result, bail};
 use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
@@ -291,11 +292,15 @@ pub fn convert(
         };
         let entry = &mut converted.objects[idx];
         let resolved = shared.resolve_type(row.attribute_type_oid);
+        let part = SubObject::Column {
+            name: row.name.clone(),
+        };
 
         // An extension-provided type is depended on through its extension, and a
         // relation's row type through the relation.
         if let Some(dep) = resolved.as_ref().and_then(|attr| attr.dependency()) {
-            entry.custom_type.depends_on.push(Dependency::on(dep));
+            let dependency = Dependency::on(dep).of_part(part.clone());
+            entry.custom_type.depends_on.push(dependency);
         }
 
         // Only a collation that differs from the attribute type's own is a
@@ -318,10 +323,8 @@ pub fn convert(
         if let Some(collation) = &collation
             && !is_system_schema(&collation.schema)
         {
-            entry
-                .custom_type
-                .depends_on
-                .push(Dependency::on(collation.id()));
+            let dependency = Dependency::on(collation.id()).of_part(part);
+            entry.custom_type.depends_on.push(dependency);
         }
 
         entry
@@ -337,8 +340,7 @@ pub fn convert(
     }
 
     for entry in &mut converted.objects {
-        // A composite carries one edge per attribute, so two attributes of one
-        // type name it twice, and a range can be built on one thing twice.
+        // A range can be built on one thing twice.
         dedup_preserving_order(&mut entry.custom_type.depends_on);
     }
 

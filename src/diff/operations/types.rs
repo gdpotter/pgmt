@@ -22,6 +22,19 @@ pub enum TypeOperation {
         /// The label the new one follows; `None` appends it.
         after: Option<String>,
     },
+    /// `ALTER TYPE ... ADD ATTRIBUTE`, which puts it after the others.
+    AddAttribute {
+        schema: String,
+        name: String,
+        attribute: String,
+        /// Its type and collation.
+        definition: String,
+    },
+    DropAttribute {
+        schema: String,
+        name: String,
+        attribute: String,
+    },
 }
 
 impl TypeOperation {
@@ -29,7 +42,9 @@ impl TypeOperation {
         match self {
             Self::Create { .. } => OperationKind::Create,
             Self::Drop { .. } => OperationKind::Drop,
-            Self::AddValue { .. } => OperationKind::Alter,
+            Self::AddValue { .. } | Self::AddAttribute { .. } | Self::DropAttribute { .. } => {
+                OperationKind::Alter
+            }
         }
     }
 }
