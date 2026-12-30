@@ -88,6 +88,40 @@ pub async fn definitions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
     .await?)
 }
 
+/// What PostgreSQL has, read without pgmt's catalogs.
+struct PostgresState {
+    definitions: Vec<String>,
+    settings: Settings,
+}
+
+impl PostgresState {
+    async fn load(pool: &sqlx::PgPool) -> Result<Self> {
+        Ok(Self {
+            definitions: definitions(pool).await?,
+            settings: Settings::load(pool).await?,
+        })
+    }
+
+    /// `how` is how pgmt got the database to this state.
+    fn assert_same_as(&self, wanted: &Self, how: &str) {
+        assert_eq!(
+            self.definitions, wanted.definitions,
+            "PostgreSQL has something else than the target after {how} it"
+        );
+        // It only means something for a CHECK, which the catalogs compare. A key
+        // that a table got as a partition differs in it once detached.
+        let lost = |from: &Settings, to: &Settings| -> Vec<_> {
+            let mut lost = from.lost_in(to);
+            lost.retain(|lost| lost.setting != "pg_constraint.connoinherit");
+            lost
+        };
+        let left_out = lost(&wanted.settings, &self.settings);
+        assert_eq!(left_out, [], "{how} it left this out");
+        let left_behind = lost(&self.settings, &wanted.settings);
+        assert_eq!(left_behind, [], "{how} it left this behind");
+    }
+}
+
 /// Helper for migration tests that eliminates boilerplate setup
 pub struct MigrationTestHelper {
     pg: PgTestInstance,
@@ -154,7 +188,8 @@ impl MigrationTestHelper {
     /// 2. Load catalogs, settling the target as the CLI settles its desired state
     /// 3. Run migration pipeline
     /// 4. Apply migration to the initial database, one transaction per section
-    /// 5. Verify final state matches target: re-planning yields nothing
+    /// 5. Verify final state matches target: re-planning yields nothing, and
+    ///    PostgreSQL has the same after migrating to it and after creating it
     /// 6. Return migration steps for additional assertions
     pub async fn run_migration_test<F>(
         &self,
@@ -222,26 +257,12 @@ impl MigrationTestHelper {
         // Verify final state
         let final_catalog = Catalog::load_unfiltered(initial_db.pool()).await?;
         assert_converged(&final_catalog, &target_catalog)?;
-        assert_eq!(
-            definitions(initial_db.pool()).await?,
-            definitions(target_db.pool()).await?,
-            "PostgreSQL has something else than the target"
-        );
-        let wanted = Settings::load(target_db.pool()).await?;
-        let applied = Settings::load(initial_db.pool()).await?;
-        // It only means something for a CHECK, which the catalogs compare. A key
-        // that a table got as a partition differs in it once detached.
-        let lost = |from: &Settings, to: &Settings| -> Vec<_> {
-            let mut lost = from.lost_in(to);
-            lost.retain(|lost| lost.setting != "pg_constraint.connoinherit");
-            lost
-        };
-        assert_eq!(lost(&wanted, &applied), [], "the migration left this out");
-        assert_eq!(
-            lost(&applied, &wanted),
-            [],
-            "the migration left this behind"
-        );
+        let wanted = PostgresState::load(target_db.pool()).await?;
+        let applied = PostgresState::load(initial_db.pool()).await?;
+        applied.assert_same_as(&wanted, "migrating");
+        // Settling created the target in an empty database.
+        let created = PostgresState::load(settle_db.pool()).await?;
+        created.assert_same_as(&wanted, "creating");
         verification(&steps, &final_catalog)?;
 
         // Cleanup test databases
