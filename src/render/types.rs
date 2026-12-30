@@ -1,7 +1,7 @@
 //! SQL rendering for type operations
 
 use crate::catalog::id::DbObjectId;
-use crate::diff::operations::TypeOperation;
+use crate::diff::operations::{TypeOperation, ValuePosition};
 use crate::render::{RenderedSql, Safety, SqlRenderer, TxRequirement, escape_string, quote_ident};
 
 impl SqlRenderer for TypeOperation {
@@ -52,17 +52,20 @@ impl SqlRenderer for TypeOperation {
                 schema,
                 name,
                 value,
-                after,
+                position,
             } => vec![RenderedSql {
                 sql: format!(
                     "ALTER TYPE {}.{} ADD VALUE {}{};",
                     quote_ident(schema),
                     quote_ident(name),
                     escape_string(value),
-                    after
-                        .as_ref()
-                        .map(|after| format!(" AFTER {}", escape_string(after)))
-                        .unwrap_or_default()
+                    match position {
+                        Some(ValuePosition::Before(label)) =>
+                            format!(" BEFORE {}", escape_string(label)),
+                        Some(ValuePosition::After(label)) =>
+                            format!(" AFTER {}", escape_string(label)),
+                        None => String::new(),
+                    }
                 ),
                 safety: Safety::Safe,
                 tx: TxRequirement::CommitBeforeDependents,
@@ -183,7 +186,7 @@ mod tests {
             schema: "public".to_string(),
             name: "status".to_string(),
             value: "archived".to_string(),
-            after: None,
+            position: None,
         };
         let rendered = op.to_sql();
         assert_eq!(
@@ -200,7 +203,7 @@ mod tests {
             schema: "public".to_string(),
             name: "status".to_string(),
             value: "won't fix".to_string(),
-            after: Some("can't repro".to_string()),
+            position: Some(ValuePosition::After("can't repro".to_string())),
         };
         let rendered = op.to_sql();
         assert_eq!(
@@ -225,7 +228,7 @@ mod tests {
             schema: "s".to_string(),
             name: "t".to_string(),
             value: "b".to_string(),
-            after: None,
+            position: None,
         };
 
         // Types can be recreated from schema, so DROP TYPE is not destructive

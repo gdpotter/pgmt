@@ -1,5 +1,5 @@
 use crate::catalog::custom_type::{CompositeAttribute, CustomType, RangeDefinition, TypeKind};
-use crate::diff::operations::{MigrationStep, TypeOperation};
+use crate::diff::operations::{MigrationStep, TypeOperation, ValuePosition};
 use crate::render::collation::collate_clause;
 use crate::render::{escape_string, quote_ident};
 
@@ -100,6 +100,29 @@ fn diff_attributes(old: &CustomType, new: &CustomType) -> Option<Vec<MigrationSt
     Some(dropped.chain(added).map(MigrationStep::Type).collect())
 }
 
+/// The labels to add to an enum, in an order in which the one that each is placed
+/// next to is there. `None` if that isn't enough, because PostgreSQL can't remove
+/// a label or change the order of those there are.
+fn added_values(old: &[String], new: &[String]) -> Option<Vec<(String, Option<ValuePosition>)>> {
+    let (kept, added): (Vec<_>, Vec<_>) = new
+        .iter()
+        .enumerate()
+        .partition(|(_, label)| old.contains(label));
+    if !kept.into_iter().map(|(_, label)| label).eq(old) {
+        return None;
+    }
+    let position = |i: usize| match i.checked_sub(1) {
+        Some(previous) => Some(ValuePosition::After(new[previous].clone())),
+        None => old.first().cloned().map(ValuePosition::Before),
+    };
+    let added = added.into_iter();
+    Some(
+        added
+            .map(|(i, label)| (label.clone(), position(i)))
+            .collect(),
+    )
+}
+
 /// Diff a single custom type's structure.
 pub fn diff(old: Option<&CustomType>, new: Option<&CustomType>) -> Vec<MigrationStep> {
     match (old, new) {
@@ -113,50 +136,22 @@ pub fn diff(old: Option<&CustomType>, new: Option<&CustomType>) -> Vec<Migration
 
             match n.kind {
                 TypeKind::Enum => {
-                    let old_values: Vec<&String> = o.enum_values.iter().map(|v| &v.name).collect();
-                    let new_values: Vec<&String> = n.enum_values.iter().map(|v| &v.name).collect();
-
-                    if old_values == new_values {
-                        // Only comments could have changed — handled centrally.
-                        Vec::new()
-                    } else if old_values.iter().all(|v| new_values.contains(v)) {
-                        // Only added values: emit one ALTER TYPE ADD VALUE per new value
-                        // (PostgreSQL can't add several in one statement).
-                        let added_values: Vec<String> = n
-                            .enum_values
-                            .iter()
-                            .filter(|v| !old_values.contains(&&v.name))
-                            .map(|v| v.name.clone())
-                            .collect();
-
-                        if added_values.is_empty() {
-                            // No new values, but order changed: requires drop + recreate.
-                            return vec![drop_step(o), create_step(n)];
-                        }
-
-                        // Add the first new value after the last existing one — the
-                        // labels are carried in label order — and each subsequent
-                        // value after the previous new one.
-                        added_values
-                            .iter()
-                            .enumerate()
-                            .map(|(i, value)| {
-                                let after = match i {
-                                    0 => old_values.last().map(|v| v.to_string()),
-                                    _ => Some(added_values[i - 1].clone()),
-                                };
+                    let labels = |t: &CustomType| -> Vec<String> {
+                        t.enum_values.iter().map(|v| v.name.clone()).collect()
+                    };
+                    added_values(&labels(o), &labels(n))
+                        .map(|added| {
+                            let add = |(value, position)| {
                                 MigrationStep::Type(TypeOperation::AddValue {
                                     schema: n.schema.clone(),
                                     name: n.name.clone(),
-                                    value: value.clone(),
-                                    after,
+                                    value,
+                                    position,
                                 })
-                            })
-                            .collect()
-                    } else {
-                        // Values were removed (or added and removed): drop + recreate.
-                        vec![drop_step(o), create_step(n)]
-                    }
+                            };
+                            added.into_iter().map(add).collect()
+                        })
+                        .unwrap_or_else(|| vec![drop_step(o), create_step(n)])
                 }
                 TypeKind::Composite => {
                     // Comments are diffed centrally, so they aren't compared here.

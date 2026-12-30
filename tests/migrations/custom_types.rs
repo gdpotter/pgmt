@@ -11,7 +11,7 @@ use pgmt::catalog::raw::custom_type as raw_custom_type;
 use pgmt::diff::custom_types::diff;
 use pgmt::diff::operations::{
     CollationOperation, CommentOperation, MigrationStep, OperationKind, SqlRenderer,
-    TableOperation, TypeOperation,
+    TableOperation, TypeOperation, ValuePosition,
 };
 use sqlx::postgres::PgConnection;
 
@@ -203,12 +203,12 @@ async fn test_add_enum_values_migration() -> Result<()> {
                     schema,
                     name,
                     value,
-                    after,
+                    position,
                 }) => {
                     assert_eq!(schema, "public");
                     assert_eq!(name, "priority");
                     assert_eq!(value, "critical");
-                    assert_eq!(after.as_deref(), Some("high"));
+                    assert_eq!(position, &Some(ValuePosition::After("high".to_string())));
                 }
                 _ => panic!("Expected AddValue step for first value"),
             }
@@ -219,12 +219,15 @@ async fn test_add_enum_values_migration() -> Result<()> {
                     schema,
                     name,
                     value,
-                    after,
+                    position,
                 }) => {
                     assert_eq!(schema, "public");
                     assert_eq!(name, "priority");
                     assert_eq!(value, "urgent");
-                    assert_eq!(after.as_deref(), Some("critical"));
+                    assert_eq!(
+                        position,
+                        &Some(ValuePosition::After("critical".to_string()))
+                    );
                 }
                 _ => panic!("Expected AddValue step for second value"),
             }
@@ -899,6 +902,36 @@ async fn test_composite_type_is_recreated_for_another_order_or_type() -> Result<
                 .iter()
                 .any(|s| matches!(s, MigrationStep::Type(TypeOperation::Drop { .. })))
         );
+    }
+    Ok(())
+}
+
+/// PostgreSQL can put a label anywhere, but can't move or remove one.
+#[tokio::test]
+async fn test_add_enum_values_anywhere() -> Result<()> {
+    let created = |labels: &str| format!("CREATE TYPE stage AS ENUM ({labels})");
+    let used = "CREATE TABLE t (stage stage)";
+    let old = created("'b', 'd'");
+    for labels in [
+        "'a', 'b', 'd'",
+        "'b', 'c', 'd'",
+        "'b', 'd', 'e'",
+        "'a1', 'a2', 'b', 'c1', 'c2', 'd', 'e1', 'e2'",
+    ] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], &[&old, used], &[&created(labels), used], |steps, _| {
+                let adds = |s| matches!(s, &MigrationStep::Type(TypeOperation::AddValue { .. }));
+                assert!(steps.iter().all(adds), "{steps:#?}");
+                Ok(())
+            })
+            .await?;
+    }
+    for (old, new) in [("", "'a', 'b'"), ("'b', 'a'", "'a', 'b', 'c'")] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&[], &[&created(old)], &[&created(new)], |_, _| Ok(()))
+            .await?;
     }
     Ok(())
 }

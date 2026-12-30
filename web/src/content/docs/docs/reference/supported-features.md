@@ -170,7 +170,7 @@ isn't managed and isn't reported. The check needs PostgreSQL 14 or later in the
   with matching locales, or prefer ICU collations: their locale strings are
   self-contained, and ICU is what you want for case-insensitive collations
   anyway.
-- **Enum values** — append-only; reordering or removing a value requires a
+- **Enum values** — can be added anywhere; reordering or removing one requires a
   manual table rewrite, as in PostgreSQL itself.
 - **I/O and binary casts in views** — casts created `WITH INOUT` or
   `WITHOUT FUNCTION` that are used inside a view or function body aren't

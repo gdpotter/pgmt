@@ -94,7 +94,7 @@ impl DependsOn for CustomType {
 mod tests {
     use super::*;
     use crate::diff::custom_types::diff;
-    use crate::diff::operations::{MigrationStep, TypeOperation};
+    use crate::diff::operations::{MigrationStep, TypeOperation, ValuePosition};
 
     fn make_enum_type(schema: &str, name: &str, values: Vec<&str>) -> CustomType {
         let enum_values = values
@@ -203,12 +203,15 @@ mod tests {
                 schema,
                 name,
                 value,
-                after,
+                position,
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(name, "status");
                 assert_eq!(value, "pending");
-                assert_eq!(after.as_deref(), Some("inactive"));
+                assert_eq!(
+                    position,
+                    &Some(ValuePosition::After("inactive".to_string()))
+                );
             }
             _ => panic!("Expected AddValue step"),
         }
@@ -230,12 +233,12 @@ mod tests {
                 schema,
                 name,
                 value,
-                after,
+                position,
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(name, "status");
                 assert_eq!(value, "inactive");
-                assert_eq!(after.as_deref(), Some("active"));
+                assert_eq!(position, &Some(ValuePosition::After("active".to_string())));
             }
             _ => panic!("Expected AddValue step"),
         }
@@ -246,12 +249,15 @@ mod tests {
                 schema,
                 name,
                 value,
-                after,
+                position,
             }) => {
                 assert_eq!(schema, "public");
                 assert_eq!(name, "status");
                 assert_eq!(value, "pending");
-                assert_eq!(after.as_deref(), Some("inactive"));
+                assert_eq!(
+                    position,
+                    &Some(ValuePosition::After("inactive".to_string()))
+                );
             }
             _ => panic!("Expected AddValue step"),
         }

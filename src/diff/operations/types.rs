@@ -2,6 +2,13 @@
 
 use super::OperationKind;
 
+/// Where a new label of an enum goes, next to one it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValuePosition {
+    Before(String),
+    After(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum TypeOperation {
     Create {
@@ -19,8 +26,8 @@ pub enum TypeOperation {
         schema: String,
         name: String,
         value: String,
-        /// The label the new one follows; `None` appends it.
-        after: Option<String>,
+        /// `None` for the first label of an enum.
+        position: Option<ValuePosition>,
     },
     /// `ALTER TYPE ... ADD ATTRIBUTE`, which puts it after the others.
     AddAttribute {
