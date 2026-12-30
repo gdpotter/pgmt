@@ -150,6 +150,13 @@ and names it by the Postgres catalog column that holds it:
 - pg_class.relreplident: table public.users
 ```
 
+This includes a `GRANT` or `REVOKE` on something an extension created, and a
+`REVOKE` from an object's owner:
+
+```
+- pg_proc.proacl: function public.dblink(pg_catalog.text)
+```
+
 Everything else is applied, and you set it yourself in each database. Ownership
 isn't managed and isn't reported. The check needs PostgreSQL 14 or later in the
 [shadow database](/docs/concepts/shadow-database).

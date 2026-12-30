@@ -5,6 +5,7 @@
 //! in the first and not in the second is something pgmt lost. What is listed is
 //! only what differs between two databases for another reason.
 
+use super::raw::grant;
 use anyhow::Result;
 use serde_json::Value;
 use sqlx::postgres::types::Oid;
@@ -88,9 +89,15 @@ struct CatalogTable {
     name: String,
     /// The primary key. Its first column says which object a row belongs to.
     key: Vec<String>,
+    /// The column with the privileges on it.
+    acl: Option<String>,
     /// Columns of a type that is never compared.
     skipped: Vec<String>,
 }
+
+/// Who has which privileges on each object or column, by its catalog, its OID or
+/// that of its table, and the column's name.
+type Privileges = BTreeMap<(String, u32, Option<String>), BTreeSet<String>>;
 
 /// A row with its catalog and the OID its key starts with.
 type Row = (String, Oid, Json<BTreeMap<String, Value>>);
@@ -131,10 +138,12 @@ impl Settings {
                          FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k (attnum, n)
                          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
                          ORDER BY k.n) AS key,
+                   (SELECT a.attname::text FROM pg_attribute a
+                    WHERE a.attrelid = c.oid AND a.attnum > 0
+                      AND a.atttypid = 'aclitem[]'::regtype) AS acl,
                    ARRAY(SELECT a.attname::text FROM pg_attribute a
                          WHERE a.attrelid = c.oid AND a.attnum > 0
-                           AND a.atttypid IN ('pg_node_tree'::regtype, 'aclitem[]'::regtype,
-                                              'xid'::regtype)) AS skipped
+                           AND a.atttypid IN ('pg_node_tree'::regtype, 'xid'::regtype)) AS skipped
             FROM pg_class c
             JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary
             WHERE c.relnamespace = 'pg_catalog'::regnamespace
@@ -156,7 +165,40 @@ impl Settings {
 
         let objects = Self::read_objects(conn, &tables).await?;
         let rows = Self::read_rows(conn, &tables).await?;
-        Ok(Self::name_rows(objects, rows, &tables, &references))
+        let privileges = Self::read_privileges(conn).await?;
+        Ok(Self::name_rows(
+            objects,
+            rows,
+            privileges,
+            &tables,
+            &references,
+        ))
+    }
+
+    /// The owner is only called that, since pgmt doesn't manage who it is.
+    async fn read_privileges(conn: &mut PgConnection) -> Result<Privileges> {
+        let raw = grant::fetch(conn).await?;
+        let mut privileges = Privileges::new();
+        for row in raw.acl_rows {
+            let catalog = match row.column_name {
+                Some(_) => "pg_attribute".to_string(),
+                None => row.class,
+            };
+            let grantee = match raw.roles.name(row.grantee) {
+                _ if row.grantee == row.owner => "the owner",
+                Some(role) => &format!("role {role}"),
+                None => "PUBLIC",
+            };
+            let option = if row.grantable {
+                " WITH GRANT OPTION"
+            } else {
+                ""
+            };
+            let on = privileges.entry((catalog, row.oid.0, row.column_name));
+            on.or_default()
+                .insert(format!("{} TO {grantee}{option}", row.privilege));
+        }
+        Ok(privileges)
     }
 
     async fn read_objects(
@@ -211,6 +253,7 @@ impl Settings {
     fn name_rows(
         objects: BTreeMap<(String, u32), String>,
         rows: Vec<Row>,
+        mut privileges: Privileges,
         tables: &[CatalogTable],
         references: &[Reference],
     ) -> Self {
@@ -280,6 +323,11 @@ impl Settings {
                 "pg_attribute" => row.get("attname").and_then(Value::as_str).map(String::from),
                 _ => table.key.get(1).map(|column| values[column].to_string()),
             };
+            if let Some(acl) = &table.acl {
+                let column = part.clone().filter(|_| catalog == "pg_attribute");
+                let on = privileges.remove(&(catalog.clone(), oid.0, column));
+                values.insert(acl.clone(), on.into_iter().flatten().collect());
+            }
             for column in table.skipped.iter().map(String::as_str) {
                 values.remove(column);
             }
@@ -390,7 +438,7 @@ fn replace_numbers(
 }
 
 /// PostgreSQL keeps `name=value` options in the order and the words they were
-/// written in, and from version 19 on, one of its own for each column.
+/// written in. Newer versions also add one of their own to each column.
 fn normalize_options(options: &mut Value) {
     let Value::Array(list) = options else { return };
     let mut normal: Vec<String> = list

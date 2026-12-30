@@ -67,6 +67,33 @@ async fn test_lost_settings_are_named_with_what_has_them() -> Result<()> {
     Ok(())
 }
 
+/// pgmt only has the grants on objects of its own.
+#[tokio::test]
+async fn test_lost_privileges() -> Result<()> {
+    if pg_version().await < 14 {
+        return Ok(());
+    }
+    let schema = [
+        "CREATE EXTENSION hstore",
+        "CREATE EXTENSION pg_stat_statements",
+        "CREATE TABLE t (a int, b int)",
+    ];
+    let mut written = schema.to_vec();
+    written.extend([
+        "REVOKE EXECUTE ON FUNCTION akeys(hstore) FROM PUBLIC",
+        "GRANT SELECT (query) ON pg_stat_statements TO test_app_user",
+        "GRANT EXECUTE ON FUNCTION avals(hstore) TO PUBLIC",
+        "REVOKE DELETE ON t FROM CURRENT_USER",
+    ]);
+    assert_eq!(
+        lost(&written, &schema).await?,
+        "  - pg_attribute.attacl: column query of view public.pg_stat_statements\n  \
+         - pg_class.relacl: table public.t\n  \
+         - pg_proc.proacl: function public.akeys(public.hstore)"
+    );
+    Ok(())
+}
+
 /// The same schema, made another way.
 #[tokio::test]
 async fn test_how_a_schema_was_made_is_not_a_setting() -> Result<()> {
@@ -79,7 +106,8 @@ async fn test_how_a_schema_was_made_is_not_a_setting() -> Result<()> {
         "ALTER TABLE t DROP COLUMN gone",
         "ALTER TABLE t ADD COLUMN b text NOT NULL DEFAULT 'x'",
         "ALTER TABLE t ADD CONSTRAINT t_key UNIQUE (b, a)",
-        "GRANT SELECT ON t TO PUBLIC",
+        // It leaves an ACL that says what no ACL does.
+        "REVOKE ALL ON t FROM PUBLIC",
     ];
     let kept = [
         "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')",
