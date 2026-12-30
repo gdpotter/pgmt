@@ -1,3 +1,5 @@
+use crate::catalog::id::capitalize;
+use crate::diff::operations::OperationKind;
 use crate::validation::ValidationResult as CoreValidationResult;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -351,13 +353,34 @@ fn classify_migration_step_conflict(step: &crate::diff::operations::MigrationSte
                 },
             }
         }
-        _ => ConflictInfo {
-            object_type: "unknown".to_string(),
-            object_name: "unknown".to_string(),
-            conflict_type: "schema_mismatch".to_string(),
-            likely_source: Some("unapplied_migration".to_string()),
-            details: "Unclassified schema difference detected".to_string(),
-        },
+        other => {
+            let id = other.id();
+            let (conflict_type, likely_source, details) = match other.operation_kind() {
+                OperationKind::Create => (
+                    "unexpected_existence",
+                    "unapplied_migration",
+                    "exists in current schema but not in expected state",
+                ),
+                OperationKind::Drop => (
+                    "missing_object",
+                    "manual_change",
+                    "expected in applied migrations but missing from current schema",
+                ),
+                OperationKind::Alter => (
+                    "modified_definition",
+                    "unapplied_migration",
+                    "differs from expected state",
+                ),
+            };
+            let kind = capitalize(id.kind());
+            ConflictInfo {
+                object_type: id.kind().to_string(),
+                object_name: id.name(),
+                conflict_type: conflict_type.to_string(),
+                likely_source: Some(likely_source.to_string()),
+                details: format!("{kind} '{}' {details}", id.name()),
+            }
+        }
     }
 }
 
