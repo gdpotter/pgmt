@@ -30,6 +30,8 @@ const NOT_SETTINGS: &[&str] = &[
     "relhassubclass",
     "attnum",
     "attcacheoff",
+    // PostgreSQL ignores it, and has 0 for an array on a partition.
+    "attndims",
     "attinhcount",
     "attislocal",
     "atthasmissing",

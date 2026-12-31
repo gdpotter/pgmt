@@ -191,13 +191,16 @@ const ROWS: &[Rows] = &[
     Rows {
         catalog: "pg_attribute",
         of: "table columns",
-        loaded: "attrelid attnum attname atttypid atttypmod attndims attnotnull attidentity \
+        loaded: "attrelid attnum attname atttypid atttypmod attnotnull attidentity \
                  attgenerated attcollation attacl attisdropped",
         printed: "",
-        left_out: &[(
-            "attstorage attcompression attstattarget attoptions",
-            UNSUPPORTED,
-        )],
+        left_out: &[
+            ("attndims", DERIVED),
+            (
+                "attstorage attcompression attstattarget attoptions",
+                UNSUPPORTED,
+            ),
+        ],
     },
     Rows {
         catalog: "pg_attribute",

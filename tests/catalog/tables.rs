@@ -2,6 +2,7 @@ use crate::helpers::dependencies::uses;
 use crate::helpers::harness::with_test_db;
 use crate::helpers::raw::load_converted;
 use anyhow::Result;
+use pgmt::catalog::Catalog;
 use pgmt::catalog::dependency::Dependency;
 use pgmt::catalog::target::{AttrTarget, SubObject};
 
@@ -491,10 +492,11 @@ async fn test_fetch_table_with_array_columns() {
         assert_eq!(keywords_col.data_type, "character varying(50)[]");
         assert!(!keywords_col.not_null);
 
-        // Custom type multi-dimensional arrays - verify data_type rendering and dependency tracking
+        // Custom type multi-dimensional arrays. PostgreSQL has one array type for any
+        // number of dimensions.
         // Both 2D and 3D arrays should depend on the base type "matrix_cell"
         let board_2d_col = table.columns.iter().find(|c| c.name == "board_2d").unwrap();
-        assert_eq!(board_2d_col.data_type, "\"public\".\"matrix_cell\"[][]");
+        assert_eq!(board_2d_col.data_type, "\"public\".\"matrix_cell\"[]");
         assert!(
             column_uses(table, "board_2d").contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
@@ -503,7 +505,7 @@ async fn test_fetch_table_with_array_columns() {
         );
 
         let board_3d_col = table.columns.iter().find(|c| c.name == "board_3d").unwrap();
-        assert_eq!(board_3d_col.data_type, "\"public\".\"matrix_cell\"[][][]");
+        assert_eq!(board_3d_col.data_type, "\"public\".\"matrix_cell\"[]");
         assert!(
             column_uses(table, "board_3d").contains(&AttrTarget::object(DbObjectId::Type {
                 schema: "public".to_string(),
@@ -978,4 +980,26 @@ async fn test_fetch_column_with_system_collation_has_no_managed_dependency() {
         );
     })
     .await;
+}
+
+/// PostgreSQL has `attndims` as 0 for an array column of a partition, or of a
+/// table made with `CREATE TABLE AS`.
+#[tokio::test]
+async fn test_array_columns_without_a_number_of_dimensions() -> Result<()> {
+    with_test_db(async |db| {
+        db.execute("CREATE TYPE mood AS ENUM ('ok')").await;
+        db.execute("CREATE TABLE t (id int, moods mood[]) PARTITION BY LIST (id)")
+            .await;
+        db.execute("CREATE TABLE p PARTITION OF t DEFAULT").await;
+        db.execute("CREATE TABLE made AS SELECT moods FROM t").await;
+
+        let catalog = Catalog::load_unfiltered(db.pool()).await?;
+        for name in ["t", "p", "made"] {
+            let table = catalog.find_table("public", name).unwrap();
+            let moods = table.columns.iter().find(|c| c.name == "moods").unwrap();
+            assert_eq!(moods.data_type, r#""public"."mood"[]"#, "{name}");
+        }
+        Ok(())
+    })
+    .await
 }

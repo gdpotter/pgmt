@@ -65,7 +65,6 @@ pub struct RawColumn {
     pub attgenerated: Option<String>,
     pub attidentity: Option<String>,
     pub not_null: bool,
-    pub attndims: i32,
     /// `attcollation` and the column type's own `typcollation`, unresolved.
     /// A collation equal to the type's default is the absence of a choice, and
     /// comparing the OIDs is what tells the two apart — a user collation that
@@ -281,7 +280,7 @@ pub fn convert(raw: &RawTables, shared: &SharedCatalog) -> Result<Converted<Conv
                     "{}.{}{}",
                     quote_ident(t.schema.unwrap_or_default()),
                     quote_ident(t.name),
-                    "[]".repeat(row.attndims as usize)
+                    if t.is_array { "[]" } else { "" }
                 )
             }
             _ => row.formatted_type.clone(),
@@ -452,7 +451,6 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             a.attgenerated::text AS "attgenerated?",
             a.attidentity::text AS "attidentity?",
             a.attnotnull AS "not_null!",
-            COALESCE(a.attndims, 0)::int AS "attndims!: i32",
             a.attcollation AS "attcollation!",
             t.typcollation AS "type_collation!",
             coll.collnamespace AS "collation_namespace?",
@@ -492,7 +490,6 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
             attgenerated: row.attgenerated,
             attidentity: row.attidentity,
             not_null: row.not_null,
-            attndims: row.attndims,
             attcollation: row.attcollation,
             type_collation: row.type_collation,
             collation_namespace: row.collation_namespace,
