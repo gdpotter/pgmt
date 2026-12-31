@@ -1154,6 +1154,70 @@ async fn test_change_type_with_a_cast() -> Result<()> {
     Ok(())
 }
 
+/// An explicit cast cuts a value off at the length of its type, and a column
+/// doesn't take one that is too long.
+#[tokio::test]
+async fn test_change_type_keeps_values_whole() -> Result<()> {
+    let code = "CREATE DOMAIN code AS varchar(3)[]";
+    for (new, fits, too_long) in [
+        ("varchar(3)[]", "{abc}", "{abcdef}"),
+        ("char(3)[]", "{abc}", "{abcdef}"),
+        ("code", "{abc}", "{abcdef}"),
+        ("bit(3)", "101", "10101"),
+        ("bit varying(3)", "101", "10101"),
+        ("bit(3)[]", "{101}", "{10101}"),
+    ] {
+        let new = format!("CREATE TABLE t (a {new})");
+        for (value, is_stopped) in [(fits, false), (too_long, true)] {
+            let insert = format!("INSERT INTO t VALUES ('{value}')");
+            let result = MigrationTestHelper::new()
+                .await
+                .run_migration_test(
+                    &[code],
+                    &["CREATE TABLE t (a text)", &insert],
+                    &[&new],
+                    |_, _| Ok(()),
+                )
+                .await;
+            assert_eq!(result.is_err(), is_stopped, "{value} in {new}: {result:?}");
+        }
+    }
+    Ok(())
+}
+
+/// PostgreSQL has no cast between two enums, so the values go through their
+/// labels, unless the user created a cast.
+#[tokio::test]
+async fn test_change_type_from_enum_to_enum() -> Result<()> {
+    let enums = "CREATE TYPE old AS ENUM ('a', 'b'); CREATE TYPE new AS ENUM ('b', 'a', 'c')";
+    let cast = "CREATE FUNCTION convert(old) RETURNS new LANGUAGE sql IMMUTABLE
+            AS $$ SELECT 'c'::new $$;
+        CREATE CAST (old AS new) WITH FUNCTION convert(old)";
+    let of_enum = "CREATE DOMAIN of_enum AS new";
+    let old = "CREATE TABLE t (one old DEFAULT 'a', list old[], domain old, same new);
+        INSERT INTO t VALUES ('b', '{a,b}', 'a', 'c')";
+    let new = "CREATE TABLE t (one new DEFAULT 'a', list new[], domain of_enum, same of_enum)";
+    for (both, through_text) in [
+        (vec![enums, of_enum], true),
+        (vec![enums, of_enum, cast], false),
+    ] {
+        MigrationTestHelper::new()
+            .await
+            .run_migration_test(&both, &[old], &[new], |steps, _| {
+                let sql: String = steps
+                    .iter()
+                    .flat_map(|s| s.to_sql())
+                    .map(|r| r.sql)
+                    .collect();
+                assert_eq!(sql.contains("::text"), through_text, "{sql}");
+                assert!(!sql.contains(r#""same"::text"#), "{sql}");
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 /// PostgreSQL doesn't change the type of a column that a generated column reads,
 /// or drop a function that one calls.
 #[tokio::test]

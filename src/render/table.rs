@@ -204,8 +204,8 @@ fn render_column_action(action: &ColumnAction, schema: &str, table: &str) -> Ren
                 new_type,
                 collate_clause(new_collation.as_ref()),
                 match using {
-                    true => format!(" USING {}::{new_type}", quote_ident(name)),
-                    false => String::new(),
+                    Some(cast) => format!(" USING {}::{cast}", quote_ident(name)),
+                    None => String::new(),
                 }
             ),
             safety: Safety::Destructive,
@@ -461,7 +461,7 @@ mod tests {
                 name: "count".to_string(),
                 new_type: "bigint".to_string(),
                 new_collation: None,
-                using: false,
+                using: None,
             }],
         };
         let rendered = op.to_sql();

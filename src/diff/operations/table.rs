@@ -89,8 +89,9 @@ pub enum ColumnAction {
         name: String,
         new_type: String,
         new_collation: Option<CollationRef>,
-        /// PostgreSQL doesn't convert the values by itself, so they are cast.
-        using: bool,
+        /// The type to cast the values to, for a change that PostgreSQL doesn't
+        /// make by itself. It can be two, as in `text::status`.
+        using: Option<String>,
     },
     EnableRls,
     DisableRls,

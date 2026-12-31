@@ -40,7 +40,8 @@ pub(super) fn diff(
             let mut changes = Vec::new();
             // PostgreSQL doesn't cast the default along with the values, so it is
             // dropped and set again. The cast can give NULL, so NOT NULL goes first.
-            let using = conversions.needs_using(&o.data_type, &n.data_type);
+            let cast = conversions.using(&o.data_type, &n.data_type);
+            let using = cast.is_some();
             let drops_not_null = o.not_null && !n.not_null;
             if using && drops_not_null {
                 changes.push(ColumnAction::DropNotNull {
@@ -63,7 +64,7 @@ pub(super) fn diff(
                     name: n.name.clone(),
                     new_type: n.data_type.clone(),
                     new_collation: n.collation.clone(),
-                    using,
+                    using: cast,
                 });
             }
 
