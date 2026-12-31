@@ -215,6 +215,7 @@ pub async fn cmd_migrate_update(
             );
             println!("Created: {}", renumbered_path.display());
         }
+        generated.print_destructive();
     }
 
     if dry_run {

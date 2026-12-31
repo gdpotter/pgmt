@@ -96,11 +96,12 @@ pub async fn cmd_migrate_new(
         return Ok(());
     }
 
-    match generated.migration_sql {
+    match &generated.migration_sql {
         Some(sql) => {
             let migration_path = migrations_dir.join(&generated.filename);
-            std::fs::write(&migration_path, &sql)?;
+            std::fs::write(&migration_path, sql)?;
             println!("Created migration: {}", migration_path.display());
+            generated.print_destructive();
         }
         None => {
             // Pure base-sourced re-tag (e.g. modularizing an existing

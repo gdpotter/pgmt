@@ -61,8 +61,8 @@ fn print_statements<'a>(statements: impl Iterator<Item = &'a RenderedSql>) {
 }
 
 /// Print the first line of each destructive statement.
-pub fn print_destructive(sections: &[RenderedSection]) {
-    let statements = sections.iter().flat_map(|s| &s.statements);
+pub fn print_destructive<'a>(statements: impl IntoIterator<Item = &'a RenderedSql>) {
+    let statements = statements.into_iter();
     for statement in statements.filter(|s| s.safety == Safety::Destructive) {
         println!("   • {}", statement.sql.lines().next().unwrap_or(""));
     }

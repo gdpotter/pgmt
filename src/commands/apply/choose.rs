@@ -32,7 +32,7 @@ pub fn choose(mode: ExecutionMode, plan: &[RenderedSection]) -> Result<Choice> {
         ExecutionMode::SafeOnly => safe_only(plan),
         ExecutionMode::RequireApproval => {
             println!("⚠️  Destructive operations detected:");
-            print_destructive(plan);
+            print_destructive(plan.iter().flat_map(|s| &s.statements));
             println!("\nRun with --force to apply, or resolve the schema changes.");
             Choice::Stop(ApplyOutcome::DestructiveRequired)
         }
@@ -47,7 +47,7 @@ fn is_safe(statement: &RenderedSql) -> bool {
 /// Leave the destructive statements out, naming them.
 fn safe_only(plan: &[RenderedSection]) -> Choice {
     println!("⚠️  Skipping destructive operations:");
-    print_destructive(plan);
+    print_destructive(plan.iter().flat_map(|s| &s.statements));
     run_or_skip_all(retain_statements(plan, is_safe))
 }
 

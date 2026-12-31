@@ -1,4 +1,4 @@
-use crate::helpers::cli::with_cli_helper;
+use crate::helpers::cli::{next_version_tick, with_cli_helper};
 use anyhow::Result;
 use predicates::prelude::*;
 use std::fs;
@@ -178,6 +178,32 @@ mod migrate_new_tests {
             // Verify NO baseline was created (default behavior)
             let baselines = helper.list_baseline_files()?;
             assert_eq!(baselines.len(), 0);
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// A migration that can lose data says so when it is generated, and names the
+    /// statements. One that can't doesn't.
+    #[tokio::test]
+    async fn test_migrate_new_names_destructive_statements() -> Result<()> {
+        with_cli_helper(async |helper| {
+            helper.init_project()?;
+            let warning = "This migration can lose data";
+            let drop = r#"• DROP TABLE "public"."events";"#;
+            let users = "CREATE TABLE users (id int);";
+            let run = |args: &[&str]| helper.command().args(args).assert().success();
+
+            helper.write_schema_file("a.sql", &format!("{users} CREATE TABLE events (id int);"))?;
+            run(&["migrate", "new", "create"]).stdout(predicate::str::contains(warning).not());
+
+            next_version_tick();
+            helper.write_schema_file("a.sql", users)?;
+            run(&["migrate", "new", "drop"])
+                .stdout(predicate::str::contains(warning).and(predicate::str::contains(drop)));
+            run(&["migrate", "update"])
+                .stdout(predicate::str::contains(warning).and(predicate::str::contains(drop)));
 
             Ok(())
         })

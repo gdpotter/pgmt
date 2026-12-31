@@ -10,7 +10,9 @@
 //! create).
 
 use crate::baseline::operations::{BaselineCreationRequest, create_baseline};
+use crate::commands::apply::preview::print_destructive;
 use crate::config::{Config, ShadowDatabase};
+use crate::diff::operations::SqlRenderer;
 use crate::migrate::{MigrationGenerationInput, generate_migration};
 use crate::migration::{
     StartingState, generate_baseline_filename, get_migration_starting_state,
@@ -20,6 +22,7 @@ use crate::modules::{
     HistoricalAttribution, evaluate_module_generation, render_generated_migration,
     section_baseline_if_moduled,
 };
+use crate::render::{RenderedSql, Safety};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use tracing::debug;
@@ -72,9 +75,20 @@ pub struct Generated {
     /// needs a re-anchoring baseline alongside the migration.
     pub partition_diverged: bool,
     pub baseline: Option<BaselineOutcome>,
+    /// The statements of the schema change that can lose data.
+    pub destructive: Vec<RenderedSql>,
 }
 
 impl Generated {
+    /// Name the statements that can lose data, if there are any.
+    pub fn print_destructive(&self) {
+        if !self.destructive.is_empty() {
+            println!("\n⚠️  This migration can lose data. Check these before you apply it:");
+            print_destructive(&self.destructive);
+            println!();
+        }
+    }
+
     /// Nothing to record: no schema change, and no ownership change either.
     pub fn is_empty(&self) -> bool {
         !self.has_changes && !self.partition_diverged
@@ -231,7 +245,11 @@ pub async fn generate(
         &historical,
     )?;
 
+    let statements = migration_result.steps.iter().flat_map(|s| s.to_sql());
+    let destructive = statements.filter(|s| s.safety == Safety::Destructive);
+
     Ok(Generated {
+        destructive: destructive.collect(),
         migration_sql,
         filename: migration_result.migration_filename,
         has_changes: migration_result.has_changes,
