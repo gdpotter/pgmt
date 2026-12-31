@@ -91,8 +91,27 @@ struct CatalogTable {
     key: Vec<String>,
     /// The column with the privileges on it.
     acl: Option<String>,
-    /// Columns of a type that is never compared.
-    skipped: Vec<String>,
+    /// The columns to read.
+    columns: Vec<String>,
+}
+
+/// Leaves out the rows of objects that PostgreSQL names after an OID: the TOAST
+/// table of a table with its index, and the triggers behind a foreign key. No
+/// other database has one of the same name to compare it with.
+fn only_comparable(catalog: &str) -> &'static str {
+    match catalog {
+        "pg_class" => "AND t.relnamespace <> 'pg_toast'::regnamespace",
+        "pg_attribute" => {
+            "AND t.attnum > 0 AND NOT t.attisdropped AND t.attrelid NOT IN \
+             (SELECT oid FROM pg_class WHERE relnamespace = 'pg_toast'::regnamespace)"
+        }
+        "pg_index" => {
+            "AND t.indexrelid NOT IN \
+             (SELECT oid FROM pg_class WHERE relnamespace = 'pg_toast'::regnamespace)"
+        }
+        "pg_trigger" => r"AND NOT (t.tgisinternal AND t.tgname LIKE '%\_ConstraintTrigger\_%')",
+        _ => "",
+    }
 }
 
 /// Who has which privileges on each object or column, by its catalog, its OID or
@@ -143,7 +162,9 @@ impl Settings {
                       AND a.atttypid = 'aclitem[]'::regtype) AS acl,
                    ARRAY(SELECT a.attname::text FROM pg_attribute a
                          WHERE a.attrelid = c.oid AND a.attnum > 0
-                           AND a.atttypid IN ('pg_node_tree'::regtype, 'xid'::regtype)) AS skipped
+                           AND a.atttypid <> ALL ('{pg_node_tree,xid,aclitem[]}'::regtype[])
+                           AND a.attname <> ALL ($2::text[]::name[])
+                         ORDER BY a.attnum) AS columns
             FROM pg_class c
             JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary
             WHERE c.relnamespace = 'pg_catalog'::regnamespace
@@ -153,6 +174,7 @@ impl Settings {
             "#,
         )
         .bind(NOT_SETTINGS_CATALOGS)
+        .bind(NOT_SETTINGS)
         .fetch_all(&mut *conn)
         .await?;
         let references: Vec<Reference> = sqlx::query_as(
@@ -210,10 +232,11 @@ impl Settings {
             .filter(|table| table.key == ["oid"])
             .map(|CatalogTable { name, .. }| {
                 format!(
-                    "SELECT '{name}' AS catalog, o.oid, i.type || ' ' || i.identity AS name \
-                     FROM pg_catalog.{name} o, \
-                     pg_identify_object('pg_catalog.{name}'::regclass, o.oid, 0) i \
-                     WHERE o.oid >= {FIRST_USER_OID}"
+                    "SELECT '{name}' AS catalog, t.oid, i.type || ' ' || i.identity AS name \
+                     FROM pg_catalog.{name} t, \
+                     pg_identify_object('pg_catalog.{name}'::regclass, t.oid, 0) i \
+                     WHERE t.oid >= {FIRST_USER_OID} {}",
+                    only_comparable(name)
                 )
             })
             .collect();
@@ -231,15 +254,19 @@ impl Settings {
     async fn read_rows(conn: &mut PgConnection, tables: &[CatalogTable]) -> Result<Vec<Row>> {
         let queries: Vec<String> = tables
             .iter()
-            .map(|CatalogTable { name, key, .. }| {
+            .map(|table| {
+                let CatalogTable { name, key, .. } = table;
                 let first = &key[0];
-                let only = match name.as_str() {
-                    "pg_attribute" => "AND t.attnum > 0 AND NOT t.attisdropped",
-                    _ => "",
-                };
+                // A column's number is what other rows refer to it by.
+                let number = (name == "pg_attribute").then_some("attnum");
+                let columns = table.columns.iter().map(String::as_str).chain(number);
+                let columns: Vec<String> = columns.map(|c| format!("t.{c}")).collect();
                 format!(
-                    "SELECT '{name}', t.{first}::oid, to_jsonb(t) FROM pg_catalog.{name} t \
-                     WHERE t.{first}::oid >= {FIRST_USER_OID} {only}"
+                    "SELECT '{name}', t.{first}::oid, row_to_json(r) \
+                     FROM pg_catalog.{name} t, LATERAL (SELECT {}) r \
+                     WHERE t.{first}::oid >= {FIRST_USER_OID} {}",
+                    columns.join(", "),
+                    only_comparable(name)
                 )
             })
             .collect();
@@ -328,12 +355,7 @@ impl Settings {
                 let on = privileges.remove(&(catalog.clone(), oid.0, column));
                 values.insert(acl.clone(), on.into_iter().flatten().collect());
             }
-            for column in table.skipped.iter().map(String::as_str) {
-                values.remove(column);
-            }
-            for column in NOT_SETTINGS {
-                values.remove(*column);
-            }
+            values.remove("attnum");
             for (column, value) in &mut values {
                 if column.ends_with("options") {
                     normalize_options(value);

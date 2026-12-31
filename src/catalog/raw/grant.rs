@@ -264,8 +264,9 @@ async fn fetch_roles(conn: &mut PgConnection) -> Result<RoleMap> {
 ///
 /// The two `relkind`/`typtype` lists are not exclusions: they keep the query
 /// from expanding the default ACL of every index, TOAST table and built-in base
-/// type in the database, none of which the index could resolve. Anything they
-/// let through that the catalog does not manage is still dropped by the
+/// type in the database, none of which the index could resolve. Nor are the OIDs:
+/// what `initdb` creates has one below 16384, and of that the catalog holds only
+/// the `public` schema, whose ACL isn't tracked. Anything they let through that the catalog does not manage is still dropped by the
 /// converter.
 async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
     let rows = sqlx::query!(
@@ -297,6 +298,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
                 acldefault(CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END::"char", c.relowner)
             )) AS acl
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S')
+              AND c.oid >= 16384
 
             UNION ALL
 
@@ -317,6 +319,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
               AND a.attnum > 0
               AND NOT a.attisdropped
               AND a.attacl IS NOT NULL
+              AND c.oid >= 16384
 
             UNION ALL
 
@@ -334,6 +337,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
             CROSS JOIN LATERAL aclexplode(COALESCE(
                 p.proacl, acldefault('f'::"char", p.proowner)
             )) AS acl
+            WHERE p.oid >= 16384
 
             UNION ALL
 
@@ -351,6 +355,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
             CROSS JOIN LATERAL aclexplode(COALESCE(
                 n.nspacl, acldefault('n'::"char", n.nspowner)
             )) AS acl
+            WHERE n.oid >= 16384
 
             UNION ALL
 
@@ -369,6 +374,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
                 t.typacl, acldefault('T'::"char", t.typowner)
             )) AS acl
             WHERE t.typtype IN ('e', 'd', 'c', 'r')
+              AND t.oid >= 16384
         ) AS acl_rows
         ORDER BY acl_rows.class, acl_rows.oid, acl_rows.subid, acl_rows.grantee, acl_rows.privilege
         "#
