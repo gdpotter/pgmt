@@ -279,6 +279,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
     // partition ('S').
     //
     // Objects created by initdb have OIDs below 16384 and are never pgmt's.
+    //
+    // `pg_constraint` has no index on `conindid`, so the join on it has to be one
+    // PostgreSQL can hash. With a condition on `rel` it reads every constraint for
+    // every reference in a database without statistics, such as a new shadow.
     let rows = sqlx::query!(
         r#"
         SELECT DISTINCT
@@ -322,7 +326,8 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
         LEFT JOIN pg_attribute att
           ON att.attrelid = rel.oid AND att.attnum = d.refobjsubid AND d.refobjsubid > 0
         LEFT JOIN pg_constraint key
-          ON rel.relkind IN ('i', 'I') AND key.conindid = rel.oid AND key.contype IN ('p', 'u', 'x')
+          ON key.conindid = CASE WHEN d.refclassid = 'pg_class'::regclass THEN d.refobjid END
+         AND key.contype IN ('p', 'u', 'x')
         LEFT JOIN pg_constraint con
           ON d.refclassid = 'pg_constraint'::regclass AND con.oid = d.refobjid
         LEFT JOIN pg_class con_table ON con_table.oid = COALESCE(con.conrelid, key.conrelid)
