@@ -41,9 +41,7 @@ pub struct RawFunction {
     /// gets no identity costs more than the answer is worth.
     pub arguments: Option<String>,
     /// `pg_get_functiondef` — the complete `CREATE FUNCTION` statement. Absent
-    /// for a routine the converter excludes, on the same terms: rendering a
-    /// definition for every extension routine costs more than the
-    /// whole load.
+    /// for a routine the converter excludes, on the same terms.
     pub definition: Option<String>,
     /// `pg_get_function_result`. Absent for a procedure, and for a routine the
     /// converter excludes.

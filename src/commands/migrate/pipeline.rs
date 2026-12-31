@@ -80,7 +80,6 @@ pub struct Generated {
 }
 
 impl Generated {
-    /// Name the statements that can lose data, if there are any.
     pub fn print_destructive(&self) {
         if !self.destructive.is_empty() {
             println!("\n⚠️  This migration can lose data. Check these before you apply it:");

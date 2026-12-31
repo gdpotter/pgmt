@@ -265,10 +265,10 @@ async fn fetch_roles(conn: &mut PgConnection) -> Result<RoleMap> {
 ///
 /// The two `relkind`/`typtype` lists are not exclusions: they keep the query
 /// from expanding the default ACL of every index, TOAST table and built-in base
-/// type in the database, none of which the index could resolve. The same goes for
-/// what is below [`FIRST_USER_OID`]: the catalog holds only the `public` schema of
-/// it, whose ACL isn't tracked. Anything they let through that the catalog does
-/// not manage is still dropped by the converter.
+/// type in the database, none of which the index could resolve. Nor is
+/// [`FIRST_USER_OID`]: the only object below it that the catalog holds is the
+/// `public` schema, whose ACL isn't tracked. Any other row that the catalog does
+/// not manage is dropped by the converter.
 async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
     let rows = sqlx::query!(
         r#"

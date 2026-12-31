@@ -1407,10 +1407,8 @@ async fn test_the_load_reports_what_its_converter_excluded() -> Result<()> {
 /// The expensive server-side renderings are skipped for the rows the converters
 /// exclude, and present for the rows they keep.
 ///
-/// `pg_get_functiondef` and `pg_get_function_identity_arguments` are rendered per
-/// row, for nothing if the converter discards the row. The fetches therefore
-/// return NULL for a system-schema row, which is only safe because the converter
-/// excludes exactly those rows; a kept row that arrived without a rendering is an
+/// The fetches return NULL for a system-schema row, which is only safe because the
+/// converter excludes exactly those rows; a kept row that arrived without a rendering is an
 /// error rather than an object with an empty definition or no identity.
 #[tokio::test]
 async fn test_system_schema_rows_arrive_without_their_rendered_signatures() -> Result<()> {

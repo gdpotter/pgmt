@@ -88,7 +88,6 @@ struct CatalogTable {
     key: Vec<String>,
     /// The column with the privileges on it.
     acl: Option<String>,
-    /// The columns to read.
     columns: Vec<String>,
 }
 

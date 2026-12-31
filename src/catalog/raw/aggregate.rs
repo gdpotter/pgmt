@@ -64,8 +64,8 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawAggregate>> {
     info!("Fetching aggregates...");
     // The system-schema test mirrors `exclusion::sql::not_a_system_namespace`,
     // spelled out because `sqlx::query!` takes a literal: the row still has to
-    // arrive for the converter to account for its exclusion, but rendering the
-    // identity signature is pure cost.
+    // arrive for the converter to account for its exclusion, but nothing reads
+    // its signature.
     let rows = sqlx::query!(
         r#"
         SELECT
