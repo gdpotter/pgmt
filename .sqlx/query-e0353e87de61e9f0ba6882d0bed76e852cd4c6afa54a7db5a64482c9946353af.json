@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.oid AS \"oid!\",\n            p.polname AS \"name!\",\n            c.oid AS \"table_oid!\",\n            c.relnamespace AS \"table_namespace!\",\n            c.relname AS \"table_name!\",\n            p.polcmd::text AS \"command!\",\n            p.polpermissive AS \"permissive!\",\n            COALESCE(\n                ARRAY(\n                    SELECT rolname FROM pg_roles\n                    WHERE oid = ANY(p.polroles)\n                    ORDER BY rolname\n                ),\n                '{}'::text[]\n            ) AS \"roles!: Vec<String>\",\n            pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS \"using_expr?\",\n            pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS \"with_check_expr?\"\n        FROM pg_policy p\n        JOIN pg_class c ON p.polrelid = c.oid\n        ORDER BY p.oid\n        ",
+  "query": "\n        SELECT\n            p.oid AS \"oid!\",\n            p.polname AS \"name!\",\n            c.oid AS \"table_oid!\",\n            c.relnamespace AS \"table_namespace!\",\n            c.relname AS \"table_name!\",\n            p.polcmd::text AS \"command!\",\n            p.polpermissive AS \"permissive!\",\n            COALESCE(\n                ARRAY(\n                    SELECT rolname FROM pg_roles\n                    WHERE oid = ANY(p.polroles)\n                    ORDER BY rolname\n                ),\n                '{}'::text[]\n            ) AS \"roles!: Vec<String>\",\n            pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS \"using_expr?\",\n            pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS \"with_check_expr?\"\n        FROM pg_policy p\n        JOIN pg_class c ON p.polrelid = c.oid\n        WHERE p.oid >= $1\n        ORDER BY p.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -95,7 +95,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -110,5 +112,5 @@
       null
     ]
   },
-  "hash": "df3e5d9ce7ceebd2f1b53a71173faa3b77832cd8f87413e33d66c55591aa8e32"
+  "hash": "e0353e87de61e9f0ba6882d0bed76e852cd4c6afa54a7db5a64482c9946353af"
 }

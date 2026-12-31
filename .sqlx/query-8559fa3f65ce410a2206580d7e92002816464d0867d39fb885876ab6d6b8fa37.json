@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            con.oid AS \"oid!\",\n            con.contypid AS \"domain_oid!\",\n            con.conname AS \"name!\",\n            pg_catalog.pg_get_constraintdef(con.oid, true) AS \"expression!\",\n            con.convalidated AS \"validated!\"\n        FROM pg_constraint con\n        WHERE con.contype = 'c'\n          AND con.contypid != 0\n        ORDER BY con.contypid, con.conname\n        ",
+  "query": "\n        SELECT\n            con.oid AS \"oid!\",\n            con.contypid AS \"domain_oid!\",\n            con.conname AS \"name!\",\n            pg_catalog.pg_get_constraintdef(con.oid, true) AS \"expression!\",\n            con.convalidated AS \"validated!\"\n        FROM pg_constraint con\n        WHERE con.contype = 'c'\n          AND con.contypid >= $1\n        ORDER BY con.contypid, con.conname\n        ",
   "describe": {
     "columns": [
       {
@@ -55,7 +55,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -65,5 +67,5 @@
       false
     ]
   },
-  "hash": "25a9abd015796c18a58511a8b4dd712e6e272aa6a3f0ee29664398a0bf7f996c"
+  "hash": "8559fa3f65ce410a2206580d7e92002816464d0867d39fb885876ab6d6b8fa37"
 }

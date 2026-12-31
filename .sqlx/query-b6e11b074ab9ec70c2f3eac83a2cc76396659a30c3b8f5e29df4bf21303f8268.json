@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            s.seqtypid AS \"type_oid?\",\n            s.seqstart AS \"start_value?\",\n            s.seqmin AS \"min_value?\",\n            s.seqmax AS \"max_value?\",\n            s.seqincrement AS \"increment?\",\n            s.seqcache AS \"cache?\",\n            s.seqcycle AS \"cycle?\"\n        FROM pg_class c\n        LEFT JOIN pg_sequence s ON s.seqrelid = c.oid\n        WHERE c.relkind = 'S'\n        ORDER BY c.oid\n        ",
+  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            s.seqtypid AS \"type_oid?\",\n            s.seqstart AS \"start_value?\",\n            s.seqmin AS \"min_value?\",\n            s.seqmax AS \"max_value?\",\n            s.seqincrement AS \"increment?\",\n            s.seqcache AS \"cache?\",\n            s.seqcycle AS \"cycle?\"\n        FROM pg_class c\n        LEFT JOIN pg_sequence s ON s.seqrelid = c.oid\n        WHERE c.relkind = 'S'\n          AND c.oid >= $1\n        ORDER BY c.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -115,7 +115,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -130,5 +132,5 @@
       false
     ]
   },
-  "hash": "25cf935b4617d88b76979979b8e3bc4bd4dac0a1ff80f5061fc27a6b194551ae"
+  "hash": "b6e11b074ab9ec70c2f3eac83a2cc76396659a30c3b8f5e29df4bf21303f8268"
 }

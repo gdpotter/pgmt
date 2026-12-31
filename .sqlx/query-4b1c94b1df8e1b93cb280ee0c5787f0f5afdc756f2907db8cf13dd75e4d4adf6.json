@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            pg_catalog.format_type(c.castsource, NULL) AS \"source!\",\n            pg_catalog.format_type(c.casttarget, NULL) AS \"target!\",\n            c.castsource AS \"source_oid!\",\n            c.casttarget AS \"target_oid!\",\n            c.castcontext::text AS \"context!\",\n            c.castmethod::text AS \"method!\",\n\n            fn.pronamespace AS \"function_namespace?\",\n            fn.proname AS \"function_name?\",\n            pg_catalog.pg_get_function_identity_arguments(fn.oid) AS \"function_args?\"\n\n        FROM pg_cast c\n        LEFT JOIN pg_proc fn ON c.castfunc = fn.oid AND c.castfunc != 0\n        ORDER BY c.oid\n        ",
+  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            pg_catalog.format_type(c.castsource, NULL) AS \"source!\",\n            pg_catalog.format_type(c.casttarget, NULL) AS \"target!\",\n            c.castsource AS \"source_oid!\",\n            c.casttarget AS \"target_oid!\",\n            c.castcontext::text AS \"context!\",\n            c.castmethod::text AS \"method!\",\n\n            fn.pronamespace AS \"function_namespace?\",\n            fn.proname AS \"function_name?\",\n            pg_catalog.pg_get_function_identity_arguments(fn.oid) AS \"function_args?\"\n\n        FROM pg_cast c\n        LEFT JOIN pg_proc fn ON c.castfunc = fn.oid AND c.castfunc != 0\n        WHERE c.oid >= $1\n        ORDER BY c.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -90,7 +90,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -105,5 +107,5 @@
       null
     ]
   },
-  "hash": "a0c8c99546bf6293d5fc1f1298725dc0ff317329d3da71abe36351100e3fa176"
+  "hash": "4b1c94b1df8e1b93cb280ee0c5787f0f5afdc756f2907db8cf13dd75e4d4adf6"
 }

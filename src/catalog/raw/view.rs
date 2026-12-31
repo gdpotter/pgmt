@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::index::with_toast_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, ResolvedType, SharedCatalog};
@@ -72,8 +72,8 @@ pub struct ConvertedView {
     pub column_attnums: Vec<i32>,
 }
 
-/// Fetch every view, materialized or not, and view column in the database,
-/// unresolved and unfiltered.
+/// Fetch every view, materialized or not, and view column, unresolved, from
+/// [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawViews> {
     info!("Fetching views...");
     let views = fetch_views(&mut *conn).await?;
@@ -345,8 +345,10 @@ async fn fetch_views(conn: &mut PgConnection) -> Result<Vec<RawView>> {
         JOIN pg_namespace n ON c.relnamespace = n.oid
         LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid
         WHERE c.relkind IN ('v', 'm')
+          AND c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -380,8 +382,10 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawViewColumn>> {
         JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('v', 'm')
         WHERE a.attnum > 0
           AND NOT a.attisdropped
+          AND a.attrelid >= $1
         ORDER BY a.attrelid, a.attnum
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

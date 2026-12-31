@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            i.oid AS \"oid!\",\n            i.relnamespace AS \"namespace!\",\n            i.relname AS \"name!\",\n            t.oid AS \"table_oid!\",\n            t.relnamespace AS \"table_namespace!\",\n            t.relname AS \"table_name!\",\n            am.amname AS \"access_method!\",\n            idx.indisunique AS \"is_unique!\",\n            COALESCE((to_jsonb(idx)->>'indnullsnotdistinct')::boolean, false) AS \"nulls_not_distinct!\",\n            idx.indisclustered AS \"is_clustered!\",\n            idx.indisvalid AS \"is_valid!\",\n            pg_catalog.pg_get_expr(idx.indpred, idx.indrelid) AS \"predicate?\",\n            ts.spcname AS \"tablespace?\",\n            i.reloptions AS \"reloptions?\",\n            bc.conname AS \"backing_constraint?\",\n            i.relispartition AS \"is_from_parent!\"\n        FROM pg_index idx\n        JOIN pg_class i ON idx.indexrelid = i.oid\n        JOIN pg_class t ON idx.indrelid = t.oid\n        JOIN pg_am am ON i.relam = am.oid\n        LEFT JOIN pg_tablespace ts ON i.reltablespace = ts.oid\n        LEFT JOIN (\n            SELECT con.conindid, min(con.conname) AS conname\n            FROM pg_constraint con\n            WHERE con.contype IN ('p', 'u', 'x')\n              AND con.conindid <> 0\n            GROUP BY con.conindid\n        ) bc ON bc.conindid = i.oid\n        ORDER BY i.oid\n        ",
+  "query": "\n        SELECT\n            i.oid AS \"oid!\",\n            i.relnamespace AS \"namespace!\",\n            i.relname AS \"name!\",\n            t.oid AS \"table_oid!\",\n            t.relnamespace AS \"table_namespace!\",\n            t.relname AS \"table_name!\",\n            am.amname AS \"access_method!\",\n            idx.indisunique AS \"is_unique!\",\n            COALESCE((to_jsonb(idx)->>'indnullsnotdistinct')::boolean, false) AS \"nulls_not_distinct!\",\n            idx.indisclustered AS \"is_clustered!\",\n            idx.indisvalid AS \"is_valid!\",\n            pg_catalog.pg_get_expr(idx.indpred, idx.indrelid) AS \"predicate?\",\n            ts.spcname AS \"tablespace?\",\n            i.reloptions AS \"reloptions?\",\n            bc.conname AS \"backing_constraint?\",\n            i.relispartition AS \"is_from_parent!\"\n        FROM pg_index idx\n        JOIN pg_class i ON idx.indexrelid = i.oid\n        JOIN pg_class t ON idx.indrelid = t.oid\n        JOIN pg_am am ON i.relam = am.oid\n        LEFT JOIN pg_tablespace ts ON i.reltablespace = ts.oid\n        LEFT JOIN (\n            SELECT con.conindid, min(con.conname) AS conname\n            FROM pg_constraint con\n            WHERE con.contype IN ('p', 'u', 'x')\n              AND con.conindid <> 0\n            GROUP BY con.conindid\n        ) bc ON bc.conindid = i.oid\n        WHERE i.oid >= $1\n        ORDER BY i.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -166,7 +166,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -187,5 +189,5 @@
       false
     ]
   },
-  "hash": "8dc306f8d430166aebb1d3d36aab18ee140f38332c64cecba359fcb1c0b19b16"
+  "hash": "9481e9dea74516cf5cf628b5b7984aa3535ca83361004f8ce18e77961ff7fd79"
 }

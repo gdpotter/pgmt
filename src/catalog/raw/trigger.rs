@@ -12,7 +12,7 @@ use sqlx::postgres::types::Oid;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
@@ -51,8 +51,8 @@ pub struct RawTriggers {
     pub triggers: Vec<RawTrigger>,
 }
 
-/// Fetch every trigger on a table, view or materialized view, unresolved and
-/// unfiltered.
+/// Fetch every trigger on a table, view or materialized view, unresolved,
+/// from [`FIRST_USER_OID`] on.
 ///
 /// The relation kinds are the shape of what pgmt models, so they are selected
 /// here; which of those triggers are pgmt's to manage is the converter's call.
@@ -86,8 +86,10 @@ async fn fetch_triggers(conn: &mut PgConnection) -> Result<Vec<RawTrigger>> {
         JOIN pg_proc p ON t.tgfoid = p.oid
         LEFT JOIN pg_class ft ON ft.oid = t.tgconstrrelid
         WHERE c.relkind IN ('r', 'p', 'v', 'm')
+          AND t.oid >= $1
         ORDER BY t.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

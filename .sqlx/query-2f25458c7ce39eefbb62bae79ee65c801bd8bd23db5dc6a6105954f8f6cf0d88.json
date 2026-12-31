@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            c.relrowsecurity AS \"rls_enabled!\",\n            c.relforcerowsecurity AS \"rls_forced!\",\n            c.relpersistence::text AS \"persistence!\",\n            c.reloptions AS \"reloptions?\",\n            toast.reloptions AS \"toast_reloptions?\",\n            pg_catalog.pg_get_partkeydef(c.oid) AS \"partition_key?\",\n            pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS \"partition_bound?\",\n            parent.relnamespace AS \"parent_namespace?\",\n            parent.relname AS \"parent_name?\"\n        FROM pg_class c\n        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid\n        LEFT JOIN pg_inherits i ON c.relispartition AND i.inhrelid = c.oid\n        LEFT JOIN pg_class parent ON parent.oid = i.inhparent\n        WHERE c.relkind IN ('r', 'p')\n        ORDER BY c.oid\n        ",
+  "query": "\n        SELECT\n            c.oid AS \"oid!\",\n            c.relnamespace AS \"namespace!\",\n            c.relname AS \"name!\",\n            c.relrowsecurity AS \"rls_enabled!\",\n            c.relforcerowsecurity AS \"rls_forced!\",\n            c.relpersistence::text AS \"persistence!\",\n            c.reloptions AS \"reloptions?\",\n            toast.reloptions AS \"toast_reloptions?\",\n            pg_catalog.pg_get_partkeydef(c.oid) AS \"partition_key?\",\n            pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS \"partition_bound?\",\n            parent.relnamespace AS \"parent_namespace?\",\n            parent.relname AS \"parent_name?\"\n        FROM pg_class c\n        LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid\n        LEFT JOIN pg_inherits i ON c.relispartition AND i.inhrelid = c.oid\n        LEFT JOIN pg_class parent ON parent.oid = i.inhparent\n        WHERE c.relkind IN ('r', 'p')\n          AND c.oid >= $1\n        ORDER BY c.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -122,7 +122,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -139,5 +141,5 @@
       true
     ]
   },
-  "hash": "f941d5dda3bbdc66c57eab5521871e54f7e5a040f71f53be9c279fb45c01737a"
+  "hash": "2f25458c7ce39eefbb62bae79ee65c801bd8bd23db5dc6a6105954f8f6cf0d88"
 }

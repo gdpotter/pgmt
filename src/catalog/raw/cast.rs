@@ -12,7 +12,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeSet;
 use tracing::info;
 
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use super::{dedup_preserving_order, qualify};
@@ -43,7 +43,7 @@ pub struct RawCast {
     pub function_args: Option<String>,
 }
 
-/// Fetch every cast in the database, unresolved and unfiltered.
+/// Fetch every cast, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawCast>> {
     info!("Fetching casts...");
     let rows = sqlx::query!(
@@ -63,8 +63,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawCast>> {
 
         FROM pg_cast c
         LEFT JOIN pg_proc fn ON c.castfunc = fn.oid AND c.castfunc != 0
+        WHERE c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

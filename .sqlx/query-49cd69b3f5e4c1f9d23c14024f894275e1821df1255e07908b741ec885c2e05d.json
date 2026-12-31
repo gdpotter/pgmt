@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            t.typtype::text AS \"typtype!\",\n            NULLIF(t.typrelid, 0::oid) AS \"relation_oid?\",\n            pg_catalog.format_type(r.rngsubtype, NULL) AS \"range_subtype?\",\n            opc.opcnamespace AS \"opclass_namespace?\",\n            opc.opcname AS \"opclass_name?\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\",\n            canonical.pronamespace AS \"canonical_namespace?\",\n            canonical.proname AS \"canonical_name?\",\n            difference.pronamespace AS \"difference_namespace?\",\n            difference.proname AS \"difference_name?\",\n            multirange.typnamespace AS \"multirange_namespace?\",\n            multirange.typname AS \"multirange_name?\"\n        FROM pg_type t\n        LEFT JOIN pg_range r ON r.rngtypid = t.oid\n        LEFT JOIN pg_type subtype ON subtype.oid = r.rngsubtype\n        LEFT JOIN pg_opclass opc ON opc.oid = r.rngsubopc AND NOT opc.opcdefault\n        LEFT JOIN pg_collation coll\n          ON coll.oid = r.rngcollation AND r.rngcollation != subtype.typcollation\n        LEFT JOIN pg_proc canonical ON canonical.oid = r.rngcanonical\n        LEFT JOIN pg_proc difference ON difference.oid = r.rngsubdiff\n        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.\n        LEFT JOIN pg_type multirange\n          ON multirange.oid = (to_jsonb(r)->>'rngmultitypid')::oid\n        WHERE t.typtype IN ('e', 'c', 'r')\n          AND NOT EXISTS (\n            SELECT 1 FROM pg_class c\n            WHERE c.reltype = t.oid\n              AND c.relkind != 'c'\n          )\n        ORDER BY t.oid\n        ",
+  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            t.typtype::text AS \"typtype!\",\n            NULLIF(t.typrelid, 0::oid) AS \"relation_oid?\",\n            pg_catalog.format_type(r.rngsubtype, NULL) AS \"range_subtype?\",\n            opc.opcnamespace AS \"opclass_namespace?\",\n            opc.opcname AS \"opclass_name?\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\",\n            canonical.pronamespace AS \"canonical_namespace?\",\n            canonical.proname AS \"canonical_name?\",\n            difference.pronamespace AS \"difference_namespace?\",\n            difference.proname AS \"difference_name?\",\n            multirange.typnamespace AS \"multirange_namespace?\",\n            multirange.typname AS \"multirange_name?\"\n        FROM pg_type t\n        LEFT JOIN pg_range r ON r.rngtypid = t.oid\n        LEFT JOIN pg_type subtype ON subtype.oid = r.rngsubtype\n        LEFT JOIN pg_opclass opc ON opc.oid = r.rngsubopc AND NOT opc.opcdefault\n        LEFT JOIN pg_collation coll\n          ON coll.oid = r.rngcollation AND r.rngcollation != subtype.typcollation\n        LEFT JOIN pg_proc canonical ON canonical.oid = r.rngcanonical\n        LEFT JOIN pg_proc difference ON difference.oid = r.rngsubdiff\n        -- PostgreSQL 13 has no rngmultitypid, and to_jsonb reads that as NULL.\n        LEFT JOIN pg_type multirange\n          ON multirange.oid = (to_jsonb(r)->>'rngmultitypid')::oid\n        WHERE t.typtype IN ('e', 'c', 'r')\n          AND t.oid >= $1\n          AND NOT EXISTS (\n            SELECT 1 FROM pg_class c\n            WHERE c.reltype = t.oid\n              AND c.relkind != 'c'\n          )\n        ORDER BY t.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -166,7 +166,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -187,5 +189,5 @@
       false
     ]
   },
-  "hash": "3d8657ae1bd6047b069f49e2fc32f3393f78064db320b404e0e06935b9c03f88"
+  "hash": "49cd69b3f5e4c1f9d23c14024f894275e1821df1255e07908b741ec885c2e05d"
 }

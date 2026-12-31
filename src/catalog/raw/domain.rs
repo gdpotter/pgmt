@@ -11,7 +11,7 @@ use sqlx::postgres::types::Oid;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
@@ -62,8 +62,8 @@ pub struct RawDomains {
     pub check_constraints: Vec<RawDomainCheckConstraint>,
 }
 
-/// Fetch every domain and domain CHECK constraint in the database, unresolved
-/// and unfiltered.
+/// Fetch every domain and domain CHECK constraint, unresolved, from
+/// [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawDomains> {
     info!("Fetching domains...");
     let domains = fetch_domains(&mut *conn).await?;
@@ -265,8 +265,10 @@ async fn fetch_domains(conn: &mut PgConnection) -> Result<Vec<RawDomain>> {
         LEFT JOIN pg_constraint nn ON nn.contypid = t.oid AND nn.contype = 'n'
         LEFT JOIN pg_collation coll ON coll.oid = t.typcollation AND t.typcollation != 0
         WHERE t.typtype = 'd'
+          AND t.oid >= $1
         ORDER BY t.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -299,9 +301,10 @@ async fn fetch_check_constraints(conn: &mut PgConnection) -> Result<Vec<RawDomai
             con.convalidated AS "validated!"
         FROM pg_constraint con
         WHERE con.contype = 'c'
-          AND con.contypid != 0
+          AND con.contypid >= $1
         ORDER BY con.contypid, con.conname
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

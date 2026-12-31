@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
@@ -79,8 +79,7 @@ pub struct RawIndexes {
     pub columns: Vec<RawIndexColumn>,
 }
 
-/// Fetch every index and index column in the database, unresolved and
-/// unfiltered.
+/// Fetch every index and index column, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawIndexes> {
     info!("Fetching indexes...");
     let indexes = fetch_indexes(&mut *conn).await?;
@@ -376,8 +375,10 @@ async fn fetch_indexes(conn: &mut PgConnection) -> Result<Vec<RawIndex>> {
               AND con.conindid <> 0
             GROUP BY con.conindid
         ) bc ON bc.conindid = i.oid
+        WHERE i.oid >= $1
         ORDER BY i.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -479,10 +480,12 @@ pub(super) async fn fetch_columns(
         LEFT JOIN pg_opclass op ON col_pos <= array_length(idx.indclass, 1)
                                 AND idx.indclass[col_pos-1] = op.oid
         LEFT JOIN pg_namespace opn ON op.opcnamespace = opn.oid
-        WHERE idx.indisexclusion OR NOT $1
+        WHERE (idx.indisexclusion OR NOT $1)
+          AND idx.indexrelid >= $2
         ORDER BY idx.indexrelid, col_pos
         "#,
-        only_exclusion
+        only_exclusion,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

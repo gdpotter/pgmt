@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            a.attrelid AS \"attrelid!\",\n            a.attnum AS \"attnum!\",\n            a.attname AS \"name!\",\n            a.atttypid AS \"type_oid!\",\n            pg_catalog.format_type(a.atttypid, a.atttypmod) AS \"formatted_type!\",\n            COALESCE(a.attndims, 0)::int AS \"attndims!: i32\"\n        FROM pg_attribute a\n        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('v', 'm')\n        WHERE a.attnum > 0\n          AND NOT a.attisdropped\n        ORDER BY a.attrelid, a.attnum\n        ",
+  "query": "\n        SELECT\n            a.attrelid AS \"attrelid!\",\n            a.attnum AS \"attnum!\",\n            a.attname AS \"name!\",\n            a.atttypid AS \"type_oid!\",\n            pg_catalog.format_type(a.atttypid, a.atttypmod) AS \"formatted_type!\",\n            COALESCE(a.attndims, 0)::int AS \"attndims!: i32\"\n        FROM pg_attribute a\n        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('v', 'm')\n        WHERE a.attnum > 0\n          AND NOT a.attisdropped\n          AND a.attrelid >= $1\n        ORDER BY a.attrelid, a.attnum\n        ",
   "describe": {
     "columns": [
       {
@@ -61,7 +61,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -72,5 +74,5 @@
       null
     ]
   },
-  "hash": "96d6bf1074941c386d09c953ebb8b6017fd06caf166a5b74a14189de57c4f883"
+  "hash": "b066196b498201465730cbe0d17995044e0e1ab6eb7e816b0cfcd4d8b689bcb7"
 }

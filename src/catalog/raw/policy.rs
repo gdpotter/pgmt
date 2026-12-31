@@ -14,7 +14,7 @@ use sqlx::postgres::types::Oid;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::DependsOn;
@@ -49,7 +49,7 @@ pub struct RawPolicies {
     pub policies: Vec<RawPolicy>,
 }
 
-/// Fetch every policy, unresolved and unfiltered.
+/// Fetch every policy, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawPolicies> {
     info!("Fetching RLS policies...");
     Ok(RawPolicies {
@@ -197,8 +197,10 @@ async fn fetch_policies(conn: &mut PgConnection) -> Result<Vec<RawPolicy>> {
             pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS "with_check_expr?"
         FROM pg_policy p
         JOIN pg_class c ON p.polrelid = c.oid
+        WHERE p.oid >= $1
         ORDER BY p.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

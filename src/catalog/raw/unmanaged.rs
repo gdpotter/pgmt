@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 
-use super::exclusion::is_system_schema;
+use super::exclusion::{FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::Class;
 use crate::catalog::unmanaged::Unmanaged;
@@ -91,7 +91,8 @@ fn query(catalogs: &[&str]) -> String {
         .map(|catalog| {
             format!(
                 "SELECT 'pg_catalog.{catalog}'::regclass::oid AS class, oid \
-                 FROM pg_catalog.{catalog} WHERE oid >= 16384"
+                 FROM pg_catalog.{catalog} WHERE oid >= {}",
+                FIRST_USER_OID.0
             )
         })
         .collect();

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::CollationRef;
@@ -111,8 +111,8 @@ pub struct ConvertedCustomType {
     pub attribute_attnums: Vec<i32>,
 }
 
-/// Fetch every enum, composite and range type in the database, with their
-/// labels and attributes, unresolved and unfiltered.
+/// Fetch every enum, composite and range type with their labels and attributes,
+/// unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawCustomTypes> {
     info!("Fetching types...");
     let types = fetch_types(&mut *conn).await?;
@@ -450,13 +450,15 @@ async fn fetch_types(conn: &mut PgConnection) -> Result<Vec<RawCustomType>> {
         LEFT JOIN pg_type multirange
           ON multirange.oid = (to_jsonb(r)->>'rngmultitypid')::oid
         WHERE t.typtype IN ('e', 'c', 'r')
+          AND t.oid >= $1
           AND NOT EXISTS (
             SELECT 1 FROM pg_class c
             WHERE c.reltype = t.oid
               AND c.relkind != 'c'
           )
         ORDER BY t.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -489,8 +491,10 @@ async fn fetch_enum_values(conn: &mut PgConnection) -> Result<Vec<RawEnumValue>>
             e.enumlabel AS "name!",
             e.enumsortorder AS "sort_order!"
         FROM pg_enum e
+        WHERE e.enumtypid >= $1
         ORDER BY e.enumtypid, e.enumsortorder
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -524,10 +528,12 @@ async fn fetch_composite_attributes(conn: &mut PgConnection) -> Result<Vec<RawCo
         JOIN pg_type attr_t ON attr_t.oid = a.atttypid
         LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation != 0
         WHERE t.typtype = 'c'
+          AND t.oid >= $1
           AND a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY t.oid, a.attnum
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

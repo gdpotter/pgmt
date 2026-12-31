@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::index::with_toast_parameters;
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
@@ -109,7 +109,7 @@ pub struct ConvertedTable {
     pub column_attnums: Vec<i32>,
 }
 
-/// Fetch every table and column in the database, unresolved and unfiltered.
+/// Fetch every table and column, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawTables> {
     info!("Fetching tables...");
     let tables = fetch_tables(&mut *conn).await?;
@@ -412,8 +412,10 @@ async fn fetch_tables(conn: &mut PgConnection) -> Result<Vec<RawTable>> {
         LEFT JOIN pg_inherits i ON c.relispartition AND i.inhrelid = c.oid
         LEFT JOIN pg_class parent ON parent.oid = i.inhparent
         WHERE c.relkind IN ('r', 'p')
+          AND c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -470,8 +472,10 @@ async fn fetch_columns(conn: &mut PgConnection) -> Result<Vec<RawColumn>> {
         LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation != 0
         WHERE a.attnum > 0
           AND NOT a.attisdropped
+          AND a.attrelid >= $1
         ORDER BY a.attrelid, a.attnum
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

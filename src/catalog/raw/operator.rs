@@ -11,7 +11,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use super::{dedup_preserving_order, qualify};
@@ -56,7 +56,7 @@ pub struct RawOperator {
     pub merges: bool,
 }
 
-/// Fetch every operator in the database, unresolved and unfiltered.
+/// Fetch every operator, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawOperator>> {
     info!("Fetching operators...");
     let rows = sqlx::query!(
@@ -110,8 +110,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawOperator>> {
         LEFT JOIN pg_proc rf ON o.oprrest = rf.oid AND o.oprrest != 0
         LEFT JOIN pg_proc jf ON o.oprjoin = jf.oid AND o.oprjoin != 0
 
+        WHERE o.oid >= $1
         ORDER BY o.oprnamespace, o.oprname, o.oprleft, o.oprright
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

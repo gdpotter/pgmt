@@ -5,6 +5,7 @@
 //! in the first and not in the second is something pgmt lost. What is listed is
 //! only what differs between two databases for another reason.
 
+use super::raw::exclusion::FIRST_USER_OID;
 use super::raw::grant;
 use anyhow::Result;
 use serde_json::Value;
@@ -12,10 +13,6 @@ use sqlx::postgres::types::Oid;
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-/// The first OID PostgreSQL gives to something a user creates. Lower ones are
-/// the same in every database.
-const FIRST_USER_OID: u32 = 16384;
 
 /// Columns that say how or when a row was stored, or that follow from others.
 const NOT_SETTINGS: &[&str] = &[
@@ -235,8 +232,9 @@ impl Settings {
                     "SELECT '{name}' AS catalog, t.oid, i.type || ' ' || i.identity AS name \
                      FROM pg_catalog.{name} t, \
                      pg_identify_object('pg_catalog.{name}'::regclass, t.oid, 0) i \
-                     WHERE t.oid >= {FIRST_USER_OID} {}",
-                    only_comparable(name)
+                     WHERE t.oid >= {first_oid} {}",
+                    only_comparable(name),
+                    first_oid = FIRST_USER_OID.0
                 )
             })
             .collect();
@@ -264,9 +262,10 @@ impl Settings {
                 format!(
                     "SELECT '{name}', t.{first}::oid, row_to_json(r) \
                      FROM pg_catalog.{name} t, LATERAL (SELECT {}) r \
-                     WHERE t.{first}::oid >= {FIRST_USER_OID} {}",
+                     WHERE t.{first}::oid >= {first_oid} {}",
                     columns.join(", "),
-                    only_comparable(name)
+                    only_comparable(name),
+                    first_oid = FIRST_USER_OID.0
                 )
             })
             .collect();

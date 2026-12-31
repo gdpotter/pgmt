@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use tracing::info;
 
+use super::exclusion::FIRST_USER_OID;
 use super::reference::References;
 use crate::catalog::id::DbObjectId;
 use crate::catalog::utils::resolve_type_dependency;
@@ -383,9 +384,7 @@ pub async fn fetch_extension_ownership(conn: &mut PgConnection) -> Result<Extens
 
 pub async fn fetch_descriptions(conn: &mut PgConnection) -> Result<Descriptions> {
     // Comments on pinned system-catalog objects are never pgmt's to manage, and
-    // there are thousands of them. Every object created after initdb — user
-    // objects and extension members alike — is allocated an OID at or above
-    // FirstNormalObjectId (16384), so that bound separates them.
+    // there are thousands of them.
     //
     // Namespaces are the exception: `public` is created by initdb with a pinned
     // OID, yet its comment is a user's to set and pgmt's to manage, so every
@@ -400,10 +399,11 @@ pub async fn fetch_descriptions(conn: &mut PgConnection) -> Result<Descriptions>
             d.description AS "description!"
         FROM pg_description d
         JOIN pg_class cl ON cl.oid = d.classoid
-        WHERE d.objoid >= 16384
+        WHERE d.objoid >= $1
            OR d.classoid = 'pg_namespace'::regclass
         ORDER BY cl.relname, d.objoid, d.objsubid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

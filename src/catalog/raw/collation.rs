@@ -10,7 +10,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::collation::{Collation, CollationProvider};
@@ -43,7 +43,7 @@ pub struct RawCollation {
     pub collicurules: Option<String>,
 }
 
-/// Fetch every collation in the database, unresolved and unfiltered.
+/// Fetch every collation, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawCollation>> {
     info!("Fetching collations...");
 
@@ -67,8 +67,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawCollation>> {
             to_jsonb(c)->>'colliculocale' AS "colliculocale?",
             to_jsonb(c)->>'collicurules' AS "collicurules?"
         FROM pg_collation c
+        WHERE c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -131,9 +133,7 @@ pub async fn load_with_exclusions(
 /// the firewall.
 ///
 /// Collations in a system schema and collations owned by an extension are
-/// dropped here, each recorded with its named reason. `pg_catalog` holds the
-/// built-in `default`, `C` and `POSIX` collations plus one per libc locale the
-/// server found at initdb, so the system-schema exclusion is the bulk of it.
+/// dropped here, each recorded with its named reason.
 pub fn convert(
     raw: &[RawCollation],
     shared: &SharedCatalog,

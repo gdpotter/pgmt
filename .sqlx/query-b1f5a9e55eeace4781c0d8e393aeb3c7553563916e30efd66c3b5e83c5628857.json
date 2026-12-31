@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            pg_catalog.format_type(t.typbasetype, t.typtypmod) AS \"base_type!\",\n            t.typbasetype AS \"base_type_oid!\",\n            t.typnotnull AS \"not_null!\",\n            pg_catalog.pg_get_expr(t.typdefaultbin, 0) AS \"default?\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\",\n            nn.oid AS \"not_null_oid?\"\n        FROM pg_type t\n        LEFT JOIN pg_constraint nn ON nn.contypid = t.oid AND nn.contype = 'n'\n        LEFT JOIN pg_collation coll ON coll.oid = t.typcollation AND t.typcollation != 0\n        WHERE t.typtype = 'd'\n        ORDER BY t.oid\n        ",
+  "query": "\n        SELECT\n            t.oid AS \"oid!\",\n            t.typnamespace AS \"namespace!\",\n            t.typname AS \"name!\",\n            pg_catalog.format_type(t.typbasetype, t.typtypmod) AS \"base_type!\",\n            t.typbasetype AS \"base_type_oid!\",\n            t.typnotnull AS \"not_null!\",\n            pg_catalog.pg_get_expr(t.typdefaultbin, 0) AS \"default?\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\",\n            nn.oid AS \"not_null_oid?\"\n        FROM pg_type t\n        LEFT JOIN pg_constraint nn ON nn.contypid = t.oid AND nn.contype = 'n'\n        LEFT JOIN pg_collation coll ON coll.oid = t.typcollation AND t.typcollation != 0\n        WHERE t.typtype = 'd'\n          AND t.oid >= $1\n        ORDER BY t.oid\n        ",
   "describe": {
     "columns": [
       {
@@ -105,7 +105,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -120,5 +122,5 @@
       false
     ]
   },
-  "hash": "4be273c506f6a6508733cfc43b6de496b0e79eb82d7dfa43e6efe4c5749771ac"
+  "hash": "b1f5a9e55eeace4781c0d8e393aeb3c7553563916e30efd66c3b5e83c5628857"
 }

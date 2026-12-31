@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.oid AS \"function_oid!\",\n            param_types.ordinal AS \"ordinal!\",\n            param_types.type_oid AS \"type_oid!\",\n            pg_catalog.format_type(param_types.type_oid, NULL) AS \"formatted_type!\",\n            p.proargnames[param_types.ordinal] AS \"name?\",\n            p.proargmodes[param_types.ordinal]::text AS \"mode?\"\n        FROM pg_proc p\n        CROSS JOIN LATERAL unnest(p.proargtypes) WITH ORDINALITY AS param_types(type_oid, ordinal)\n        WHERE p.prokind != 'a'\n        ORDER BY p.oid, param_types.ordinal\n        ",
+  "query": "\n        SELECT\n            p.oid AS \"function_oid!\",\n            param_types.ordinal AS \"ordinal!\",\n            param_types.type_oid AS \"type_oid!\",\n            pg_catalog.format_type(param_types.type_oid, NULL) AS \"formatted_type!\",\n            p.proargnames[param_types.ordinal] AS \"name?\",\n            p.proargmodes[param_types.ordinal]::text AS \"mode?\"\n        FROM pg_proc p\n        CROSS JOIN LATERAL unnest(p.proargtypes) WITH ORDINALITY AS param_types(type_oid, ordinal)\n        WHERE p.prokind != 'a'\n          AND p.oid >= $1\n        ORDER BY p.oid, param_types.ordinal\n        ",
   "describe": {
     "columns": [
       {
@@ -46,7 +46,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -57,5 +59,5 @@
       null
     ]
   },
-  "hash": "cc10cc64b1d40d39bbaaa6fdbc95dc38cdeed1f14c994cc33829a539b1b347eb"
+  "hash": "5587081476b1dcd8a4735a1e8e7d6d1ad28c178d15c5803bd8e21d0bea3703df"
 }

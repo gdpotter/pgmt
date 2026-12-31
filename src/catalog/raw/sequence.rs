@@ -9,7 +9,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::info;
 
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::dependency::{Dependency, Hold};
@@ -56,7 +56,7 @@ pub struct RawSequences {
     pub ownerships: Vec<RawSequenceOwnership>,
 }
 
-/// Fetch every sequence in the database, unresolved and unfiltered.
+/// Fetch every sequence, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawSequences> {
     info!("Fetching sequences...");
     let sequences = fetch_sequences(&mut *conn).await?;
@@ -251,8 +251,10 @@ async fn fetch_sequences(conn: &mut PgConnection) -> Result<Vec<RawSequence>> {
         FROM pg_class c
         LEFT JOIN pg_sequence s ON s.seqrelid = c.oid
         WHERE c.relkind = 'S'
+          AND c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -289,11 +291,13 @@ async fn fetch_ownerships(conn: &mut PgConnection) -> Result<Vec<RawSequenceOwne
         JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
         WHERE d.classid = 'pg_class'::regclass
           AND d.objsubid = 0
+          AND d.objid >= $1
           AND d.refclassid = 'pg_class'::regclass
           AND d.refobjsubid > 0
           AND d.deptype IN ('a', 'i')
         ORDER BY d.objid, d.deptype
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

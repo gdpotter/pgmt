@@ -4,7 +4,8 @@
 //! be audited: "excluded on purpose" and "lost by accident" look identical from
 //! the outside. Every drop therefore carries a reason from [`ExclusionReason`],
 //! and a converter reports the excluded rows alongside the converted ones, so
-//! that raw rows = converted + excluded with nothing unaccounted for.
+//! that raw rows = converted + excluded with nothing unaccounted for. PostgreSQL's
+//! own objects are not among them: no fetch reads below [`FIRST_USER_OID`].
 //!
 //! One rule therefore has three faces here, and they are kept in one module so
 //! that changing it means changing them together: the [`ExclusionReason`] a
@@ -22,6 +23,16 @@ use sqlx::postgres::types::Oid;
 use tracing::{debug, trace};
 
 use super::oid_index::OidIndex;
+
+/// The first OID that PostgreSQL gives to something created after `initdb`, its
+/// `FirstNormalObjectId`. An extension's objects are above it too.
+///
+/// What is below it is the same in every database and never pgmt's, so every
+/// fetch of objects starts here and [`Converted`] doesn't account for the rest.
+/// What a user's object can refer to is still fetched whole: namespaces, types,
+/// extensions and the conversions between types. So are the comments on
+/// namespaces, because `public` is below it and its comment is the user's.
+pub const FIRST_USER_OID: Oid = Oid(16384);
 
 /// The fixed schemas PostgreSQL owns, which no schema file creates or drops.
 ///

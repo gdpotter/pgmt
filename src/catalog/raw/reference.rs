@@ -21,7 +21,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::info;
 
-use super::exclusion::is_system_schema;
+use super::exclusion::{FIRST_USER_OID, is_system_schema};
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::dependency::{Dependency, Hold};
 use crate::catalog::id::DbObjectId;
@@ -278,8 +278,6 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
     // partition has from its parent goes with the parent's ('P') and with the
     // partition ('S').
     //
-    // Objects created by initdb have OIDs below 16384 and are never pgmt's.
-    //
     // `pg_constraint` has no index on `conindid`, so the join on it has to be one
     // PostgreSQL can hash. With a condition on `rel` it reads every constraint for
     // every reference in a database without statistics, such as a new shadow.
@@ -335,10 +333,11 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<References> {
         LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
         LEFT JOIN pg_collation coll
           ON d.refclassid = 'pg_collation'::regclass AND coll.oid = d.refobjid
-        WHERE d.objid >= 16384
+        WHERE d.objid >= $1
           AND d.deptype IN ('n', 'a', 'i', 'P', 'S')
         ORDER BY 1, 2, 3, 4, 5, 6, 10
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

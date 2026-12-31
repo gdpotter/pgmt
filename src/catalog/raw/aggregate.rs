@@ -14,7 +14,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::postgres::types::Oid;
 use tracing::info;
 
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use super::{dedup_preserving_order, qualify};
@@ -34,7 +34,7 @@ pub struct RawAggregate {
     /// `pg_get_function_identity_arguments` — the signature an aggregate is
     /// identified by, rendered relative to the connection's `search_path`.
     /// Absent for an aggregate in a system schema, which the converter excludes:
-    /// rendering a signature for every built-in aggregate is pure cost.
+    /// nothing reads its signature.
     pub arguments: Option<String>,
 
     /// `aggtranstype`, unresolved: an array's own OID, not its element type's.
@@ -59,13 +59,13 @@ pub struct RawAggregate {
     pub initial_value: Option<String>,
 }
 
-/// Fetch every aggregate in the database, unresolved and unfiltered.
+/// Fetch every aggregate, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawAggregate>> {
     info!("Fetching aggregates...");
     // The system-schema test mirrors `exclusion::sql::not_a_system_namespace`,
     // spelled out because `sqlx::query!` takes a literal: the row still has to
     // arrive for the converter to account for its exclusion, but rendering the
-    // identity signature of every built-in aggregate is pure cost.
+    // identity signature is pure cost.
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -106,8 +106,10 @@ pub async fn fetch(conn: &mut PgConnection) -> Result<Vec<RawAggregate>> {
         JOIN pg_proc tfunc ON agg.aggtransfn = tfunc.oid
         LEFT JOIN pg_proc ffunc ON agg.aggfinalfn = ffunc.oid AND agg.aggfinalfn != 0
         LEFT JOIN pg_proc cfunc ON agg.aggcombinefn = cfunc.oid AND agg.aggcombinefn != 0
+        WHERE p.oid >= $1
         ORDER BY p.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

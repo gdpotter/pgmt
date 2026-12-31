@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            d.objid AS \"sequence_oid!\",\n            d.deptype::text AS \"deptype!\",\n            t.relnamespace AS \"table_namespace!\",\n            t.relname AS \"table_name!\",\n            a.attname AS \"column_name!\"\n        FROM pg_depend d\n        JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'\n        JOIN pg_class t ON t.oid = d.refobjid\n        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid\n        WHERE d.classid = 'pg_class'::regclass\n          AND d.objsubid = 0\n          AND d.refclassid = 'pg_class'::regclass\n          AND d.refobjsubid > 0\n          AND d.deptype IN ('a', 'i')\n        ORDER BY d.objid, d.deptype\n        ",
+  "query": "\n        SELECT\n            d.objid AS \"sequence_oid!\",\n            d.deptype::text AS \"deptype!\",\n            t.relnamespace AS \"table_namespace!\",\n            t.relname AS \"table_name!\",\n            a.attname AS \"column_name!\"\n        FROM pg_depend d\n        JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'\n        JOIN pg_class t ON t.oid = d.refobjid\n        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid\n        WHERE d.classid = 'pg_class'::regclass\n          AND d.objsubid = 0\n          AND d.objid >= $1\n          AND d.refclassid = 'pg_class'::regclass\n          AND d.refobjsubid > 0\n          AND d.deptype IN ('a', 'i')\n        ORDER BY d.objid, d.deptype\n        ",
   "describe": {
     "columns": [
       {
@@ -55,7 +55,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -65,5 +67,5 @@
       false
     ]
   },
-  "hash": "a32a631c80c66609f553d78284776b177482021882026e1fff2bb3b5119ce030"
+  "hash": "d4b62079ccd4fc8984022e2d0a6118d4c6994ae258c1abe4e44876918d32b44b"
 }

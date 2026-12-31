@@ -19,14 +19,46 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeSet;
 
 /// A database holding a user table, an extension that installs operators
-/// (citext), and a user table adopted into an extension — enough for every
-/// reason a converter can give.
+/// (citext), a user table adopted into an extension, and one of each kind in a
+/// system schema — enough for every reason a converter can give.
+///
+/// `information_schema` is a system schema and, unlike `pg_catalog`, accepts
+/// objects.
 async fn setup(db: &crate::helpers::harness::TestDatabase) {
     db.execute("CREATE EXTENSION IF NOT EXISTS citext").await;
     db.execute("CREATE TABLE users (id integer PRIMARY KEY, email text)")
         .await;
     db.execute("CREATE TABLE adopted (id integer)").await;
     db.execute("ALTER EXTENSION citext ADD TABLE adopted").await;
+    db.execute(
+        "CREATE TABLE information_schema.probe
+             (id integer, CONSTRAINT probe_id_positive CHECK (id > 0));
+         CREATE INDEX probe_index ON information_schema.probe (id);
+         CREATE VIEW information_schema.probe_view AS SELECT 1 AS one;
+         CREATE TYPE information_schema.probe_type AS ENUM ('a');
+         CREATE DOMAIN information_schema.probe_domain AS integer;
+         CREATE COLLATION information_schema.probe_collation FROM \"C\";
+         CREATE FUNCTION information_schema.probe_function() RETURNS integer
+             LANGUAGE sql AS 'SELECT 1';
+         CREATE AGGREGATE information_schema.probe_aggregate(integer)
+             (SFUNC = int4pl, STYPE = integer);
+         CREATE OPERATOR information_schema.====
+             (LEFTARG = text, RIGHTARG = text, FUNCTION = texteq);
+         CREATE CAST (date AS integer) WITH INOUT",
+    )
+    .await;
+}
+
+/// The one object of a kind that [`setup`] puts in a system schema is excluded
+/// for that. PostgreSQL's own aren't fetched, so they aren't there to exclude;
+/// the index of a user's TOAST table is.
+fn assert_only_system_row<T>(converted: &Converted<T>, name: &str) {
+    let system: Vec<String> = converted
+        .excluded_for("SystemSchema")
+        .filter(|row| row.schema != "pg_toast")
+        .map(|row| row.qualified_name())
+        .collect();
+    assert_eq!(system, [name]);
 }
 
 #[tokio::test]
@@ -88,21 +120,7 @@ async fn test_every_raw_table_row_is_converted_or_excluded() -> Result<()> {
         assert_eq!(adopted.kind, "table");
         assert_eq!(adopted.qualified_name(), "public.adopted");
 
-        // The catalog's own tables are excluded as system-schema rows.
-        let system: Vec<&str> = converted
-            .excluded_for("SystemSchema")
-            .map(|row| row.schema.as_str())
-            .collect();
-        assert!(
-            system.contains(&"pg_catalog"),
-            "expected pg_catalog tables to be excluded as SystemSchema, got {:?}",
-            system
-        );
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog" && row.name == "pg_class")
-        );
+        assert_only_system_row(&converted, "information_schema.probe");
 
         Ok(())
     })
@@ -178,13 +196,7 @@ async fn test_every_raw_operator_row_is_converted_or_excluded() -> Result<()> {
             "citext installs operators; none were excluded as ExtensionOwned"
         );
 
-        // Built-in operators are excluded as system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog"),
-            "expected pg_catalog operators to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.====");
 
         Ok(())
     })
@@ -253,13 +265,7 @@ async fn test_every_raw_view_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "view");
 
-        // The catalog's own views are excluded as system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog"),
-            "expected pg_catalog views to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_view");
 
         Ok(())
     })
@@ -328,14 +334,7 @@ async fn test_every_raw_type_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "type");
 
-        // The built-in range types live in pg_catalog and are excluded as
-        // system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog" && row.name == "int4range"),
-            "expected pg_catalog range types to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_type");
 
         Ok(())
     })
@@ -403,14 +402,7 @@ async fn test_every_raw_collation_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "collation");
 
-        // pg_catalog ships the built-in collations plus one per libc locale
-        // found at initdb; all of them are system rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.name == "default"),
-            "expected the built-in default collation to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_collation");
 
         Ok(())
     })
@@ -478,13 +470,7 @@ async fn test_every_raw_domain_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "domain");
 
-        // information_schema is built out of domains, all of them system rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "information_schema"),
-            "expected information_schema domains to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_domain");
 
         Ok(())
     })
@@ -553,13 +539,7 @@ async fn test_every_raw_function_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "function");
 
-        // The built-in routines are excluded as system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog"),
-            "expected pg_catalog functions to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_function");
 
         Ok(())
     })
@@ -632,13 +612,7 @@ async fn test_every_raw_aggregate_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "aggregate");
 
-        // The built-in aggregates (sum, count, …) are system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog" && row.name == "count"),
-            "expected pg_catalog aggregates to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_aggregate");
 
         Ok(())
     })
@@ -715,14 +689,7 @@ async fn test_every_raw_cast_row_is_converted_or_excluded() -> Result<()> {
         );
         assert_eq!(adopted.kind, "cast");
 
-        // Every built-in cast converts between built-in types, and is the
-        // server's rather than a user's.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.name == "integer AS bigint"),
-            "expected built-in casts to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "pg_catalog.date AS integer");
 
         Ok(())
     })
@@ -976,13 +943,7 @@ async fn test_every_raw_index_row_is_converted_or_excluded() -> Result<()> {
             }
         );
 
-        // The catalog's own indexes are excluded as system-schema rows.
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.schema == "pg_catalog"),
-            "expected pg_catalog indexes to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_index");
 
         Ok(())
     })
@@ -997,15 +958,6 @@ async fn test_every_raw_constraint_row_is_converted_or_excluded() -> Result<()> 
             .await;
         db.execute("ALTER TABLE adopted ADD CONSTRAINT adopted_id_positive CHECK (id > 0)")
             .await;
-        // The SystemSchema reason, from a constraint the fixture owns: whether
-        // PostgreSQL's own catalog tables carry constraints varies by server
-        // version, and 13 has none. `information_schema` is a system schema and,
-        // unlike `pg_catalog`, accepts a table.
-        db.execute(
-            "CREATE TABLE information_schema.probe \
-             (id integer, CONSTRAINT probe_id_positive CHECK (id > 0))",
-        )
-        .await;
 
         let mut conn = db.conn().await;
         let shared = shared::fetch(&mut conn).await?;
@@ -1060,12 +1012,7 @@ async fn test_every_raw_constraint_row_is_converted_or_excluded() -> Result<()> 
         );
         assert_eq!(adopted.kind, "constraint");
 
-        assert!(
-            converted
-                .excluded_for("SystemSchema")
-                .any(|row| row.name == "probe_id_positive"),
-            "expected a constraint in a system schema to be excluded as SystemSchema"
-        );
+        assert_only_system_row(&converted, "information_schema.probe_id_positive");
 
         Ok(())
     })
@@ -1461,14 +1408,14 @@ async fn test_the_load_reports_what_its_converter_excluded() -> Result<()> {
 /// exclude, and present for the rows they keep.
 ///
 /// `pg_get_functiondef` and `pg_get_function_identity_arguments` are rendered per
-/// row, and a database has thousands of built-in routines whose renderings are
-/// discarded — rendering them dominated a catalog load. The fetches therefore
+/// row, for nothing if the converter discards the row. The fetches therefore
 /// return NULL for a system-schema row, which is only safe because the converter
 /// excludes exactly those rows; a kept row that arrived without a rendering is an
 /// error rather than an object with an empty definition or no identity.
 #[tokio::test]
 async fn test_system_schema_rows_arrive_without_their_rendered_signatures() -> Result<()> {
     with_test_db(async |db| {
+        setup(db).await;
         db.execute("CREATE FUNCTION greet(name text) RETURNS text AS $$ SELECT 'hi ' || name $$ LANGUAGE sql")
             .await;
         db.execute(
@@ -1489,13 +1436,13 @@ async fn test_system_schema_rows_arrive_without_their_rendered_signatures() -> R
             .expect("the user function should be fetched");
         assert_eq!(user_function.arguments.as_deref(), Some("name text"));
         assert!(user_function.definition.is_some());
-        assert!(
-            functions
-                .functions
-                .iter()
-                .any(|row| row.arguments.is_none() && row.definition.is_none()),
-            "the built-in routines should arrive without a rendered signature or definition"
-        );
+        let system_function = functions
+            .functions
+            .iter()
+            .find(|row| row.name == "probe_function")
+            .expect("a user's function in a system schema should be fetched");
+        assert_eq!(system_function.arguments, None);
+        assert_eq!(system_function.definition, None);
 
         let aggregates = raw_aggregate::fetch(&mut conn).await?;
         let user_aggregate = aggregates
@@ -1503,10 +1450,11 @@ async fn test_system_schema_rows_arrive_without_their_rendered_signatures() -> R
             .find(|row| row.name == "concat_all")
             .expect("the user aggregate should be fetched");
         assert_eq!(user_aggregate.arguments.as_deref(), Some("text"));
-        assert!(
-            aggregates.iter().any(|row| row.arguments.is_none()),
-            "the built-in aggregates should arrive without a rendered signature"
-        );
+        let system_aggregate = aggregates
+            .iter()
+            .find(|row| row.name == "probe_aggregate")
+            .expect("a user's aggregate in a system schema should be fetched");
+        assert_eq!(system_aggregate.arguments, None);
 
         // Every row that survives conversion has its signature: the skipping and
         // the exclusion cover exactly the same rows.

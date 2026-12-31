@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            t.oid AS \"type_oid!\",\n            a.attnum AS \"attnum!\",\n            a.attname AS \"name!\",\n            a.atttypid AS \"attribute_type_oid!\",\n            pg_catalog.format_type(a.atttypid, a.atttypmod) AS \"formatted_type!\",\n            a.attcollation AS \"attcollation!\",\n            attr_t.typcollation AS \"type_collation!\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\"\n        FROM pg_type t\n        JOIN pg_class c ON t.typrelid = c.oid\n        JOIN pg_attribute a ON a.attrelid = c.oid\n        JOIN pg_type attr_t ON attr_t.oid = a.atttypid\n        LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation != 0\n        WHERE t.typtype = 'c'\n          AND a.attnum > 0\n          AND NOT a.attisdropped\n        ORDER BY t.oid, a.attnum\n        ",
+  "query": "\n        SELECT\n            t.oid AS \"type_oid!\",\n            a.attnum AS \"attnum!\",\n            a.attname AS \"name!\",\n            a.atttypid AS \"attribute_type_oid!\",\n            pg_catalog.format_type(a.atttypid, a.atttypmod) AS \"formatted_type!\",\n            a.attcollation AS \"attcollation!\",\n            attr_t.typcollation AS \"type_collation!\",\n            coll.collnamespace AS \"collation_namespace?\",\n            coll.collname AS \"collation_name?\"\n        FROM pg_type t\n        JOIN pg_class c ON t.typrelid = c.oid\n        JOIN pg_attribute a ON a.attrelid = c.oid\n        JOIN pg_type attr_t ON attr_t.oid = a.atttypid\n        LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation != 0\n        WHERE t.typtype = 'c'\n          AND t.oid >= $1\n          AND a.attnum > 0\n          AND NOT a.attisdropped\n        ORDER BY t.oid, a.attnum\n        ",
   "describe": {
     "columns": [
       {
@@ -99,7 +99,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Oid"
+      ]
     },
     "nullable": [
       false,
@@ -113,5 +115,5 @@
       false
     ]
   },
-  "hash": "f4f19bab1da8435f183435820a25a67227dcaa9fe3d3677020a012f3e585aeec"
+  "hash": "25272ec647b1a27ed24c8ee30009da85e9b717dd1cba7ecb1ccb1bb0348e2e52"
 }

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::index::{RawIndexColumn, fetch_columns, key_column};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
@@ -88,7 +88,7 @@ pub struct RawConstraints {
     pub exclusion_columns: Vec<RawIndexColumn>,
 }
 
-/// Fetch every table constraint in the database, unresolved and unfiltered.
+/// Fetch every table constraint, unresolved, from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawConstraints> {
     Ok(RawConstraints {
         constraints: fetch_constraints(&mut *conn).await?,
@@ -217,8 +217,10 @@ async fn fetch_constraints(conn: &mut PgConnection) -> Result<Vec<RawConstraint>
           ON whole.oid = c.conparentid AND whole.conrelid = c.conrelid
         WHERE cl.relkind IN ('r', 'p')
           AND c.contype IN ('p', 'u', 'f', 'c', 'x')
+          AND c.oid >= $1
         ORDER BY c.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

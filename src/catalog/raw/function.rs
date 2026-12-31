@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use tracing::info;
 
 use super::dedup_preserving_order;
-use super::exclusion::{Converted, Excluded, ExclusionReason, is_system_schema};
+use super::exclusion::{Converted, Excluded, ExclusionReason, FIRST_USER_OID, is_system_schema};
 use super::oid_index::OidIndex;
 use super::shared::{Class, SharedCatalog};
 use crate::catalog::dependency::Dependency;
@@ -42,7 +42,7 @@ pub struct RawFunction {
     pub arguments: Option<String>,
     /// `pg_get_functiondef` — the complete `CREATE FUNCTION` statement. Absent
     /// for a routine the converter excludes, on the same terms: rendering a
-    /// definition for every built-in and extension routine costs more than the
+    /// definition for every extension routine costs more than the
     /// whole load.
     pub definition: Option<String>,
     /// `pg_get_function_result`. Absent for a procedure, and for a routine the
@@ -87,8 +87,8 @@ pub struct RawFunctions {
     pub parameters: Vec<RawFunctionParameter>,
 }
 
-/// Fetch every function and procedure in the database, with their parameters,
-/// unresolved and unfiltered.
+/// Fetch every function and procedure with their parameters, unresolved, from
+/// [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawFunctions> {
     info!("Fetching functions...");
     let functions = fetch_functions(&mut *conn).await?;
@@ -448,9 +448,11 @@ async fn fetch_functions(conn: &mut PgConnection) -> Result<Vec<RawFunction>> {
                   AND dep.deptype = 'e'
             ) ext ON ext.objid = p.oid
             WHERE p.prokind != 'a'
+              AND p.oid >= $1
         ) base
         ORDER BY base.oid
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -492,8 +494,10 @@ async fn fetch_parameters(conn: &mut PgConnection) -> Result<Vec<RawFunctionPara
         FROM pg_proc p
         CROSS JOIN LATERAL unnest(p.proargtypes) WITH ORDINALITY AS param_types(type_oid, ordinal)
         WHERE p.prokind != 'a'
+          AND p.oid >= $1
         ORDER BY p.oid, param_types.ordinal
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;

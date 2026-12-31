@@ -20,6 +20,7 @@ use sqlx::postgres::types::Oid;
 use std::collections::BTreeMap;
 use tracing::{debug, info};
 
+use super::exclusion::FIRST_USER_OID;
 use super::oid_index::OidIndex;
 use super::shared::Class;
 use crate::catalog::dependency::Dependency;
@@ -79,8 +80,8 @@ pub struct RawGrants {
     pub roles: RoleMap,
 }
 
-/// Fetch every ACL row in the database, unresolved and unfiltered, plus the
-/// role names they refer to.
+/// Fetch every ACL row, unresolved, plus the role names they refer to, from
+/// [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawGrants> {
     info!("Fetching grants...");
     let roles = fetch_roles(&mut *conn).await?;
@@ -264,10 +265,10 @@ async fn fetch_roles(conn: &mut PgConnection) -> Result<RoleMap> {
 ///
 /// The two `relkind`/`typtype` lists are not exclusions: they keep the query
 /// from expanding the default ACL of every index, TOAST table and built-in base
-/// type in the database, none of which the index could resolve. Nor are the OIDs:
-/// what `initdb` creates has one below 16384, and of that the catalog holds only
-/// the `public` schema, whose ACL isn't tracked. Anything they let through that the catalog does not manage is still dropped by the
-/// converter.
+/// type in the database, none of which the index could resolve. The same goes for
+/// what is below [`FIRST_USER_OID`]: the catalog holds only the `public` schema of
+/// it, whose ACL isn't tracked. Anything they let through that the catalog does
+/// not manage is still dropped by the converter.
 async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
     let rows = sqlx::query!(
         r#"
@@ -298,7 +299,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
                 acldefault(CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END::"char", c.relowner)
             )) AS acl
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S')
-              AND c.oid >= 16384
+              AND c.oid >= $1
 
             UNION ALL
 
@@ -319,7 +320,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
               AND a.attnum > 0
               AND NOT a.attisdropped
               AND a.attacl IS NOT NULL
-              AND c.oid >= 16384
+              AND c.oid >= $1
 
             UNION ALL
 
@@ -337,7 +338,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
             CROSS JOIN LATERAL aclexplode(COALESCE(
                 p.proacl, acldefault('f'::"char", p.proowner)
             )) AS acl
-            WHERE p.oid >= 16384
+            WHERE p.oid >= $1
 
             UNION ALL
 
@@ -355,7 +356,7 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
             CROSS JOIN LATERAL aclexplode(COALESCE(
                 n.nspacl, acldefault('n'::"char", n.nspowner)
             )) AS acl
-            WHERE n.oid >= 16384
+            WHERE n.oid >= $1
 
             UNION ALL
 
@@ -374,10 +375,11 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
                 t.typacl, acldefault('T'::"char", t.typowner)
             )) AS acl
             WHERE t.typtype IN ('e', 'd', 'c', 'r')
-              AND t.oid >= 16384
+              AND t.oid >= $1
         ) AS acl_rows
         ORDER BY acl_rows.class, acl_rows.oid, acl_rows.subid, acl_rows.grantee, acl_rows.privilege
-        "#
+        "#,
+        FIRST_USER_OID
     )
     .fetch_all(&mut *conn)
     .await?;
