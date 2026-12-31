@@ -7,8 +7,12 @@ use crate::diff::partitions::{Followed, diff_columns};
 use std::collections::BTreeMap;
 
 /// Diff every table. What happens to a partition with its parent is left out.
-pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
-    let followed = Followed::new(old, new);
+pub(super) fn diff_all(
+    old: &Catalog,
+    new: &Catalog,
+    conversions: &Conversions,
+) -> Vec<MigrationStep> {
+    let followed = Followed::new(old, new, conversions);
     diff_list(&old.tables, &new.tables, Table::id, |old, new| {
         let before = new.and_then(|new| followed.columns_before(new));
         match (old, new, before) {
@@ -17,11 +21,11 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
                     columns,
                     ..old.clone()
                 };
-                diff(Some(&old), Some(new), &followed.conversions)
+                diff(Some(&old), Some(new), conversions)
             }
             (None, Some(new), Some(columns)) => {
-                let mut steps = diff(None, Some(new), &followed.conversions);
-                let actions = diff_columns(&columns, &new.columns, &followed.conversions);
+                let mut steps = diff(None, Some(new), conversions);
+                let actions = diff_columns(&columns, &new.columns, conversions);
                 if !actions.is_empty() {
                     steps.push(MigrationStep::Table(TableOperation::Alter {
                         schema: new.schema.clone(),
@@ -31,7 +35,7 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
                 }
                 steps
             }
-            _ => diff(old, new, &followed.conversions),
+            _ => diff(old, new, conversions),
         }
     })
 }

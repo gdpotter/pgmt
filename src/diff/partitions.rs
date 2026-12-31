@@ -197,16 +197,16 @@ fn is_on_parent(dependency: &Dependency) -> bool {
 pub(super) struct Followed<'a> {
     old: BTreeMap<DbObjectId, &'a Table>,
     new: BTreeMap<DbObjectId, &'a Table>,
-    pub conversions: Conversions<'a>,
+    conversions: &'a Conversions<'a>,
 }
 
 impl<'a> Followed<'a> {
-    pub fn new(old: &'a Catalog, new: &'a Catalog) -> Self {
+    pub fn new(old: &'a Catalog, new: &'a Catalog, conversions: &'a Conversions) -> Self {
         let by_id = |catalog: &'a Catalog| catalog.tables.iter().map(|t| (t.id(), t)).collect();
         Self {
             old: by_id(old),
             new: by_id(new),
-            conversions: Conversions::new(old, new),
+            conversions,
         }
     }
 
@@ -240,7 +240,7 @@ impl<'a> Followed<'a> {
             actions = self.actions_reaching_partitions(parent);
         }
         let before = self.columns_before(new).unwrap_or_default();
-        actions.extend(diff_columns(&before, &new.columns, &self.conversions));
+        actions.extend(diff_columns(&before, &new.columns, self.conversions));
         actions
     }
 }

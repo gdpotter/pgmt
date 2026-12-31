@@ -27,6 +27,7 @@ pub mod views;
 
 use crate::catalog::Catalog;
 use crate::catalog::object::CatalogObject;
+use crate::diff::conversions::Conversions;
 use crate::diff::operations::MigrationStep;
 pub use planning::PlannedStep;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,8 +85,12 @@ pub fn plan(old: &Catalog, new: &Catalog) -> anyhow::Result<Vec<MigrationStep>> 
 }
 
 pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
+    diff_all_with(old, new, &Conversions::new(old, old, new))
+}
+
+fn diff_all_with(old: &Catalog, new: &Catalog, conversions: &Conversions) -> Vec<MigrationStep> {
     info!("Diffing catalogs...");
-    let mut out = diff_objects(old, new);
+    let mut out = diff_objects(old, new, conversions);
     out.extend(grants::diff_grants(&old.grants, &new.grants));
     // Comments for every object, in one place (the analog of diff_grants).
     out.extend(comments::diff_comments(old, new));
@@ -97,7 +102,7 @@ pub fn diff_all(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
 ///
 /// Destructured so that adding a kind of object fails to compile here until it
 /// is diffed.
-fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
+fn diff_objects(old: &Catalog, new: &Catalog, conversions: &Conversions) -> Vec<MigrationStep> {
     fn diff<T: CatalogObject>(
         old: &[T],
         new: &[T],
@@ -138,7 +143,7 @@ fn diff_objects(old: &Catalog, new: &Catalog) -> Vec<MigrationStep> {
         diff(&old.collations, collations, collations::diff),
         diff(&old.domains, domains, domains::diff),
         diff(&old.sequences, sequences, sequences::diff),
-        tables::diff_all(old, new),
+        tables::diff_all(old, new, conversions),
         diff(&old.indexes, indexes, indexes::diff),
         diff(&old.constraints, constraints, constraints::diff),
         diff(&old.triggers, triggers, triggers::diff),

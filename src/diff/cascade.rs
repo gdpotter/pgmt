@@ -4,6 +4,7 @@ use crate::catalog::dependency::Hold;
 use crate::catalog::target::{AttrTarget, SubObject};
 use crate::catalog::{Catalog, id::DbObjectId};
 use crate::diff;
+use crate::diff::conversions::Conversions;
 use crate::diff::effects::Effects;
 use crate::diff::operations::MigrationStep;
 use std::collections::BTreeSet;
@@ -70,8 +71,9 @@ pub fn expand(
     // kept. Something recreated is new to the second one, so its privileges and
     // comments follow as they do for any new object.
     let kept = old_catalog.without(&gone);
-    let mut steps = diff::diff_objects(old_catalog, &kept);
-    steps.extend(diff::diff_all(&kept, new_catalog));
+    let conversions = Conversions::new(old_catalog, &kept, new_catalog);
+    let mut steps = diff::diff_objects(old_catalog, &kept, &conversions);
+    steps.extend(diff::diff_all_with(&kept, new_catalog, &conversions));
     steps
 }
 

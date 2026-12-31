@@ -26,10 +26,13 @@ pub(super) struct Conversions<'a> {
 const STRINGS: [&str; 5] = ["text", "character varying", "character", "bpchar", "name"];
 
 impl<'a> Conversions<'a> {
-    pub fn new(old: &'a Catalog, new: &'a Catalog) -> Self {
+    /// `kept` is `old` without what is dropped before a column changes. A cast can
+    /// be one of those. The column's old type can't, since the column still uses
+    /// it, but it is missing from `kept` if the migration drops it afterwards.
+    pub fn new(old: &'a Catalog, kept: &'a Catalog, new: &'a Catalog) -> Self {
         let domains = old.domains.iter().chain(&new.domains);
         let types = old.types.iter().chain(&new.types);
-        let user_casts = old.casts.iter().chain(&new.casts);
+        let user_casts = kept.casts.iter().chain(&new.casts);
         Self {
             casts: &old.conversions,
             domains: domains
@@ -51,14 +54,14 @@ impl<'a> Conversions<'a> {
     /// The cast leaves out a length. An explicit cast to `varchar(3)[]` cuts off
     /// what doesn't fit; storing the value in the column afterwards is an error.
     pub fn using(&self, old: &str, new: &str) -> Option<String> {
-        if !self.needs_using(old, new) {
-            return None;
-        }
-        let (old, target) = (self.plain(old), self.plain(new));
-        let (from, to) = (element(&old), element(&target));
+        let (source, target) = (self.plain(old), self.plain(new));
+        let (from, to) = (element(&source), element(&target));
         let brackets = &target[to.len()..];
         if self.only_through_text(from, to) {
             return Some(format!("text{brackets}::{new}"));
+        }
+        if !self.needs_using(old, new) {
+            return None;
         }
         if target == self.resolved(new) {
             return Some(new.to_string());
@@ -146,7 +149,7 @@ mod tests {
             pair("text", "character varying"),
             pair("timestamp without time zone", "timestamp with time zone"),
         ]);
-        let conversions = Conversions::new(&catalog, &catalog);
+        let conversions = Conversions::new(&catalog, &catalog, &catalog);
         for (old, new) in [
             ("integer", "bigint"),
             ("integer[]", "bigint[]"),
@@ -176,7 +179,7 @@ mod tests {
     #[test]
     fn test_using_leaves_out_lengths() {
         let catalog = Catalog::empty();
-        let conversions = Conversions::new(&catalog, &catalog);
+        let conversions = Conversions::new(&catalog, &catalog, &catalog);
         for (old, new, cast) in [
             ("integer", "text", None),
             ("text", "numeric(4,1)", Some("numeric")),

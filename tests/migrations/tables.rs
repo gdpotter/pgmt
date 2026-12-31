@@ -1186,24 +1186,46 @@ async fn test_change_type_keeps_values_whole() -> Result<()> {
 }
 
 /// PostgreSQL has no cast between two enums, so the values go through their
-/// labels, unless the user created a cast.
+/// labels, unless the user created a cast. The old enum can be dropped along with
+/// the change, and so can a cast or a domain that uses it.
 #[tokio::test]
 async fn test_change_type_from_enum_to_enum() -> Result<()> {
-    let enums = "CREATE TYPE old AS ENUM ('a', 'b'); CREATE TYPE new AS ENUM ('b', 'a', 'c')";
+    let from = "CREATE TYPE old AS ENUM ('a', 'b')";
+    let to = "CREATE TYPE new AS ENUM ('b', 'a', 'c'); CREATE DOMAIN of_enum AS new";
     let cast = "CREATE FUNCTION convert(old) RETURNS new LANGUAGE sql IMMUTABLE
             AS $$ SELECT 'c'::new $$;
         CREATE CAST (old AS new) WITH FUNCTION convert(old)";
-    let of_enum = "CREATE DOMAIN of_enum AS new";
+    let implicit = &format!("{cast} AS ASSIGNMENT");
+    let of_old = "CREATE DOMAIN of_old AS old";
     let old = "CREATE TABLE t (one old DEFAULT 'a', list old[], domain old, same new);
         INSERT INTO t VALUES ('b', '{a,b}', 'a', 'c')";
     let new = "CREATE TABLE t (one new DEFAULT 'a', list new[], domain of_enum, same of_enum)";
-    for (both, through_text) in [
-        (vec![enums, of_enum], true),
-        (vec![enums, of_enum, cast], false),
+    let old_with_domain = &old.replace("domain old", "domain of_old");
+    let partitioned = |table: &str| {
+        let table = table.replace("same new)", "same new) PARTITION BY LIST (same)");
+        let table = table.replace("same of_enum)", "same of_enum) PARTITION BY LIST (same)");
+        table.replacen(
+            "PARTITION BY LIST (same)",
+            "PARTITION BY LIST (same); CREATE TABLE p PARTITION OF t DEFAULT",
+            1,
+        )
+    };
+    let old_partitioned = &partitioned(old).replace("same new", "same of_enum");
+    let new_partitioned = &partitioned(new);
+    for (both, dropped, old, new, through_text) in [
+        (vec![from, to], vec![], old, new, true),
+        (vec![from, to, cast], vec![], old, new, false),
+        (vec![to], vec![from], old, new, true),
+        (vec![to], vec![from, cast], old, new, true),
+        (vec![to], vec![from, implicit], old, new, true),
+        (vec![from, to], vec![of_old], old_with_domain, new, true),
+        (vec![to], vec![from, of_old], old_with_domain, new, true),
+        (vec![to], vec![from], old_partitioned, new_partitioned, true),
     ] {
+        let old: Vec<&str> = dropped.into_iter().chain([old]).collect();
         MigrationTestHelper::new()
             .await
-            .run_migration_test(&both, &[old], &[new], |steps, _| {
+            .run_migration_test(&both, &old, &[new], |steps, _| {
                 let sql: String = steps
                     .iter()
                     .flat_map(|s| s.to_sql())
