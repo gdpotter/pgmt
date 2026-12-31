@@ -80,8 +80,8 @@ pub struct RawGrants {
     pub roles: RoleMap,
 }
 
-/// Fetch every ACL row, unresolved, plus the role names they refer to, from
-/// [`FIRST_USER_OID`] on.
+/// Fetch every ACL row, unresolved, plus the role names they refer to. Those of
+/// schemas are all fetched, and the others from [`FIRST_USER_OID`] on.
 pub async fn fetch(conn: &mut PgConnection) -> Result<RawGrants> {
     info!("Fetching grants...");
     let roles = fetch_roles(&mut *conn).await?;
@@ -267,8 +267,8 @@ async fn fetch_roles(conn: &mut PgConnection) -> Result<RoleMap> {
 /// from expanding the default ACL of every index, TOAST table and built-in base
 /// type in the database, none of which the index could resolve. Nor is
 /// [`FIRST_USER_OID`]: the only object below it that the catalog holds is the
-/// `public` schema, whose ACL isn't tracked. Any other row that the catalog does
-/// not manage is dropped by the converter.
+/// `public` schema, so schemas are read whole. Any other row that the catalog
+/// does not manage is dropped by the converter.
 async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
     let rows = sqlx::query!(
         r#"
@@ -356,7 +356,6 @@ async fn fetch_acl_rows(conn: &mut PgConnection) -> Result<Vec<RawAclRow>> {
             CROSS JOIN LATERAL aclexplode(COALESCE(
                 n.nspacl, acldefault('n'::"char", n.nspowner)
             )) AS acl
-            WHERE n.oid >= $1
 
             UNION ALL
 

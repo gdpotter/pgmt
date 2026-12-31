@@ -94,6 +94,28 @@ async fn test_lost_privileges() -> Result<()> {
     Ok(())
 }
 
+/// `public` is as `initdb` made it in one shadow database and created again in
+/// another, depending on how pgmt resets them.
+#[tokio::test]
+async fn test_lost_privileges_on_the_public_schema() -> Result<()> {
+    if pg_version().await < 14 {
+        return Ok(());
+    }
+    let recreate = "DROP SCHEMA public; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC";
+    for schema in [vec![], vec![recreate]] {
+        for change in [
+            "REVOKE ALL ON SCHEMA public FROM PUBLIC",
+            "GRANT USAGE ON SCHEMA public TO test_app_user",
+        ] {
+            let mut written = schema.clone();
+            written.push(change);
+            let lost = lost(&written, &schema).await?;
+            assert_eq!(lost, "  - pg_namespace.nspacl: schema public", "{change}");
+        }
+    }
+    Ok(())
+}
+
 /// The same schema, made another way.
 #[tokio::test]
 async fn test_how_a_schema_was_made_is_not_a_setting() -> Result<()> {

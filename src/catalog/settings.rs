@@ -93,6 +93,16 @@ struct CatalogTable {
     columns: Vec<String>,
 }
 
+/// The first OID to read of a catalog. PostgreSQL's own schemas are read too,
+/// because `public` is one unless the shadow database was cleaned, which creates
+/// it again.
+fn first_oid(catalog: &str) -> u32 {
+    match catalog {
+        "pg_namespace" => 0,
+        _ => FIRST_USER_OID.0,
+    }
+}
+
 /// Leaves out the rows of objects that PostgreSQL names after an OID: the TOAST
 /// table of a table with its index, and the triggers behind a foreign key. No
 /// other database has one of the same name to compare it with.
@@ -235,7 +245,7 @@ impl Settings {
                      pg_identify_object('pg_catalog.{name}'::regclass, t.oid, 0) i \
                      WHERE t.oid >= {first_oid} {}",
                     only_comparable(name),
-                    first_oid = FIRST_USER_OID.0
+                    first_oid = first_oid(name)
                 )
             })
             .collect();
@@ -266,7 +276,7 @@ impl Settings {
                      WHERE t.{first}::oid >= {first_oid} {}",
                     columns.join(", "),
                     only_comparable(name),
-                    first_oid = FIRST_USER_OID.0
+                    first_oid = first_oid(name)
                 )
             })
             .collect();

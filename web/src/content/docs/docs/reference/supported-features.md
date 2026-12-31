@@ -150,12 +150,16 @@ and names it by the Postgres catalog column that holds it:
 - pg_class.relreplident: table public.users
 ```
 
-This includes a `GRANT` or `REVOKE` on something an extension created, and a
-`REVOKE` from an object's owner:
+This includes a `GRANT` or `REVOKE` on something an extension created or on the
+`public` schema, and a `REVOKE` from an object's owner:
 
 ```
+- pg_namespace.nspacl: schema public
 - pg_proc.proacl: function public.dblink(pg_catalog.text)
 ```
+
+So `REVOKE ALL ON SCHEMA public FROM PUBLIC` in a schema file has no effect on your
+databases. Run it in each of them yourself.
 
 Everything else is applied, and you set it yourself in each database. Ownership
 isn't managed and isn't reported. The check needs PostgreSQL 14 or later in the
